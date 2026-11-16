@@ -22,7 +22,9 @@ printing.
   fit-to-width/page, presentation mode, bookmarks, recent files.
 - **Search & select**: full-text search with highlighting; text selection and
   copy.
-- **Annotate**: highlight passages (persisted into the file).
+- **Annotate**: highlight, underline and strike through text in your choice of
+  colours; type text boxes straight onto a page; select, recolour, move,
+  re-edit and delete annotations — all saved into the file.
 - **Organize pages**: reorder, delete, extract, rotate, and merge PDFs — with a
   PDF-Arranger-style multi-select grid.
 - **OCR**: recognize scanned pages with Tesseract and overlay an invisible,
@@ -33,9 +35,10 @@ printing.
   signatures.
 - **Edit**: fill AcroForm fields (text, checkbox, choice, radio); replace a
   text run in place, keeping its position and font (embedding the matching
-  system font when needed); swap an image for another.
+  system font when needed); swap an image for another, or save a picture out
+  of a page.
 - **Print**: through the system print dialog, with the on-screen edits applied.
-- **Undo** (Ctrl+Z) across every edit kind.
+- **Undo / redo** (Ctrl+Z / Ctrl+Y) across every edit kind.
 
 The full roadmap and the architecture notes live in [CLAUDE.md](CLAUDE.md).
 

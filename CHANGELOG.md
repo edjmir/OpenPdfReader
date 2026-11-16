@@ -4,66 +4,28 @@ All notable changes to OpenPdfReader are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Added
-- Highlight colours: a six-colour palette for the Highlight tool; the chosen
-  colour is remembered between sessions.
-- Underline and strike-through: the Highlight tool is now a Markup tool with
-  a Highlight / Underline / Strike switch, each kind with its own remembered
-  colour.
-
-- Text boxes: a Text tool to type straight onto a page (drag a box or
-  click, then type), with a size stepper and colours; written as standard
-  `/FreeText` annotations.
-- Select and delete annotations: click a highlight, underline,
-  strike-through or text box with the Select tool, then press Delete (or
-  use the toolbar button). Works on annotations already in the file and on
-  ones not saved yet; Ctrl+Z brings them back.
-- Move and re-edit text boxes: drag a text box with the Select tool to move
-  it; double-click it (or use "Edit text") to change its words. Works on
-  boxes already in the file.
-- Recolour markup: select a highlight, underline or strike-through and pick
-  a colour.
-- Pointer feedback: a small badge beside the pointer shows what the active
-  tool will make (highlight, underline, strike-through in the current
-  colour, or a text box); the cursor turns into a move / grab hand over
-  things that can be dragged and a pointing hand over selectable markup.
-- Save image: with the Image tool, save the picked picture to a PNG or JPEG
-  file at its original resolution.
-- Redo (Ctrl+Y / Ctrl+Shift+Z), with a toolbar button.
-- Shortcuts: Ctrl+Q quit, Ctrl+Plus / Ctrl+Minus zoom, Ctrl+0 fit page,
-  Ctrl+2 fit width, F3 / Shift+F3 find next / previous, Home / End first /
-  last page. Every shortcut is listed in the menus.
-- `openpdfreader file.pdf` opens the file ("Open with" in file managers).
-
-### Changed
-- Pages, thumbnails and the organizer grid are rendered on a background
-  thread: heavy documents no longer freeze the window, and zooming keeps the
-  previous picture on screen until the sharp one is ready.
-
-### Fixed
-- Text size and colour could not be changed while re-editing a text box:
-  the controls now appear while typing in a box or with one selected, and
-  no longer close the box when clicked.
-- The window froze for seconds ("not responding") on documents with heavy
-  pages, on opening, zooming and after every edit or undo.
-- Ctrl+Z and Ctrl+C stopped working after using the toolbar.
-- Check marks in the Tools and View menus could go stale.
-- Highlights on pages with a `/Rotate` entry (including pages rotated and
-  saved by the app) were written in the wrong place.
-
-## [0.1.0] — 2026-07-22
+## [0.1.0] — 2026-11-15
 
 First public release. Developed and tested on Linux; see the README for the
 state of other platforms.
 
 ### Reading
-- Open PDFs (native file dialog, recent-files list with pinning).
+- Open PDFs (native file dialog, recent-files list with pinning, or
+  `openpdfreader file.pdf` from the command line / "Open with").
 - Continuous scroll, page thumbnails, fit-to-width / fit-to-page, zoom.
 - Table of contents, bookmarks, two-page spread, presentation mode.
 - Full-text search with highlighting; text selection and copy.
-- Keyboard shortcuts throughout.
+- Pages, thumbnails and the organizer grid render on a background thread, so
+  heavy documents do not freeze the window.
+
+### Annotating
+- Markup tool: highlight, underline and strike-through, each with a palette
+  of colours that is remembered between sessions.
+- Text boxes: drag a box (or click) and type straight onto a page, with a size
+  stepper and colours; saved as standard `/FreeText` annotations.
+- Select annotations with a click; delete them (Delete key), recolour markup,
+  move and re-edit text boxes — including ones already in the file.
+- A small badge beside the pointer shows what the active tool will make.
 
 ### Page manipulation
 - Reorder, delete, extract and rotate pages (per-page, non-destructive view
@@ -88,8 +50,9 @@ state of other platforms.
 - Replace a text run in place, keeping its position and font; embeds the
   matching installed system font (subsetted) when the original cannot show the
   new characters, or a standard base-14 font as a fallback.
-- Replace an image on a page (PNG/JPEG), with a live preview.
-- Undo (Ctrl+Z) across every edit kind.
+- Replace an image on a page (PNG/JPEG), with a live preview; save a picture
+  from a page to disk at its original resolution.
+- Undo and redo (Ctrl+Z / Ctrl+Y) across every edit kind.
 
 ### Printing
 - Print through the system print dialog (XDG desktop portal), with the
@@ -97,8 +60,8 @@ state of other platforms.
 
 ### Interface
 - Menu bar (File / Edit / View / Tools) plus a two-row toolbar whose second
-  row is contextual to the active tool.
-- Persistent tool modes (select text / highlight / pick image).
+  row is contextual to the active tool; every shortcut is listed in the menus.
+- Persistent tool modes (select / markup / text / image).
 
 ### Known limitations
 - Printing and system-font substitution are Linux-only (they use the XDG
@@ -106,5 +69,10 @@ state of other platforms.
 - macOS is unverified; Windows is not supported yet.
 - Text editing with reflow is intentionally out of scope.
 - Digital-signature *creation* is not implemented (only validation).
+- Text boxes are Helvetica only and can write Latin-1 text (plus curly quotes,
+  dashes and €); font choice, per-word colour and resizing are planned.
+- Annotations written by other programs can be deleted, but only text boxes
+  made by this app are guaranteed to survive move / edit unchanged.
 
+[Unreleased]: https://edjmir.com/edjmir/OpenPdfReader/compare/v0.1.0...main
 [0.1.0]: https://edjmir.com/edjmir/OpenPdfReader/releases/tag/v0.1.0
