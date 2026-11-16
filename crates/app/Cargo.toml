@@ -1,0 +1,36 @@
+# app: the Slint desktop application (entry point + UI).
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+# The crate is named `app` (its module is `crate::app`), but the shipped
+# executable is `openpdfreader` — the name the .desktop file and users expect.
+# `cargo run -p app` still works.
+[[bin]]
+name = "openpdfreader"
+path = "src/main.rs"
+
+[dependencies]
+pdf-core = { path = "../pdf-core" }      # engine-agnostic traits the app codes against
+pdf-render = { path = "../pdf-render" }  # Poppler engine, used only to construct documents
+pdf-write = { path = "../pdf-write" }    # lopdf engine: writes highlight copies ("Save As…")
+pdf-ocr = { path = "../pdf-ocr" }        # Tesseract engine: recognizes image-only pages
+slint = { workspace = true }      # UI toolkit; renders the window and drives the event loop
+rfd = { workspace = true }        # native "Open file…" dialog (Slint provides none)
+thiserror = { workspace = true }  # typed app errors shown in the status bar
+dirs = { workspace = true }       # locate the per-user config dir for the recent-files list
+arboard = { workspace = true }    # copy selected text to the OS clipboard (Ctrl+C)
+image = { workspace = true }      # encode rendered pages as PNG/JPEG ("Export…")
+
+# Printing goes through the XDG desktop portal, which only exists on
+# unix-likes; elsewhere `print.rs` reports the platform as unsupported
+# rather than failing to build.
+[target.'cfg(unix)'.dependencies]
+ashpd = { workspace = true }
+
+[build-dependencies]
+slint-build = { workspace = true }  # compiles ui/*.slint into Rust at build time

@@ -1,0 +1,17 @@
+# pdf-render: Poppler-backed reading/rendering (read path).
+# Implements the `pdf-core` traits; no UI code, no write-path code.
+[package]
+name = "pdf-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pdf-core = { path = "../pdf-core" }  # the traits this crate implements
+# v23_8 unlocks the signature-validation bindings (needs poppler-glib ≥ 23.8).
+poppler-rs = { version = "0.26", features = ["v23_8"] }  # safe bindings to poppler-glib, the rendering engine
+cairo-rs = "0.22"    # poppler renders into cairo surfaces (version matches poppler-rs)
+glib = "0.22"        # path→URI conversion + GLib error handling (version matches poppler-rs)
+gio = "0.22"         # gio::Cancellable::NONE for poppler's signature validation (matches glib)

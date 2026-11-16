@@ -1,0 +1,8 @@
+# bindgen (leptonica-sys/tesseract-sys, via leptess) parses C headers with
+# libclang. With only clang-libs installed — no `clang` binary — libclang
+# fails to locate its own builtin headers on Fedora ("stddef.h not found").
+# Pointing at the resource dir explicitly fixes that; the flag is harmless
+# on systems where clang is fully installed. The durable fix is adding the
+# `clang` package to the system dependencies (see CLAUDE.md).
+[env]
+BINDGEN_EXTRA_CLANG_ARGS = "-I/usr/lib/clang/22/include"

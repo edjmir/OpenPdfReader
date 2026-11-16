@@ -1,0 +1,369 @@
+// Left sidebar: page thumbnails and, when the document has an outline, a
+// table-of-contents panel behind a small tab bar. Structure/style only —
+// thumbnail rendering and outline data live in Rust.
+
+import { ScrollView } from "std-widgets.slint";
+import { PageSlot } from "canvas.slint";
+
+// One row of the contents panel, precomputed by Rust from the PDF outline
+// (flat pre-order list; nesting expressed as depth).
+export struct OutlineRow {
+    title: string,
+    depth: int,
+    has-page: bool,
+}
+
+export component Sidebar inherits Rectangle {
+    // Thumbnails (fixed width, per-page height); images filled in lazily.
+    in property <[PageSlot]> thumbnails: [];
+    // 1-based display position shown in the main view; 0 when none (the
+    // canvas and this column share the pending page order).
+    in property <int> current-page;
+    // Reorder-drag feedback, driven by Rust: the dragged slot (dimmed)
+    // and the insertion line's column y (< 0 hides it).
+    in property <int> dragged-thumb: -1;
+    in property <length> drop-indicator-y: -1px;
+    // Document outline; empty when the document has none (hides its tab).
+    in property <[OutlineRow]> outline: [];
+    // Bookmarked pages of the open document (0-based, ascending).
+    in property <[int]> bookmarks: [];
+    // 0 = thumbnails, 1 = contents, 2 = bookmarks; reset to 0 by Rust on open.
+    in-out property <int> active-tab: 0;
+
+    in-out property <length> scroll-y <=> thumbs-flick.viewport-y;
+
+    callback page-clicked(int);
+    // Hover ✕ on a thumbnail: delete that slot from the pending view.
+    callback page-deleted(int);
+    // Thumbnail reorder drag: slot picked up / pointer at column y / drop.
+    callback reorder-started(int);
+    callback reorder-moved(length);
+    callback reorder-dropped();
+    callback outline-clicked(int);
+    // Both carry the 0-based page of the clicked bookmark row.
+    callback bookmark-clicked(int);
+    callback bookmark-removed(int);
+    callback scrolled();
+
+    property <bool> show-outline: root.active-tab == 1 && root.outline.length > 0;
+    property <bool> show-bookmarks: root.active-tab == 2;
+    property <length> tabs-height: 28px;
+
+    background: #333333;
+    clip: true;
+
+    // Tab bar: Pages, Contents (only when an outline exists), Bookmarks.
+    Rectangle {
+        y: 0;
+        height: root.tabs-height;
+        background: #2b2b2b;
+
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 3px;
+
+            Rectangle {
+                border-radius: 3px;
+                background: !root.show-outline && !root.show-bookmarks
+                    ? #525252
+                    : (pages-touch.has-hover ? #3f3f3f : transparent);
+
+                pages-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.active-tab = 0; }
+                }
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "Pages";
+                    color: #e8e8e8;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.outline.length > 0: Rectangle {
+                border-radius: 3px;
+                background: root.show-outline
+                    ? #525252
+                    : (contents-touch.has-hover ? #3f3f3f : transparent);
+
+                contents-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.active-tab = 1; }
+                }
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "Contents";
+                    color: #e8e8e8;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                // Star tab: label kept to a glyph so three tabs fit 160px.
+                width: 26px;
+                border-radius: 3px;
+                background: root.show-bookmarks
+                    ? #525252
+                    : (bookmarks-touch.has-hover ? #3f3f3f : transparent);
+
+                bookmarks-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.active-tab = 2; }
+                }
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "★";
+                    color: #e8e8e8;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    content := Rectangle {
+        y: root.tabs-height;
+        width: 100%;
+        height: parent.height - root.tabs-height;
+
+        thumbs-flick := ScrollView {
+            visible: !root.show-outline && !root.show-bookmarks;
+            // No drag-panning here: dragging a thumbnail *reorders* it
+            // (the wheel and the scrollbar still scroll).
+            changed viewport-y => { root.scrolled(); }
+
+            // Padding and spacing must match PAGE_SPACING in app.rs — the
+            // Rust thumbnail layout mirrors this geometry.
+            VerticalLayout {
+                padding: 10px;
+                spacing: 10px;
+
+                for slot[index] in root.thumbnails: row := Rectangle {
+                    height: slot.height;
+                    // The picked-up page floats as a dimmed ghost until
+                    // dropped.
+                    opacity: index == root.dragged-thumb ? 0.4 : 1;
+
+                    Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        width: slot.width;
+                        height: slot.height;
+                        background: white;
+
+                        Image {
+                            source: slot.image;
+                            width: 100%;
+                            height: 100%;
+                        }
+
+                        // Border overlay (drawn above the image): blue for
+                        // the current page, subtle outline otherwise.
+                        Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            background: transparent;
+                            border-width: index + 1 == root.current-page ? 2px : 1px;
+                            border-color: index + 1 == root.current-page ? #4a90d9 : #202020;
+                        }
+
+                        // Page number badge, bottom-right.
+                        Rectangle {
+                            x: parent.width - self.width - 4px;
+                            y: parent.height - self.height - 4px;
+                            width: badge.preferred-width + 8px;
+                            height: badge.preferred-height + 4px;
+                            background: #000000aa;
+                            border-radius: 3px;
+
+                            badge := Text {
+                                x: 4px;
+                                y: 2px;
+                                text: index + 1;
+                                color: white;
+                                font-size: 11px;
+                            }
+                        }
+
+                        // Click jumps to the page; dragging past a small
+                        // threshold turns into a reorder instead (reported
+                        // in column coordinates: row.y + local mouse y).
+                        touch := TouchArea {
+                            property <length> press-y;
+                            property <bool> dragging: false;
+                            // An open hand says "this can be dragged"; it
+                            // closes while a page is being carried.
+                            mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.grab;
+
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down
+                                    && event.button == PointerEventButton.left) {
+                                    self.press-y = self.mouse-y;
+                                    self.dragging = false;
+                                }
+                                if (event.kind == PointerEventKind.up
+                                    && event.button == PointerEventButton.left) {
+                                    if (self.dragging) {
+                                        root.reorder-dropped();
+                                    } else {
+                                        root.page-clicked(index);
+                                    }
+                                    self.dragging = false;
+                                }
+                            }
+                            moved => {
+                                if (!self.dragging
+                                    && (self.mouse-y - self.press-y > 6px
+                                        || self.press-y - self.mouse-y > 6px)) {
+                                    self.dragging = true;
+                                    root.reorder-started(index);
+                                }
+                                if (self.dragging) {
+                                    root.reorder-moved(row.y + self.mouse-y);
+                                }
+                            }
+                        }
+
+                        // Delete button, revealed on hover (top-right;
+                        // hidden on the last remaining page). Being on
+                        // top, its click never reaches the drag area.
+                        delete-touch := TouchArea {
+                            x: parent.width - 22px;
+                            y: 2px;
+                            width: 20px;
+                            height: 20px;
+                            visible: (touch.has-hover || self.has-hover)
+                                && root.thumbnails.length > 1;
+                            mouse-cursor: pointer;
+                            clicked => { root.page-deleted(index); }
+
+                            Rectangle {
+                                background: #000000aa;
+                                border-radius: 3px;
+
+                                Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: "✕";
+                                    color: delete-touch.has-hover ? #ff8a8a : #e0e0e0;
+                                    font-size: 11px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Insertion line shown while a drag hovers a valid drop gap.
+            if root.drop-indicator-y >= 0px: Rectangle {
+                y: root.drop-indicator-y - 1px;
+                height: 3px;
+                width: 100%;
+                background: #4a90d9;
+            }
+        }
+
+        outline-flick := ScrollView {
+            visible: root.show-outline;
+
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+
+                for row[index] in root.outline: Rectangle {
+                    height: 24px;
+                    border-radius: 3px;
+                    background: row-touch.has-hover ? #4a4a4a : transparent;
+
+                    row-touch := TouchArea {
+                        clicked => { root.outline-clicked(index); }
+                    }
+
+                    Text {
+                        x: 6px + row.depth * 12px;
+                        width: max(0px, parent.width - self.x - 4px);
+                        height: 100%;
+                        vertical-alignment: center;
+                        text: row.title;
+                        // Entries without an in-document target are muted.
+                        color: row.has-page ? #e8e8e8 : #909090;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+
+        bookmarks-flick := ScrollView {
+            visible: root.show-bookmarks;
+
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+
+                for page[index] in root.bookmarks: Rectangle {
+                    height: 26px;
+                    border-radius: 3px;
+                    background: bookmark-touch.has-hover ? #4a4a4a : transparent;
+
+                    bookmark-touch := TouchArea {
+                        clicked => { root.bookmark-clicked(page); }
+                    }
+
+                    Text {
+                        x: 8px;
+                        width: max(0px, parent.width - 30px);
+                        height: 100%;
+                        vertical-alignment: center;
+                        text: "Page " + (page + 1);
+                        color: #e8e8e8;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+
+                    // Remove button, revealed on row hover. Being on top,
+                    // its click does not bubble into the row's jump.
+                    remove-touch := TouchArea {
+                        x: parent.width - 24px;
+                        width: 20px;
+                        height: 100%;
+                        visible: bookmark-touch.has-hover || self.has-hover;
+                        clicked => { root.bookmark-removed(page); }
+
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "✕";
+                            color: remove-touch.has-hover ? #ff8a8a : #a0a0a0;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.show-bookmarks && root.bookmarks.length == 0: Text {
+            x: 10px;
+            y: 12px;
+            width: parent.width - 20px;
+            text: "No bookmarks yet.\n\nCtrl+D (or ☆ in the toolbar) bookmarks the current page.";
+            color: #a8a8a8;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+}

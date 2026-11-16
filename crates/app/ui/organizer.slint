@@ -1,0 +1,160 @@
+// Organizer mode: a large grid of page thumbnails with multi-selection
+// for batch operations — delete, extract, drag-reorder (the PDF
+// Arranger experience). Structure/style only: grid layout math, lazy
+// rendering and the selection itself live in Rust.
+
+// One grid cell. Geometry comes from Rust's GridLayout in content-block
+// coordinates (the grid centers the block); `image` stays empty until
+// lazily rendered.
+export struct GridCell {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    image: image,
+    selected: bool,
+}
+
+export component OrganizerGrid inherits Rectangle {
+    in property <[GridCell]> cells: [];
+    in property <length> content-width;
+    in property <length> content-height;
+    // Reorder-drag feedback, driven by Rust: the dragged cell (dimmed)
+    // and the insertion line (content coordinates; drop-x < 0 hides it).
+    in property <int> dragged-cell: -1;
+    in property <length> drop-x: -1px;
+    in property <length> drop-y;
+    in property <length> drop-height;
+
+    // Scroll position (Flickable semantics: 0 at top, negative down).
+    in-out property <length> scroll-y <=> flick.viewport-y;
+
+    // Index plus the Ctrl/Shift modifier state of the click.
+    callback cell-clicked(int, bool, bool);
+    // Double-click: back to the reading view on that page.
+    callback cell-activated(int);
+    // Reorder drag: cell picked up / pointer at content (x, y) / drop.
+    callback reorder-started(int);
+    callback reorder-moved(length, length);
+    callback reorder-dropped();
+    callback scrolled();
+
+    background: #3a3a3a;
+
+    flick := Flickable {
+        // Explicit size (the std-widgets ScrollView pattern; see canvas).
+        width: parent.width;
+        height: parent.height;
+        // The wheel still scrolls; dragging a cell reorders it.
+        interactive: false;
+        changed viewport-y => { root.scrolled(); }
+        viewport-width: max(self.width, root.content-width);
+        viewport-height: max(self.height, root.content-height);
+
+        // Horizontal centering of the grid block (single shared offset).
+        property <length> content-offset: (self.viewport-width - root.content-width) / 2;
+
+        for cell[index] in root.cells: Rectangle {
+            x: flick.content-offset + cell.x;
+            y: cell.y;
+            width: cell.width;
+            height: cell.height;
+            background: white;
+            // The picked-up page floats as a dimmed ghost until dropped.
+            opacity: index == root.dragged-cell ? 0.4 : 1;
+
+            Image {
+                source: cell.image;
+                width: 100%;
+                height: 100%;
+            }
+
+            // Selection tint and border, drawn above the image.
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                background: cell.selected ? #4a90d92e : transparent;
+                border-width: cell.selected ? 3px : 1px;
+                border-color: cell.selected ? #4a90d9 : #202020;
+            }
+
+            // Page number badge, bottom-center — this *is* the number
+            // the page gets when the result is saved.
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height - 4px;
+                width: badge.preferred-width + 10px;
+                height: badge.preferred-height + 4px;
+                background: #000000aa;
+                border-radius: 3px;
+
+                badge := Text {
+                    x: 5px;
+                    y: 2px;
+                    text: index + 1;
+                    color: white;
+                    font-size: 11px;
+                }
+            }
+
+            // Click selects (with Ctrl/Shift semantics); dragging past a
+            // small threshold turns into a reorder; double-click opens
+            // the page in the reading view.
+            touch := TouchArea {
+                property <length> press-x;
+                property <length> press-y;
+                property <bool> dragging: false;
+                // An open hand says "this can be dragged"; it closes while
+                // pages are being carried.
+                mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.grab;
+
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down
+                        && event.button == PointerEventButton.left) {
+                        self.press-x = self.mouse-x;
+                        self.press-y = self.mouse-y;
+                        self.dragging = false;
+                    }
+                    if (event.kind == PointerEventKind.up
+                        && event.button == PointerEventButton.left) {
+                        if (self.dragging) {
+                            root.reorder-dropped();
+                        } else {
+                            root.cell-clicked(
+                                index,
+                                event.modifiers.control,
+                                event.modifiers.shift);
+                        }
+                        self.dragging = false;
+                    }
+                }
+                double-clicked => { root.cell-activated(index); }
+                moved => {
+                    if (!self.dragging
+                        && (self.mouse-x - self.press-x > 6px
+                            || self.press-x - self.mouse-x > 6px
+                            || self.mouse-y - self.press-y > 6px
+                            || self.press-y - self.mouse-y > 6px)) {
+                        self.dragging = true;
+                        root.reorder-started(index);
+                    }
+                    if (self.dragging) {
+                        // Content coordinates: cell origin + local mouse.
+                        root.reorder-moved(
+                            cell.x + self.mouse-x,
+                            cell.y + self.mouse-y);
+                    }
+                }
+            }
+        }
+
+        // Insertion line shown while a drag hovers a valid drop gap.
+        if root.drop-x >= 0px: Rectangle {
+            x: flick.content-offset + root.drop-x - 1.5px;
+            y: root.drop-y;
+            width: 3px;
+            height: root.drop-height;
+            background: #4a90d9;
+        }
+    }
+}

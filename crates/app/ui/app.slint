@@ -1,0 +1,1494 @@
+// Root UI component: toolbar on top, thumbnail sidebar + continuously
+// scrolling page canvas in the middle, status bar at the bottom. Logic (file
+// dialog, lazy rendering, zoom/layout math) lives in Rust; this file only
+// declares structure, style and the callbacks Rust wires up.
+
+import { Button, CheckBox, LineEdit } from "std-widgets.slint";
+import { PasswordField } from "password_field.slint";
+import { ToolBar, OcrLanguage } from "toolbar.slint";
+import { StatusBar } from "statusbar.slint";
+import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, MarkupRect, FreeTextBox, TextEditRect, ImagePreview, FormWidget } from "canvas.slint";
+import { Sidebar, OutlineRow } from "sidebar.slint";
+import { OrganizerGrid, GridCell } from "organizer.slint";
+
+// One digital signature, precomputed by Rust for the signatures panel.
+export struct SignatureRow {
+    signer: string,
+    status: string,   // human summary of the validation result
+    detail: string,   // signing time / issuer / expiry
+    kind: int,        // 0 = valid, 1 = warning, 2 = error
+}
+
+export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, MarkupRect, FreeTextBox, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget }
+
+export component AppWindow inherits Window {
+    // File name of the currently open document; empty when none is open.
+    in property <string> document-name;
+    in property <string> status-text: "No document open";
+    // All pages at the current scale; images filled in lazily by Rust.
+    in property <[PageSlot]> page-slots: [];
+    // Thumbnails (fixed width, per-page height); images filled in lazily.
+    in property <[PageSlot]> thumbnails: [];
+    // Content-block size from Rust's PageLayout (drives panning/scrolling).
+    in property <length> content-width;
+    in property <length> content-height;
+    // Book-style two-page spread (toolbar "Dual" toggle).
+    in-out property <bool> dual-mode: false;
+    // 1-based page shown; 0 while no document is open.
+    in property <int> current-page;
+    in property <int> page-count;
+    in property <int> zoom-percent;
+    // Search overlays and toolbar feedback, provided by Rust.
+    in property <[SearchHighlight]> search-highlights: [];
+    in property <string> search-status;
+    in property <bool> search-active;
+    // Recently opened files for the start screen.
+    in property <[RecentEntry]> recent-files: [];
+    // Text-selection overlay rectangles, provided by Rust.
+    in property <[SelectionRect]> selection-rects: [];
+    // Document outline for the sidebar's contents tab.
+    in property <[OutlineRow]> outline: [];
+    // Bookmarked pages (0-based) of the open document, for the sidebar.
+    in property <[int]> bookmarks: [];
+    // Whether the current page is bookmarked (toolbar star).
+    in property <bool> current-bookmarked;
+    // Whether the current page is an OCR candidate (scan, no text layer)
+    // and whether it was recognized this session.
+    in property <bool> current-image-only;
+    in property <bool> current-ocr-done;
+    // Installed Tesseract packs and the spec OCR will use ("spa+eng").
+    in property <[OcrLanguage]> ocr-languages: [];
+    in property <string> ocr-language-spec;
+    // Batch OCR: candidate availability, running state, progress label.
+    in property <bool> has-ocr-candidates;
+    in property <bool> ocr-batch-running;
+    in property <string> ocr-batch-progress;
+    // Pending (unsaved) highlight overlays, and whether a text selection
+    // exists (enables the selection-driven actions).
+    in property <[MarkupRect]> pending-highlight-rects: [];
+    // The markup tool's settings (Rust owns all three): the kind it makes
+    // (0 highlight, 1 underline, 2 strike-through), that kind's palette and
+    // which entry new markups use — see `markup_settings.rs`.
+    in property <int> markup-kind: 0;
+    in property <[color]> markup-palette: [];
+    in property <int> markup-color-index: 0;
+    in property <bool> selection-active;
+    // Whether the pending page order differs from the document's (enables
+    // "Reset"). Every *other* pending-edit kind only reaches the UI through
+    // `has-unsaved-edits`, which is what "Save" is gated on.
+    in property <bool> reordered;
+    // Pending text-run replacements, previewed over their run. The
+    // "Replace text…" modal edits `text-edit-replacement` (seeded from the
+    // selection); Rust reads it on submit.
+    in property <[TextEditRect]> text-edit-rects: [];
+    // Picked image: its outline, whether one is picked, and the replace
+    // prompt (Rust fills the warning when the picture is shared).
+    // `image-previews` paints each *staged* replacement over the picture it
+    // replaces, so the swap shows before the file is written.
+    in property <[SelectionRect]> image-selection-rects: [];
+    in property <[ImagePreview]> image-previews: [];
+    in property <bool> image-selected: false;
+    in property <bool> image-prompt: false;
+    in property <string> image-prompt-detail;
+    in property <string> image-prompt-warning;
+    callback image-replace-requested();
+    // Save the picked picture to a PNG/JPEG file.
+    callback image-save-requested();
+    callback image-replace-confirmed();
+    callback image-replace-cancelled();
+    // Whether the last edit can be taken back (toolbar "Undo" / Ctrl+Z).
+    in property <bool> can-undo: false;
+    in property <bool> can-redo: false;
+    callback redo-requested();
+    // File ▸ Quit: the same path as closing the window (unsaved-edits prompt).
+    callback quit-requested();
+    callback first-page-requested();
+    callback last-page-requested();
+    // See `PageCanvas.form-text-focused`; Rust resets it on widget rebuilds.
+    in-out property <bool> form-text-focused: false;
+
+    // Hands the keyboard back to the document. Rust calls it after actions
+    // that destroy the control that had focus (the contextual toolbar row
+    // swaps its buttons) — with no focused element, plain keys go nowhere.
+    public function focus-document() {
+        key-handler.focus();
+    }
+    // Whether anything is pending that "Save" would write (any edit kind).
+    in property <bool> has-unsaved-edits: false;
+    callback undo-requested();
+    // Fired (by Rust, from the render thread's wake-up) when rasterized
+    // pages are waiting to be put in their slots. No UI raises it.
+    callback render-ready();
+    // Active tool (`app::Tool` as an int): 0 select text, 1 markup, 3 text box,
+    // 2 pick image. Rust owns the value; the UI only requests a change.
+    in property <int> tool: 0;
+    callback tool-selected(int);
+    in property <bool> edit-text-prompt: false;
+    in property <string> edit-text-original;
+    in property <string> edit-text-error;
+    // The run's font can't show some replacement characters: a substitute
+    // font will be used. Set by Rust; a second submit confirms.
+    in property <bool> edit-text-fallback-warning: false;
+    in-out property <string> edit-text-replacement;
+    callback edit-text-requested();
+    callback edit-text-submitted();
+    callback edit-text-cancelled();
+    // Reorder-drag feedback for the sidebar, computed in Rust.
+    in property <int> dragged-thumb: -1;
+    in property <length> drop-indicator-y: -1px;
+    // Presentation mode: fullscreen, one page on black, chrome hidden.
+    in property <bool> presentation: false;
+    // Current page pre-rendered by Rust at screen-fit scale.
+    in property <image> presentation-image;
+    // Password prompt for an encrypted document: whether it is shown, the
+    // file name it targets, and whether a previous attempt was wrong.
+    in property <bool> password-prompt: false;
+    in property <string> password-prompt-name;
+    in property <bool> password-error: false;
+    // "Protect…" prompt: whether it is shown and a validation error (empty
+    // string = none), set by Rust after checking the fields. The field
+    // values live in these two-way properties; Rust reads them on submit
+    // and resets them when the modal opens.
+    in property <bool> encrypt-prompt: false;
+    in property <string> encrypt-error;
+    in-out property <string> encrypt-open-password;
+    in-out property <string> encrypt-open-confirm;
+    in-out property <string> encrypt-owner-password;
+    in-out property <string> encrypt-owner-confirm;
+    in-out property <bool> encrypt-allow-print: true;
+    in-out property <bool> encrypt-allow-copy: true;
+    in-out property <bool> encrypt-allow-modify: true;
+    in-out property <bool> encrypt-allow-annotate: true;
+    // Digital signatures found in the document (validated by Rust) and
+    // whether the read-only signatures panel is open.
+    in property <[SignatureRow]> signatures: [];
+    in property <bool> has-signatures: false;
+    in property <bool> signatures-prompt: false;
+    // Form filling: interactive field widgets overlaid on the pages
+    // (empty unless the document has a fillable form).
+    in property <[FormWidget]> form-widgets: [];
+    // "Unsaved changes" prompt shown when closing with pending edits.
+    in property <bool> close-prompt: false;
+    // Organizer mode: the content area shows a multi-select thumbnail
+    // grid instead of the reading view (toolbar "Organize" / F8).
+    in property <bool> organizer: false;
+    in property <[GridCell]> grid-slots: [];
+    in property <length> grid-content-width;
+    in property <length> grid-content-height;
+    in property <int> dragged-grid-cell: -1;
+    in property <length> grid-drop-x: -1px;
+    in property <length> grid-drop-y;
+    in property <length> grid-drop-height;
+    // Number of selected pages in the grid (drives the toolbar actions).
+    in property <int> organizer-selection-count;
+    // Grid scroll position; lives here so it survives leaving the mode.
+    in-out property <length> grid-scroll-y;
+    // Sidebar tab (0 = pages, 1 = contents, 2 = bookmarks); reset on open.
+    in-out property <int> sidebar-tab <=> sidebar.active-tab;
+
+    // Geometry read by Rust to compute fit scales and visible pages/thumbs.
+    out property <length> canvas-width: canvas.width;
+    out property <length> canvas-height: canvas.height;
+    out property <length> sidebar-height: sidebar.height;
+    // Content-area size — the organizer grid fills it (the grid itself
+    // is conditional, so Rust reads the always-present wrapper).
+    out property <length> organizer-width: content-area.width;
+    out property <length> organizer-height: content-area.height;
+    // Scroll positions (Flickable semantics: 0 at top, negative scrolled down).
+    in-out property <length> scroll-y <=> canvas.scroll-y;
+    in-out property <length> thumbs-scroll-y <=> sidebar.scroll-y;
+
+    // Emitted on user intent; handled in Rust (bindings.rs).
+    callback open-file-requested();
+    callback previous-page-requested();
+    callback next-page-requested();
+    callback zoom-in-requested();
+    callback zoom-out-requested();
+    // Ctrl+wheel zoom anchored on the cursor (viewport coordinates).
+    callback zoom-wheel-requested(int, length, length);
+    callback fit-page-requested();
+    callback fit-width-requested();
+    // Fired on canvas resize so fit modes can re-render at the new size.
+    callback canvas-resized();
+    // Fired on scroll so newly visible pages/thumbnails get rendered.
+    callback scrolled();
+    callback thumbnails-scrolled();
+    // Fired when a thumbnail is clicked (0-based slot index).
+    callback thumbnail-clicked(int);
+    // Thumbnail reorder drag: slot picked up / pointer at column y / drop.
+    callback thumbnail-reorder-started(int);
+    callback thumbnail-reorder-moved(length);
+    callback thumbnail-reorder-dropped();
+    // Fired when an outline row is clicked (index into `outline`).
+    callback outline-entry-clicked(int);
+    // Bookmark intents: toggle current page; jump to / remove a page.
+    callback bookmark-toggle-requested();
+    callback bookmark-page-clicked(int);
+    callback bookmark-page-removed(int);
+    // Highlight the selection; save a copy with the pending highlights.
+    callback highlight-requested();
+    // Pointer feedback (see `PageCanvas`): what the pointer is over, and
+    // the colours the tool badge shows. `hovered` asks Rust what is there.
+    in property <int> hover-kind: 0;
+    in property <color> markup-color: #ffe600;
+    in property <color> text-tool-color: black;
+    callback canvas-hovered(length, length);
+    // The selected annotation: its outline, whether there is one, and the
+    // request to remove it (toolbar button, Edit menu, Delete key).
+    in property <[SelectionRect]> annotation-selection: [];
+    in property <bool> annotation-selected: false;
+    callback annotation-delete-requested();
+    // See the matching `ToolBar` properties: what kind is selected, the
+    // palette to recolour markup with, and the re-edit request (toolbar
+    // button or a double click on the page).
+    in property <int> annotation-kind: 0;
+    in property <[color]> annotation-palette: [];
+    in property <int> annotation-color-index: -1;
+    callback annotation-color-selected(int);
+    callback annotation-edit-requested();
+    // Text boxes (see the matching `PageCanvas` / `ToolBar` properties):
+    // the pending ones, the drag outline, the box being typed into, and the
+    // tool's size / colour settings. Rust owns all of it.
+    in property <[FreeTextBox]> free-texts: [];
+    in property <[SelectionRect]> textbox-outline: [];
+    in property <bool> textbox-editing: false;
+    in property <length> textbox-x;
+    in property <length> textbox-y;
+    in property <length> textbox-width;
+    in property <length> textbox-height;
+    in property <length> textbox-font-size: 12px;
+    in property <length> textbox-padding: 2px;
+    in property <color> textbox-color: black;
+    in-out property <string> textbox-text;
+    callback textbox-commit();
+    in property <string> textbox-size-label: "12";
+    in property <[color]> textbox-palette: [];
+    in property <int> textbox-color-index: 0;
+    callback textbox-size-step(int);
+    callback textbox-color-selected(int);
+    // A markup kind button was clicked (see `markup-kind`).
+    callback markup-kind-selected(int);
+    // A palette swatch was clicked (index into `markup-palette`).
+    callback markup-color-selected(int);
+    callback save-requested();
+    callback save-as-requested();
+    // Export the current page as a PNG/JPEG image (Ctrl+E).
+    callback export-requested();
+    // Extract the current page as a standalone PDF.
+    callback extract-requested();
+    // Print through the system print dialog (Ctrl+P).
+    callback print-requested();
+    // Append other PDFs and save the merged result.
+    callback merge-requested();
+    // Recognize the current image-only page (stages text for Save As…).
+    callback ocr-requested();
+    // Toggle a Tesseract language pack in the OCR selection.
+    callback ocr-language-toggled(string);
+    // Batch OCR over every page without a text layer; and its cancel.
+    callback ocr-batch-requested();
+    callback ocr-batch-cancel-requested();
+    // Page-set edits on the pending view: delete the current page
+    // (Delete key), delete a sidebar slot (hover ✕), restore the
+    // document's own page set and order.
+    callback page-delete-requested();
+    callback thumbnail-delete-requested(int);
+    callback reset-pages-requested();
+    // Enter/leave presentation mode (F5; Esc also leaves, handled in Rust).
+    callback presentation-toggle-requested();
+    // Organizer mode: enter/leave (toolbar button, F8; Esc leaves),
+    // grid interactions and selection-wide operations.
+    callback organizer-toggle-requested();
+    callback grid-cell-clicked(int, bool, bool);
+    callback grid-cell-activated(int);
+    callback grid-reorder-started(int);
+    callback grid-reorder-moved(length, length);
+    callback grid-reorder-dropped();
+    callback grid-scrolled();
+    callback organizer-delete-requested();
+    callback organizer-extract-requested();
+    callback organizer-select-all-requested();
+    // Fired after `dual-mode` flips; Rust relayouts accordingly.
+    callback spread-toggle-requested();
+    // Rotate the whole view a quarter turn (toolbar ⟲/⟳, Ctrl+←/→).
+    callback rotate-clockwise-requested();
+    callback rotate-counter-clockwise-requested();
+    // Search intents (query from the toolbar's search field).
+    callback search-submitted(string);
+    callback search-cleared();
+    callback search-next-requested();
+    callback search-previous-requested();
+    // Fired with the 0-based index of the clicked recent file.
+    callback recent-file-clicked(int);
+    // Pin/unpin the recent file at the given index.
+    callback recent-pin-toggled(int);
+    // Keyboard scroll: +1 = one step down, -1 = one step up.
+    callback scroll-step-requested(int);
+    // Text selection drag (viewport coordinates) and copy. `selection-
+    // finished` fires on release; what it does depends on the active tool.
+    callback selection-started(length, length);
+    callback selection-updated(length, length);
+    callback selection-finished();
+    callback copy-requested();
+    callback escape-pressed();
+    // Password prompt: submit the typed password, or cancel opening.
+    callback password-submitted(string);
+    callback password-cancelled();
+    // Protect prompt: open it, submit (Rust reads the properties above and
+    // validates), cancel.
+    callback encrypt-requested();
+    callback encrypt-submitted();
+    callback encrypt-cancelled();
+    // Signatures panel: open it, close it.
+    callback signatures-requested();
+    callback signatures-closed();
+    // Form-field edits, keyed by field name (in-canvas editing).
+    callback form-text-edited(string, string);
+    callback form-checkbox-toggled(string, bool);
+    callback form-choice-selected(string, string);
+    callback form-radio-selected(string, string);
+    callback form-committed(string);
+    // Close prompt actions: save in place / save as / discard / cancel.
+    callback close-save();
+    callback close-save-as();
+    callback close-discard();
+    callback close-cancel();
+
+    title: root.document-name == ""
+        ? "OpenPdfReader"
+        : root.document-name + " — OpenPdfReader";
+    preferred-width: 1024px;
+    preferred-height: 768px;
+    forward-focus: key-handler;
+
+    // True while any modal owns the keyboard. Every menu entry is disabled
+    // then, which also disables its shortcut (the runtime filters shortcuts
+    // by `enabled`) — otherwise Ctrl+O would fire behind the password prompt.
+    property <bool> modal-open: root.password-prompt || root.encrypt-prompt
+        || root.image-prompt || root.edit-text-prompt
+        || root.signatures-prompt || root.close-prompt;
+    // Menu entries that need a document, plus the modal guard.
+    property <bool> menu-ready: root.page-count > 0 && !root.modal-open;
+    // True while the user is typing in a text field. Shortcuts a text field
+    // also uses (undo, redo, copy, Home/End) are menu entries gated on this:
+    // disabled, the menu bar lets the key through to the field.
+    property <bool> text-editing: toolbar.search-focused || root.form-text-focused
+        || root.textbox-editing;
+    // A menu entry whose shortcut a text field would otherwise lose.
+    property <bool> document-keys: root.menu-ready && !root.text-editing;
+
+    // Document-wide actions live here rather than in the toolbar: 34
+    // controls in one row overflowed the window. Menu-bar shortcuts are
+    // processed before the focused element, so only keys that no text input
+    // uses may live here — Ctrl+C, Ctrl+Z and Ctrl+A stay in the key handler
+    // below so copy/undo/select-all keep working inside a field.
+    MenuBar {
+        // Presentation mode is meant to be nothing but the page on black;
+        // the shortcuts keep working while it is hidden.
+        visible: !root.presentation;
+
+        Menu {
+            title: "File";
+            MenuItem {
+                title: "Open…";
+                shortcut: @keys(Control + "o");
+                enabled: !root.modal-open;
+                activated => { root.open-file-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Save";
+                shortcut: @keys(Control + "s");
+                enabled: root.menu-ready && root.has-unsaved-edits;
+                activated => { root.save-requested(); }
+            }
+            MenuItem {
+                title: "Save As…";
+                shortcut: @keys(Control + Shift + "s");
+                enabled: root.menu-ready;
+                activated => { root.save-as-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Export page as image…";
+                shortcut: @keys(Control + "e");
+                enabled: root.menu-ready;
+                activated => { root.export-requested(); }
+            }
+            MenuItem {
+                title: "Extract page as PDF…";
+                enabled: root.menu-ready;
+                activated => { root.extract-requested(); }
+            }
+            MenuItem {
+                title: "Merge with other PDFs…";
+                enabled: root.menu-ready;
+                activated => { root.merge-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Print…";
+                shortcut: @keys(Control + "p");
+                enabled: root.menu-ready;
+                activated => { root.print-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Protect…";
+                enabled: root.menu-ready;
+                activated => { root.encrypt-requested(); }
+            }
+            MenuItem {
+                title: "Digital signatures…";
+                enabled: root.menu-ready && root.has-signatures;
+                activated => { root.signatures-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Quit";
+                shortcut: @keys(Control + "q");
+                enabled: !root.modal-open;
+                activated => { root.quit-requested(); }
+            }
+        }
+
+        Menu {
+            title: "Edit";
+            // Undo, redo and copy are menu shortcuts — they work wherever the
+            // focus is — but switch off while a text field is being typed
+            // into (`document-keys`), so the field keeps its own.
+            MenuItem {
+                title: "Undo";
+                shortcut: @keys(Control + "z");
+                enabled: root.document-keys && root.can-undo;
+                activated => { root.undo-requested(); }
+            }
+            MenuItem {
+                // Ctrl+Shift+Z does the same (root key handler).
+                title: "Redo";
+                shortcut: @keys(Control + "y");
+                enabled: root.document-keys && root.can-redo;
+                activated => { root.redo-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Copy";
+                shortcut: @keys(Control + "c");
+                enabled: root.document-keys && root.selection-active;
+                activated => { root.copy-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Highlight selection";
+                shortcut: @keys(Control + "h");
+                enabled: root.menu-ready && root.selection-active;
+                activated => { root.highlight-requested(); }
+            }
+            MenuItem {
+                title: "Replace text…";
+                shortcut: @keys(Control + "t");
+                enabled: root.menu-ready && root.selection-active;
+                activated => { root.edit-text-requested(); }
+            }
+            MenuItem {
+                title: "Replace image…";
+                enabled: root.menu-ready && root.image-selected;
+                activated => { root.image-replace-requested(); }
+            }
+            MenuItem {
+                title: "Save image as…";
+                enabled: root.menu-ready && root.image-selected;
+                activated => { root.image-save-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                // Click an annotation with the Select tool first. The Delete
+                // key does the same while one is selected.
+                title: "Delete annotation";
+                enabled: root.menu-ready && root.annotation-selected;
+                activated => { root.annotation-delete-requested(); }
+            }
+            MenuItem {
+                // The current page. While organizing, the Delete key and the
+                // contextual row act on the whole grid selection instead.
+                title: "Delete page";
+                enabled: root.menu-ready && !root.organizer;
+                activated => { root.page-delete-requested(); }
+            }
+            MenuItem {
+                title: "Reset page edits";
+                enabled: root.menu-ready && root.reordered;
+                activated => { root.reset-pages-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Find…";
+                shortcut: @keys(Control + "f");
+                enabled: root.menu-ready;
+                activated => { toolbar.focus-search(); }
+            }
+            MenuItem {
+                title: "Find next";
+                shortcut: @keys(F3);
+                enabled: root.menu-ready && root.search-active;
+                activated => { root.search-next-requested(); }
+            }
+            MenuItem {
+                title: "Find previous";
+                shortcut: @keys(Shift + F3);
+                enabled: root.menu-ready && root.search-active;
+                activated => { root.search-previous-requested(); }
+            }
+        }
+
+        Menu {
+            title: "View";
+            // Zoom follows the convention of every reader and browser.
+            // Plain + / − (and Ctrl+= on layouts where + needs Shift) also
+            // work, from the root key handler.
+            MenuItem {
+                title: "Zoom in";
+                shortcut: @keys(Control + Shift? + "+");
+                enabled: root.menu-ready;
+                activated => { root.zoom-in-requested(); }
+            }
+            MenuItem {
+                title: "Zoom out";
+                shortcut: @keys(Control + "-");
+                enabled: root.menu-ready;
+                activated => { root.zoom-out-requested(); }
+            }
+            MenuItem {
+                // Acrobat's numbering: Ctrl+0 fits the page, Ctrl+2 its width.
+                title: "Fit page";
+                shortcut: @keys(Control + "0");
+                enabled: root.menu-ready;
+                activated => { root.fit-page-requested(); }
+            }
+            MenuItem {
+                title: "Fit width";
+                shortcut: @keys(Control + "2");
+                enabled: root.menu-ready;
+                activated => { root.fit-width-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Rotate left";
+                enabled: root.menu-ready;
+                activated => { root.rotate-counter-clockwise-requested(); }
+            }
+            MenuItem {
+                title: "Rotate right";
+                enabled: root.menu-ready;
+                activated => { root.rotate-clockwise-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Two-page spread";
+                checkable: true;
+                checked <=> root.dual-mode;
+                enabled: root.menu-ready;
+                activated => { root.spread-toggle-requested(); }
+            }
+            MenuItem {
+                // Plain items, not `checkable`: activating one assigns its
+                // `checked`, which drops a one-way binding and leaves the
+                // mark stale. The toolbar shows which mode/tool is active.
+                title: "Organize pages";
+                shortcut: @keys(F8);
+                enabled: root.menu-ready;
+                activated => { root.organizer-toggle-requested(); }
+            }
+            MenuItem {
+                title: "Presentation";
+                shortcut: @keys(F5);
+                enabled: root.menu-ready;
+                activated => { root.presentation-toggle-requested(); }
+            }
+        }
+
+        Menu {
+            title: "Tools";
+            MenuItem {
+                title: "Select text";
+                enabled: root.menu-ready;
+                activated => { root.tool-selected(0); }
+            }
+            MenuItem {
+                title: "Mark up text";
+                enabled: root.menu-ready;
+                activated => { root.tool-selected(1); }
+            }
+            MenuItem {
+                title: "Add text box";
+                enabled: root.menu-ready;
+                activated => { root.tool-selected(3); }
+            }
+            MenuItem {
+                title: "Pick image";
+                enabled: root.menu-ready;
+                activated => { root.tool-selected(2); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: root.current-bookmarked ? "Remove bookmark" : "Bookmark this page";
+                shortcut: @keys(Control + "d");
+                enabled: root.menu-ready;
+                activated => { root.bookmark-toggle-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Recognize text on this page (OCR)";
+                enabled: root.menu-ready && root.current-image-only
+                    && !root.current-ocr-done && !root.ocr-batch-running;
+                activated => { root.ocr-requested(); }
+            }
+            MenuItem {
+                title: "Recognize text on all pages (OCR)";
+                enabled: root.menu-ready && root.has-ocr-candidates
+                    && !root.ocr-batch-running;
+                activated => { root.ocr-batch-requested(); }
+            }
+        }
+    }
+
+    // Global shortcuts. When the search field has focus it consumes its own
+    // keys (arrows move the cursor, letters type); only unhandled ones —
+    // notably Escape — bubble up here.
+    key-handler := FocusScope {
+        key-pressed(event) => {
+            // While a modal (unlock / encrypt) is up it owns the keyboard:
+            // Escape cancels; anything else is rejected so the document
+            // shortcuts below never fire, while Tab still traverses the
+            // modal's fields (accepting would swallow Tab too).
+            if (root.password-prompt) {
+                if (event.text == Key.Escape) {
+                    root.password-cancelled();
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.encrypt-prompt) {
+                if (event.text == Key.Escape) {
+                    root.encrypt-cancelled();
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.image-prompt) {
+                if (event.text == Key.Escape) {
+                    root.image-replace-cancelled();
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.edit-text-prompt) {
+                if (event.text == Key.Escape) {
+                    root.edit-text-cancelled();
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.signatures-prompt) {
+                if (event.text == Key.Escape) {
+                    root.signatures-closed();
+                }
+                return accept;
+            }
+            if (root.close-prompt) {
+                if (event.text == Key.Escape) {
+                    root.close-cancel();
+                }
+                return accept;
+            }
+            // Ctrl+arrows rotate; checked before the plain-arrow navigation.
+            if (event.text == Key.RightArrow && event.modifiers.control) {
+                root.rotate-clockwise-requested();
+                return accept;
+            }
+            if (event.text == Key.LeftArrow && event.modifiers.control) {
+                root.rotate-counter-clockwise-requested();
+                return accept;
+            }
+            if (event.text == Key.RightArrow || event.text == Key.PageDown) {
+                root.next-page-requested();
+                return accept;
+            }
+            if (event.text == Key.LeftArrow || event.text == Key.PageUp) {
+                root.previous-page-requested();
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                // Presenting: pages, not pixels.
+                if (root.presentation) {
+                    root.next-page-requested();
+                } else {
+                    root.scroll-step-requested(1);
+                }
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                if (root.presentation) {
+                    root.previous-page-requested();
+                } else {
+                    root.scroll-step-requested(-1);
+                }
+                return accept;
+            }
+            if (event.text == Key.F5) {
+                root.presentation-toggle-requested();
+                return accept;
+            }
+            if (root.presentation && event.text == " ") {
+                root.next-page-requested();
+                return accept;
+            }
+            if (event.text == Key.Home) {
+                root.first-page-requested();
+                return accept;
+            }
+            if (event.text == Key.End) {
+                root.last-page-requested();
+                return accept;
+            }
+            if (event.text == "+" || event.text == "=") {
+                root.zoom-in-requested();
+                return accept;
+            }
+            if (event.text == "-") {
+                root.zoom-out-requested();
+                return accept;
+            }
+            // Ctrl+letter shortcuts are case-insensitive (Shift/Caps Lock
+            // change the text case, so normalize before comparing).
+            //
+            // Only the keys a focused text input also uses live here: the
+            // menu bar's shortcuts (Ctrl+O/S/E/F/H/T/D above) are processed
+            // *before* the focused element, which would break copy, undo and
+            // select-all inside a search box or a form field.
+            if (event.modifiers.control && event.text.to-lowercase() == "c") {
+                root.copy-requested();
+                return accept;
+            }
+            // Ctrl+Z / Ctrl+Y / Ctrl+C normally fire from the Edit menu; these
+            // are the second spellings and the no-menu fallbacks.
+            if (event.modifiers.control && event.text.to-lowercase() == "z") {
+                if (event.modifiers.shift) {
+                    root.redo-requested();
+                } else {
+                    root.undo-requested();
+                }
+                return accept;
+            }
+            if (event.modifiers.control && event.text.to-lowercase() == "y") {
+                root.redo-requested();
+                return accept;
+            }
+            if (event.text == Key.F8) {
+                root.organizer-toggle-requested();
+                return accept;
+            }
+            if (root.organizer && event.modifiers.control && event.text.to-lowercase() == "a") {
+                root.organizer-select-all-requested();
+                return accept;
+            }
+            if (event.text == Key.Delete) {
+                // Organizer: drop the whole selection; otherwise the
+                // current page. Non-destructive ("Reset" brings them back).
+                if (root.organizer) {
+                    root.organizer-delete-requested();
+                } else if (root.annotation-selected) {
+                    // A selected annotation is what Delete means; the page
+                    // only goes when nothing smaller is selected.
+                    root.annotation-delete-requested();
+                } else {
+                    root.page-delete-requested();
+                }
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                self.focus(); // back to the document (e.g. out of search)
+                root.escape-pressed();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            toolbar := ToolBar {
+                current-page: root.current-page;
+                page-count: root.page-count;
+                zoom-percent: root.zoom-percent;
+                open-clicked => { root.open-file-requested(); }
+                previous-clicked => { root.previous-page-requested(); }
+                next-clicked => { root.next-page-requested(); }
+                zoom-in-clicked => { root.zoom-in-requested(); }
+                zoom-out-clicked => { root.zoom-out-requested(); }
+                fit-page-clicked => { root.fit-page-requested(); }
+                fit-width-clicked => { root.fit-width-requested(); }
+                search-status: root.search-status;
+                search-active: root.search-active;
+                bookmarked: root.current-bookmarked;
+                current-image-only: root.current-image-only;
+                current-ocr-done: root.current-ocr-done;
+                ocr-languages: root.ocr-languages;
+                ocr-language-spec: root.ocr-language-spec;
+                has-ocr-candidates: root.has-ocr-candidates;
+                ocr-batch-running: root.ocr-batch-running;
+                ocr-batch-progress: root.ocr-batch-progress;
+                ocr-clicked => { root.ocr-requested(); }
+                ocr-language-toggled(code) => { root.ocr-language-toggled(code); }
+                ocr-batch-clicked => { root.ocr-batch-requested(); }
+                ocr-batch-cancel-clicked => { root.ocr-batch-cancel-requested(); }
+                bookmark-clicked => { root.bookmark-toggle-requested(); }
+                tool: root.tool;
+                tool-selected(which) => { root.tool-selected(which); }
+                selection-active: root.selection-active;
+                reordered: root.reordered;
+                highlight-clicked => { root.highlight-requested(); }
+                markup-kind: root.markup-kind;
+                markup-kind-selected(kind) => { root.markup-kind-selected(kind); }
+                annotation-selected: root.annotation-selected;
+                annotation-delete-clicked => { root.annotation-delete-requested(); }
+                annotation-kind: root.annotation-kind;
+                annotation-palette: root.annotation-palette;
+                annotation-color-index: root.annotation-color-index;
+                annotation-color-selected(index) => { root.annotation-color-selected(index); }
+                annotation-edit-clicked => { root.annotation-edit-requested(); }
+                textbox-size-label: root.textbox-size-label;
+                textbox-editing: root.textbox-editing;
+                textbox-palette: root.textbox-palette;
+                textbox-color-index: root.textbox-color-index;
+                textbox-size-step(steps) => { root.textbox-size-step(steps); }
+                textbox-color-selected(index) => { root.textbox-color-selected(index); }
+                markup-palette: root.markup-palette;
+                markup-color-index: root.markup-color-index;
+                markup-color-selected(index) => { root.markup-color-selected(index); }
+                edit-text-clicked => { root.edit-text-requested(); }
+                reset-pages-clicked => { root.reset-pages-requested(); }
+                can-undo: root.can-undo;
+                can-redo: root.can-redo;
+                redo-clicked => { root.redo-requested(); }
+                image-selected: root.image-selected;
+                replace-image-clicked => { root.image-replace-requested(); }
+                save-image-clicked => { root.image-save-requested(); }
+                undo-clicked => { root.undo-requested(); }
+                rotate-clockwise-clicked => { root.rotate-clockwise-requested(); }
+                rotate-counter-clockwise-clicked => { root.rotate-counter-clockwise-requested(); }
+                present-clicked => { root.presentation-toggle-requested(); }
+                organizer: root.organizer;
+                organizer-selection-count: root.organizer-selection-count;
+                organizer-clicked => { root.organizer-toggle-requested(); }
+                organizer-delete-clicked => { root.organizer-delete-requested(); }
+                organizer-extract-clicked => { root.organizer-extract-requested(); }
+                organizer-select-all-clicked => { root.organizer-select-all-requested(); }
+                search-submitted(text) => { root.search-submitted(text); }
+                search-cleared => { root.search-cleared(); }
+                search-previous-clicked => { root.search-previous-requested(); }
+                search-next-clicked => { root.search-next-requested(); }
+            }
+
+            // Content area: the reading view (sidebar + canvas), with the
+            // organizer grid overlaid on top when active. A wrapper so
+            // Rust can read the area's size for the grid layout.
+            content-area := Rectangle {
+                // Drives the window's initial size (the Window's own
+                // preferred size is overridden by the layout's).
+                preferred-width: 1024px;
+                preferred-height: 720px;
+
+                HorizontalLayout {
+                    sidebar := Sidebar {
+                        // Collapsed until a document is open.
+                        width: root.page-count > 0 ? 160px : 0px;
+                        thumbnails: root.thumbnails;
+                        current-page: root.current-page;
+                        dragged-thumb: root.dragged-thumb;
+                        drop-indicator-y: root.drop-indicator-y;
+                        outline: root.outline;
+                        bookmarks: root.bookmarks;
+                        page-clicked(index) => { root.thumbnail-clicked(index); }
+                        page-deleted(index) => { root.thumbnail-delete-requested(index); }
+                        reorder-started(index) => { root.thumbnail-reorder-started(index); }
+                        reorder-moved(y) => { root.thumbnail-reorder-moved(y); }
+                        reorder-dropped => { root.thumbnail-reorder-dropped(); }
+                        outline-clicked(index) => { root.outline-entry-clicked(index); }
+                        bookmark-clicked(page) => { root.bookmark-page-clicked(page); }
+                        bookmark-removed(page) => { root.bookmark-page-removed(page); }
+                        scrolled => { root.thumbnails-scrolled(); }
+                    }
+
+                    canvas := PageCanvas {
+                        slots: root.page-slots;
+                        content-width: root.content-width;
+                        content-height: root.content-height;
+                        empty: root.page-count == 0;
+                        highlights: root.search-highlights;
+                        form-text-focused <=> root.form-text-focused;
+                        hover-kind: root.hover-kind;
+                        markup-kind: root.markup-kind;
+                        markup-color: root.markup-color;
+                        text-tool-color: root.text-tool-color;
+                        hovered(x, y) => { root.canvas-hovered(x, y); }
+                        annotation-selection: root.annotation-selection;
+                        free-texts: root.free-texts;
+                        textbox-outline: root.textbox-outline;
+                        textbox-editing: root.textbox-editing;
+                        textbox-x: root.textbox-x;
+                        textbox-y: root.textbox-y;
+                        textbox-width: root.textbox-width;
+                        textbox-height: root.textbox-height;
+                        textbox-font-size: root.textbox-font-size;
+                        textbox-padding: root.textbox-padding;
+                        textbox-color: root.textbox-color;
+                        textbox-text <=> root.textbox-text;
+                        textbox-commit => { root.textbox-commit(); }
+                        selection: root.selection-rects;
+                        pending-highlights: root.pending-highlight-rects;
+                        text-edits: root.text-edit-rects;
+                        image-selection: root.image-selection-rects;
+                        image-previews: root.image-previews;
+                        form-widgets: root.form-widgets;
+                        recent: root.recent-files;
+                        recent-clicked(index) => { root.recent-file-clicked(index); }
+                        recent-pin-toggled(index) => { root.recent-pin-toggled(index); }
+                        selection-started(x, y) => {
+                            // Clicking the page (outside any field) drops
+                            // focus from a form widget back to the document.
+                            key-handler.focus();
+                            root.selection-started(x, y);
+                        }
+                        selection-updated(x, y) => { root.selection-updated(x, y); }
+                        selection-finished => { root.selection-finished(); }
+                        selection-double-clicked => { root.annotation-edit-requested(); }
+                        tool: root.tool;
+                        zoom-wheel(direction, x, y) => { root.zoom-wheel-requested(direction, x, y); }
+                        form-text-edited(name, value) => { root.form-text-edited(name, value); }
+                        form-checkbox-toggled(name, on) => { root.form-checkbox-toggled(name, on); }
+                        form-choice-selected(name, value) => { root.form-choice-selected(name, value); }
+                        form-radio-selected(name, on-state) => { root.form-radio-selected(name, on-state); }
+                        form-committed(name) => { root.form-committed(name); }
+                        scrolled => { root.scrolled(); }
+                        resized => { root.canvas-resized(); }
+                    }
+                }
+
+                // Organizer overlay: a multi-select thumbnail grid that
+                // covers the reading view while active.
+                if root.organizer: OrganizerGrid {
+                    width: 100%;
+                    height: 100%;
+                    cells: root.grid-slots;
+                    content-width: root.grid-content-width;
+                    content-height: root.grid-content-height;
+                    dragged-cell: root.dragged-grid-cell;
+                    drop-x: root.grid-drop-x;
+                    drop-y: root.grid-drop-y;
+                    drop-height: root.grid-drop-height;
+                    scroll-y <=> root.grid-scroll-y;
+                    cell-clicked(i, ctrl, shift) => { root.grid-cell-clicked(i, ctrl, shift); }
+                    cell-activated(i) => { root.grid-cell-activated(i); }
+                    reorder-started(i) => { root.grid-reorder-started(i); }
+                    reorder-moved(x, y) => { root.grid-reorder-moved(x, y); }
+                    reorder-dropped => { root.grid-reorder-dropped(); }
+                    scrolled => { root.grid-scrolled(); }
+                }
+            }
+
+            StatusBar {
+                text: root.status-text;
+            }
+        }
+
+        // Presentation overlay: drawn above the regular UI (which keeps its
+        // state — search text, scroll position — for when we come back).
+        if root.presentation: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: black;
+
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.presentation-image;
+                image-fit: contain;
+            }
+        }
+
+        // Password prompt: a modal for encrypted documents, above everything.
+        if root.password-prompt: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000aa;
+
+            // Swallow clicks on the dimmed backdrop.
+            TouchArea {}
+
+            Rectangle {
+                width: min(420px, root.width - 40px);
+                height: layout.preferred-height;
+                background: #2f2f2f;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #555555;
+
+                layout := VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "🔒 Password required";
+                        color: #f0f0f0;
+                        font-size: 15px;
+                    }
+
+                    Text {
+                        text: root.password-prompt-name;
+                        color: #b0b0b0;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+
+                    password-input := PasswordField {
+                        placeholder: "Enter password";
+                        // Auto-focus when the modal appears.
+                        init => { self.take-focus(); }
+                        accepted => { root.password-submitted(self.text); }
+                    }
+
+                    if root.password-error: Text {
+                        text: "Incorrect password — try again.";
+                        color: #ff8a8a;
+                        font-size: 12px;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+
+                        Button {
+                            text: "Cancel";
+                            clicked => { root.password-cancelled(); }
+                        }
+
+                        Button {
+                            text: "Unlock";
+                            primary: true;
+                            clicked => { root.password-submitted(password-input.text); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // "Replace image…" confirmation: names the picture and, when the
+        // same object is drawn on several pages, warns that all of them
+        // change. Confirming opens the file picker.
+        if root.image-prompt: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000aa;
+
+            TouchArea {}
+
+            Rectangle {
+                width: min(460px, root.width - 40px);
+                height: image-layout.preferred-height;
+                background: #2f2f2f;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #555555;
+
+                image-layout := VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "🖼  Replace image";
+                        color: #f0f0f0;
+                        font-size: 15px;
+                    }
+                    Text {
+                        text: root.image-prompt-detail;
+                        color: #c8c8c8;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    if root.image-prompt-warning != "": Text {
+                        text: root.image-prompt-warning;
+                        color: #ffcc66;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+
+                        Button {
+                            text: "Cancel";
+                            clicked => { root.image-replace-cancelled(); }
+                        }
+                        Button {
+                            text: "Choose image…";
+                            primary: true;
+                            clicked => { root.image-replace-confirmed(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // "Edit text…" prompt: shows the selected run and an editable copy.
+        // Rust seeds `edit-text-replacement` from the selection when opening
+        // and reads it on submit (validating the run is replaceable).
+        if root.edit-text-prompt: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000aa;
+
+            TouchArea {}
+
+            Rectangle {
+                width: min(480px, root.width - 40px);
+                height: edit-text-layout.preferred-height;
+                background: #2f2f2f;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #555555;
+
+                edit-text-layout := VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "✏️  Replace text";
+                        color: #f0f0f0;
+                        font-size: 15px;
+                    }
+
+                    Text {
+                        text: "Original";
+                        color: #909090;
+                        font-size: 11px;
+                    }
+                    Text {
+                        text: root.edit-text-original;
+                        color: #c8c8c8;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: "Replacement";
+                        color: #909090;
+                        font-size: 11px;
+                    }
+                    edit-text-input := LineEdit {
+                        text <=> root.edit-text-replacement;
+                        init => { self.focus(); }
+                        accepted => { root.edit-text-submitted(); }
+                    }
+
+                    if root.edit-text-error != "": Text {
+                        text: root.edit-text-error;
+                        color: #ff8a8a;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    if root.edit-text-fallback-warning: Text {
+                        text: "⚠ The original font can't display some of those characters. The matching font installed on your system will be embedded for the new text — or a standard one (Helvetica/Times/Courier) if none matches — so its look may differ slightly.";
+                        color: #ffcc66;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+
+                        Button {
+                            text: "Cancel";
+                            clicked => { root.edit-text-cancelled(); }
+                        }
+                        Button {
+                            text: root.edit-text-fallback-warning ? "Replace anyway" : "Replace";
+                            primary: true;
+                            clicked => { root.edit-text-submitted(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Protect prompt: an open password (optional) plus permission
+        // toggles; a permissions password appears when anything is
+        // restricted. Rust reads the bound properties and validates.
+        if root.encrypt-prompt: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000aa;
+
+            TouchArea {}
+
+            enc-panel := Rectangle {
+                // True while at least one capability is being restricted.
+                property <bool> restricting: !(root.encrypt-allow-print
+                    && root.encrypt-allow-copy
+                    && root.encrypt-allow-modify
+                    && root.encrypt-allow-annotate);
+
+                width: min(440px, root.width - 40px);
+                height: enc-layout.preferred-height;
+                background: #2f2f2f;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #555555;
+
+                enc-layout := VerticalLayout {
+                    padding: 20px;
+                    spacing: 10px;
+
+                    Text {
+                        text: "🔒 Protect document";
+                        color: #f0f0f0;
+                        font-size: 15px;
+                    }
+
+                    Text {
+                        text: "Password to open (leave empty to allow opening without one):";
+                        color: #b0b0b0;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    enc-password := PasswordField {
+                        placeholder: "Open password";
+                        text <=> root.encrypt-open-password;
+                        init => { self.take-focus(); }
+                        accepted => { root.encrypt-submitted(); }
+                    }
+
+                    enc-confirm := PasswordField {
+                        placeholder: "Confirm open password";
+                        text <=> root.encrypt-open-confirm;
+                        accepted => { root.encrypt-submitted(); }
+                    }
+
+                    Text {
+                        text: "Permissions";
+                        color: #d0d0d0;
+                        font-size: 12px;
+                    }
+
+                    CheckBox {
+                        text: "Allow printing";
+                        checked <=> root.encrypt-allow-print;
+                    }
+                    CheckBox {
+                        text: "Allow copying text";
+                        checked <=> root.encrypt-allow-copy;
+                    }
+                    CheckBox {
+                        text: "Allow modifying";
+                        checked <=> root.encrypt-allow-modify;
+                    }
+                    CheckBox {
+                        text: "Allow commenting and forms";
+                        checked <=> root.encrypt-allow-annotate;
+                    }
+
+                    if enc-panel.restricting: Text {
+                        text: "Permissions password (required to enforce the restrictions, and different from the open password):";
+                        color: #b0b0b0;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    if enc-panel.restricting: PasswordField {
+                        placeholder: "Permissions password";
+                        text <=> root.encrypt-owner-password;
+                        accepted => { root.encrypt-submitted(); }
+                    }
+                    if enc-panel.restricting: PasswordField {
+                        placeholder: "Confirm permissions password";
+                        text <=> root.encrypt-owner-confirm;
+                        accepted => { root.encrypt-submitted(); }
+                    }
+
+                    if root.encrypt-error != "": Text {
+                        text: root.encrypt-error;
+                        color: #ff8a8a;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+
+                        Button {
+                            text: "Cancel";
+                            clicked => { root.encrypt-cancelled(); }
+                        }
+
+                        Button {
+                            text: "Protect…";
+                            primary: true;
+                            clicked => { root.encrypt-submitted(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Signatures panel: a read-only list of the document's digital
+        // signatures and their validation results.
+        if root.signatures-prompt: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000aa;
+
+            TouchArea {}
+
+            Rectangle {
+                width: min(520px, root.width - 40px);
+                height: min(sig-layout.preferred-height, root.height - 40px);
+                background: #2f2f2f;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #555555;
+
+                sig-layout := VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "🔏 Digital signatures";
+                        color: #f0f0f0;
+                        font-size: 15px;
+                    }
+
+                    for signature in root.signatures: Rectangle {
+                        background: #383838;
+                        border-radius: 6px;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 4px;
+
+                            Text {
+                                text: signature.signer;
+                                color: #f0f0f0;
+                                font-size: 13px;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: signature.status;
+                                color: signature.kind == 0
+                                    ? #8bc34a
+                                    : (signature.kind == 1 ? #ffb300 : #ff8a8a);
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+
+                            if signature.detail != "": Text {
+                                text: signature.detail;
+                                color: #a8a8a8;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        Button {
+                            text: "Close";
+                            clicked => { root.signatures-closed(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Unsaved-changes prompt on close: compact, with all four choices.
+        if root.close-prompt: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000aa;
+
+            TouchArea {}
+
+            Rectangle {
+                width: min(540px, root.width - 40px);
+                height: close-layout.preferred-height;
+                background: #2f2f2f;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #565656;
+                drop-shadow-blur: 24px;
+                drop-shadow-color: #00000099;
+
+                close-layout := VerticalLayout {
+                    padding: 22px;
+                    spacing: 18px;
+
+                    HorizontalLayout {
+                        spacing: 14px;
+
+                        Text {
+                            text: "⚠️";
+                            font-size: 26px;
+                            vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            alignment: center;
+
+                            Text {
+                                text: "Unsaved changes";
+                                color: #f2f2f2;
+                                font-size: 16px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "Save your changes before closing the document?";
+                                color: #b4b4b4;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Button {
+                            text: "Discard";
+                            clicked => { root.close-discard(); }
+                        }
+
+                        // Push the confirming actions to the right.
+                        Rectangle { horizontal-stretch: 1; }
+
+                        Button {
+                            text: "Cancel";
+                            clicked => { root.close-cancel(); }
+                        }
+                        Button {
+                            text: "Save As…";
+                            clicked => { root.close-save-as(); }
+                        }
+                        Button {
+                            text: "Save";
+                            primary: true;
+                            clicked => { root.close-save(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

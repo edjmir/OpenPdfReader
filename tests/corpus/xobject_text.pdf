@@ -1,0 +1,63 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 9 0 R >> /XObject << /Priv 5 0 R /Hdr 6 0 R >> >> /Contents 7 0 R >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /XObject << /Hdr 6 0 R >> >> /Contents 8 0 R >>
+endobj
+5 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] /Resources << /Font << /FX 10 0 R >> >> /Length 41 >>
+stream
+BT /FX 12 Tf 10 30 Td (Inside box) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] /Resources << /Font << /F1 9 0 R >> >> /Length 44 >>
+stream
+BT /F1 10 Tf 10 88 Td (Shared header) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Length 61 >>
+stream
+BT /F1 12 Tf 20 60 Td (Page one text) Tj ET
+/Priv Do
+/Hdr Do
+endstream
+endobj
+8 0 obj
+<< /Length 8 >>
+stream
+/Hdr Do
+endstream
+endobj
+9 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+10 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000285 00000 n 
+0000000415 00000 n 
+0000000595 00000 n 
+0000000777 00000 n 
+0000000887 00000 n 
+0000000943 00000 n 
+0000001013 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+1086
+%%EOF

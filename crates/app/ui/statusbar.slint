@@ -1,0 +1,20 @@
+// Bottom status bar: one line of contextual feedback (opened file, errors).
+
+export component StatusBar inherits Rectangle {
+    in property <string> text;
+
+    height: 26px;
+    background: #2b2b2b;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+
+        Text {
+            text: root.text;
+            color: #d0d0d0;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}

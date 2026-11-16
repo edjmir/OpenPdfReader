@@ -1,0 +1,22 @@
+# pdf-ocr: Tesseract-backed text recognition (the OCR side of Phase 5).
+# Takes rasterized pages (RGBA8 from pdf-render), returns recognized words
+# with page-point boxes. No PDF structures here — writing the invisible
+# text layer is pdf-write's job.
+[package]
+name = "pdf-ocr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pdf-core = { path = "../pdf-core" }  # shared RenderedPage/PageRect/OcrWord types
+leptess = { workspace = true }       # Tesseract + Leptonica bindings (system libs)
+# Tesseract ingests encoded images; PNG round-trips our RGBA8 losslessly.
+image = { workspace = true }
+thiserror = { workspace = true }     # typed OCR errors shown in the status bar
+
+[dev-dependencies]
+pdf-render = { path = "../pdf-render" }  # render corpus pages as OCR input
+pdf-write = { path = "../pdf-write" }    # end-to-end test: scan → OCR → text layer → selectable

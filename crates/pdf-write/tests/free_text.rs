@@ -1,0 +1,246 @@
+//! Round-trip tests for free-text boxes: lopdf writes the annotation and its
+//! appearance stream, lopdf re-reads the structure, and Poppler must draw
+//! the text where the box was placed — on turned pages too.
+
+use std::path::{Path, PathBuf};
+
+use lopdf::Document;
+use pdf_core::{FreeText, PageRect, PageRotation, PdfDocument, RenderedPage, Rgb, Rotation};
+use pdf_render::PopplerDocument;
+use pdf_write::{save_with_edits, Edits, WriteError};
+
+fn corpus(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus")
+        .join(name)
+}
+
+fn temp_target(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("openpdfreader-free-text-test-{name}.pdf"))
+}
+
+const RED: Rgb = Rgb::new(0xe5, 0x39, 0x35);
+
+/// A red box in the empty lower-right of the 200x100pt text.pdf page.
+fn sample(text: &str) -> FreeText {
+    FreeText {
+        page: 0,
+        rect: PageRect { x: 100.0, y: 60.0, width: 90.0, height: 30.0 },
+        text: text.to_owned(),
+        font_size: 10.0,
+        color: RED,
+        rotation: Rotation::R0,
+    }
+}
+
+/// Bounding box `(x0, y0, x1, y1)`, in page points, of the clearly red
+/// pixels of `page` rendered at `scale` — the box's ink.
+fn red_ink(page: &RenderedPage, scale: f64) -> Option<(f64, f64, f64, f64)> {
+    let mut bounds: Option<(u32, u32, u32, u32)> = None;
+    for y in 0..page.height {
+        for x in 0..page.width {
+            let offset = ((y * page.width + x) * 4) as usize;
+            let [red, green, blue] = [0, 1, 2].map(|channel| page.pixels[offset + channel]);
+            if red > 170 && green < 120 && blue < 120 {
+                bounds = Some(match bounds {
+                    None => (x, y, x, y),
+                    Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+                });
+            }
+        }
+    }
+    bounds.map(|(x0, y0, x1, y1)| {
+        (
+            f64::from(x0) / scale,
+            f64::from(y0) / scale,
+            f64::from(x1 + 1) / scale,
+            f64::from(y1 + 1) / scale,
+        )
+    })
+}
+
+fn render(path: &Path, scale: f64) -> RenderedPage {
+    PopplerDocument::open(path)
+        .unwrap()
+        .render_page(0, scale, Rotation::R0)
+        .unwrap()
+}
+
+fn first_annotation(path: &Path) -> (Document, lopdf::Dictionary) {
+    let written = Document::load(path).unwrap();
+    let page = written.get_dictionary(written.get_pages()[&1]).unwrap();
+    let annots = page.get(b"Annots").unwrap().as_array().unwrap();
+    assert_eq!(annots.len(), 1);
+    let annotation = written
+        .get_dictionary(annots[0].as_reference().unwrap())
+        .unwrap()
+        .clone();
+    (written, annotation)
+}
+
+#[test]
+fn writes_a_free_text_annotation_with_its_appearance_stream() {
+    let target = temp_target("structure");
+    let _ = std::fs::remove_file(&target);
+    save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![sample("Señor “X”")], ..Edits::default() }).unwrap();
+
+    let (written, annotation) = first_annotation(&target);
+    assert_eq!(annotation.get(b"Subtype").unwrap().as_name().unwrap(), b"FreeText");
+    // Flipped onto the 100pt-high page: top 60 → 40, bottom 90 → 10.
+    let rect: Vec<f32> = annotation
+        .get(b"Rect")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_float().unwrap())
+        .collect();
+    assert_eq!(rect, [100.0, 10.0, 190.0, 40.0]);
+    // /Contents is the text itself (UTF-16BE), for search and accessibility.
+    let contents = annotation.get(b"Contents").unwrap().as_str().unwrap();
+    let units: Vec<u16> = contents[2..]
+        .chunks_exact(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .collect();
+    assert_eq!(String::from_utf16(&units).unwrap(), "Señor “X”");
+    assert!(annotation.get(b"DA").is_ok());
+
+    // The appearance stream draws it in WinAnsi bytes: ñ is one byte (F1),
+    // the curly quotes are 93/94 — not UTF-8 sequences.
+    let appearance = annotation.get(b"AP").unwrap().as_dict().unwrap();
+    let stream = written
+        .get_object(appearance.get(b"N").unwrap().as_reference().unwrap())
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    let content = stream.decompressed_content().unwrap_or_else(|_| stream.content.clone());
+    let needle = b"(Se\xF1or \x93X\x94) Tj";
+    assert!(
+        content.windows(needle.len()).any(|window| window == needle),
+        "{}",
+        String::from_utf8_lossy(&content)
+    );
+    assert_eq!(stream.dict.get(b"Subtype").unwrap().as_name().unwrap(), b"Form");
+
+    std::fs::remove_file(target).unwrap();
+}
+
+#[test]
+fn poppler_draws_the_text_inside_the_box_in_its_colour() {
+    let target = temp_target("render");
+    let _ = std::fs::remove_file(&target);
+    let free_text = sample("Hello");
+    let rect = free_text.rect;
+    save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![free_text], ..Edits::default() }).unwrap();
+
+    // Nothing red on the page before; afterwards, red ink inside the box,
+    // starting at its padded top-left, as one horizontal line.
+    assert!(red_ink(&render(&corpus("text.pdf"), 4.0), 4.0).is_none());
+    let (x0, y0, x1, y1) = red_ink(&render(&target, 4.0), 4.0).expect("the text is drawn");
+    assert!(x0 >= rect.x && x1 <= rect.x + rect.width, "x {x0}..{x1}");
+    assert!(y0 >= rect.y && y1 <= rect.y + rect.height, "y {y0}..{y1}");
+    assert!(x0 < rect.x + 6.0 && y0 < rect.y + 8.0, "anchored top-left: {x0},{y0}");
+    // "Hello" at 10pt is 22.78pt wide and about a cap-height tall.
+    assert!((x1 - x0 - 22.78).abs() < 3.0, "width {}", x1 - x0);
+    assert!(y1 - y0 < 10.0, "height {}", y1 - y0);
+    // The page's own text is untouched.
+    assert_eq!(PopplerDocument::open(&target).unwrap().find_text(0, "hello").unwrap().len(), 2);
+
+    std::fs::remove_file(target).unwrap();
+}
+
+#[test]
+fn long_text_wraps_onto_several_lines_inside_the_box() {
+    let target = temp_target("wrap");
+    let _ = std::fs::remove_file(&target);
+    let mut free_text = sample("Hello Hello Hello Hello Hello Hello");
+    free_text.rect.height = 38.0;
+    let rect = free_text.rect;
+    // The layout the app previews is the layout that is written.
+    let lines = pdf_write::wrap_free_text(&free_text.text, free_text.font_size, rect.width);
+    assert_eq!(lines, ["Hello Hello Hello", "Hello Hello Hello"]);
+    save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![free_text], ..Edits::default() }).unwrap();
+
+    let (x0, y0, x1, y1) = red_ink(&render(&target, 4.0), 4.0).unwrap();
+    assert!(x1 <= rect.x + rect.width && x0 >= rect.x);
+    // Two lines: taller than one, and the second sits one leading lower.
+    assert!(y1 - y0 > 12.0 && y1 - y0 < 24.0, "height {}", y1 - y0);
+    assert!(y1 <= rect.y + rect.height);
+
+    std::fs::remove_file(target).unwrap();
+}
+
+#[test]
+fn the_text_reads_upright_on_a_turned_page_and_in_a_turned_view() {
+    // Three ways a box ends up on a page that is displayed sideways: the
+    // page was already turned on disk, the view was turned when the box was
+    // made (and is saved along with it), or both.
+    for (stored, view) in [
+        (Rotation::R90, Rotation::R0),
+        (Rotation::R0, Rotation::R90),
+        (Rotation::R270, Rotation::R180),
+        (Rotation::R180, Rotation::R0),
+    ] {
+        let label = format!("{}-{}", stored.degrees(), view.degrees());
+        let source = temp_target(&format!("turned-source-{label}"));
+        let target = temp_target(&format!("turned-{label}"));
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_file(&target);
+        save_with_edits(&corpus("text.pdf"), &source, &Edits { rotations: vec![PageRotation { page: 0, rotation: stored }], ..Edits::default() }).unwrap();
+
+        // The box as the user drew it in the final view: 60 wide, 24 tall,
+        // near the view's top-left corner.
+        let in_view = PageRect { x: 12.0, y: 14.0, width: 60.0, height: 24.0 };
+        // Its rect is stored in the page's on-disk display space, i.e.
+        // with the pending view rotation taken back out.
+        let stored_size = stored.apply_to_size((200.0, 100.0));
+        let (ax, ay) = view.unapply_to_point((in_view.x, in_view.y), stored_size);
+        let (bx, by) = view.unapply_to_point(
+            (in_view.x + in_view.width, in_view.y + in_view.height),
+            stored_size,
+        );
+        let free_text = FreeText {
+            page: 0,
+            rect: PageRect {
+                x: ax.min(bx),
+                y: ay.min(by),
+                width: (ax - bx).abs(),
+                height: (ay - by).abs(),
+            },
+            text: "Hello".to_owned(),
+            font_size: 10.0,
+            color: RED,
+            rotation: view,
+        };
+        save_with_edits(&source, &target, &Edits { free_texts: vec![free_text], rotations: vec![PageRotation { page: 0, rotation: view }], ..Edits::default() }).unwrap();
+
+        let (x0, y0, x1, y1) = red_ink(&render(&target, 4.0), 4.0)
+            .unwrap_or_else(|| panic!("{label}: nothing drawn"));
+        assert!(
+            x0 >= in_view.x && x1 <= in_view.x + in_view.width
+                && y0 >= in_view.y && y1 <= in_view.y + in_view.height,
+            "{label}: ink {x0},{y0}..{x1},{y1} left the box"
+        );
+        // Upright: one line, wider than tall, starting at the top-left.
+        assert!((x1 - x0) > 2.0 * (y1 - y0), "{label}: ink {}x{} is not a horizontal line", x1 - x0, y1 - y0);
+        assert!(x0 < in_view.x + 6.0 && y0 < in_view.y + 8.0, "{label}: starts at {x0},{y0}");
+
+        std::fs::remove_file(source).unwrap();
+        std::fs::remove_file(target).unwrap();
+    }
+}
+
+#[test]
+fn text_the_box_cannot_draw_fails_and_leaves_no_target_behind() {
+    let target = temp_target("unsupported");
+    let _ = std::fs::remove_file(&target);
+    let result = save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![sample("Ωmega")], ..Edits::default() });
+    assert!(matches!(result, Err(WriteError::Malformed(_))));
+    assert!(!target.exists());
+
+    let mut out_of_bounds = sample("x");
+    out_of_bounds.page = 9;
+    let result = save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![out_of_bounds], ..Edits::default() });
+    assert!(matches!(result, Err(WriteError::PageOutOfBounds(9))));
+    assert!(!target.exists());
+}

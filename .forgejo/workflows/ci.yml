@@ -1,0 +1,60 @@
+# Forgejo Actions CI: build + clippy + test on Linux (the Phase 1 quality
+# gates, see CLAUDE.md). Runs on a Forgejo Runner labelled `ubuntu-latest`
+# (the standard catthehacker image — apt + sudo, GitHub-Actions compatible).
+# Windows (vcpkg for Poppler) and macOS jobs are still deferred.
+#
+# Requires, on the Forgejo instance:
+#   * a registered Forgejo Runner exposing the `ubuntu-latest` label, and
+#   * `[actions] DEFAULT_ACTIONS_URL = github` (so `uses:` resolves the
+#     actions below from github.com).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux (build + clippy + test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Every system dependency the workspace needs, matching CLAUDE.md:
+      #   - Poppler (GLib) + Cairo + GLib  → pdf-render (reading/rendering)
+      #   - fontconfig / xkbcommon / wayland / xcb → Slint winit backend
+      #   - Tesseract + Leptonica (+ eng/spa data) → pdf-ocr (leptess)
+      #   - clang + libclang         → bindgen for the leptess -sys crates
+      #   - qpdf (CLI)               → pdf-write encryption/decryption tests
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpoppler-glib-dev libcairo2-dev libglib2.0-dev \
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libtesseract-dev libleptonica-dev \
+            tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa \
+            clang libclang-dev \
+            qpdf
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace --locked
+
+      - name: Clippy (zero warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked

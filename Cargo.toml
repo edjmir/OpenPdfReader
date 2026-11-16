@@ -1,0 +1,41 @@
+# Workspace root for OpenPdfReader.
+# See CLAUDE.md for the two-engine architecture and roadmap.
+[workspace]
+resolver = "2"
+members = [
+    "crates/pdf-core",
+    "crates/pdf-render",
+    "crates/pdf-write",
+    "crates/pdf-ocr",
+    "crates/app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://edjmir.com/edjmir/OpenPdfReader"
+rust-version = "1.85"
+
+# Shared dependency versions, referenced by member crates via `workspace = true`.
+# Each member still justifies *why* it pulls a dep in its own Cargo.toml.
+[workspace.dependencies]
+slint = "1.17"        # Declarative native UI toolkit (see CLAUDE.md stack table)
+slint-build = "1.17"  # Build-time .slint compiler
+thiserror = "2"       # Ergonomic error types; no unwrap/expect in production code
+rfd = "0.17"          # Native file dialogs (MIT); XDG portal backend on Linux
+dirs = "6"            # Platform config-dir resolution (MIT/Apache-2.0); avoids hardcoding XDG
+arboard = "3"         # OS clipboard for copy (MIT/Apache-2.0); Slint exposes no clipboard API
+# The system print dialog via org.freedesktop.portal.Print (MIT). Verified
+# 0.13.13 on crates.io. `default-features = false` drops its tokio default:
+# `async-io` reuses the zbus/async-io stack Slint already links (accesskit,
+# ksni), and the per-portal `print` feature compiles only that one interface —
+# net cost in the lock is **ashpd itself and nothing else**. zbus starts its
+# own executor thread, so awaiting these futures from `slint::spawn_local`
+# works exactly as rfd's portal file dialogs already do here.
+ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "print"] }
+lopdf = "0.44"        # Pure-Rust PDF object model (MIT) — the write path's engine
+# PNG/JPEG encoding for page export (MIT/Apache-2.0). Only those two codecs:
+# default features would pull a dozen formats we don't ship.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+leptess = "0.14"      # Tesseract + Leptonica bindings (MIT) — the OCR engine (verified 2026-07-19)

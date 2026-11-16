@@ -1,0 +1,117 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 120] /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 147 >>
+stream
+BT /F1 9.5 Tf 20 90 Td () Tj ET
+BT /F2 9.5 Tf 20 65 Td () Tj ET
+BT /F3 9.5 Tf 20 40 Td () Tj ET
+BT /F1 9.5 Tf 20 15 Td () Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+OpenSans-Bold /FirstChar 1 /LastChar 5 /Widths [500 500 500 500 500] /ToUnicode 8 0 R >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+DejaVuSans /FirstChar 1 /LastChar 5 /Widths [500 500 500 500 500] /ToUnicode 9 0 R >>
+endobj
+7 0 obj
+<< /Type /Font /Subtype /TrueType /BaseFont /AAAAAA+NoSuchFontQx7 /FirstChar 1 /LastChar 4 /Widths [500 500 500 500] /ToUnicode 10 0 R >>
+endobj
+8 0 obj
+<< /Length 295 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CMapName /Custom def
+/CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+5 beginbfchar
+<01> <0064>
+<02> <0061>
+<03> <0074>
+<04> <006F>
+<05> <0073>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+endstream
+endobj
+9 0 obj
+<< /Length 295 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CMapName /Custom def
+/CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+5 beginbfchar
+<01> <006C>
+<02> <0069>
+<03> <0062>
+<04> <0072>
+<05> <006F>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+endstream
+endobj
+10 0 obj
+<< /Length 283 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CMapName /Custom def
+/CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+4 beginbfchar
+<01> <0070>
+<02> <0061>
+<03> <0065>
+<04> <006C>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+endstream
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000261 00000 n 
+0000000458 00000 n 
+0000000614 00000 n 
+0000000767 00000 n 
+0000000920 00000 n 
+0000001265 00000 n 
+0000001610 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+1944
+%%EOF

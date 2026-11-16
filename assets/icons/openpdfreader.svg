@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  OpenPdfReader application icon (source of truth).
+  A document page with a turned-down corner and reader "lines", over the
+  project's blue. GPL-3.0-only, © OpenPdfReader contributors.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#eef1f5"/>
+    </linearGradient>
+  </defs>
+
+  <!-- rounded blue tile -->
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="#2f6db3"/>
+
+  <!-- page with a folded top-right corner -->
+  <path d="M40 28 h34 l20 20 v52 a4 4 0 0 1 -4 4 H40 a4 4 0 0 1 -4 -4 V32 a4 4 0 0 1 4 -4 z"
+        fill="url(#page)"/>
+  <path d="M74 28 v16 a4 4 0 0 0 4 4 h16 z" fill="#c9d4e2"/>
+
+  <!-- text lines -->
+  <g fill="#2f6db3">
+    <rect x="46" y="58" width="36" height="5" rx="2.5"/>
+    <rect x="46" y="70" width="36" height="5" rx="2.5"/>
+    <rect x="46" y="82" width="24" height="5" rx="2.5"/>
+  </g>
+</svg>

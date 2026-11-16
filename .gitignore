@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# Local-only test documents that may not be redistributed (see
+# tests/corpus/README.md). Never commit these.
+tests/corpus/local-*.pdf
+*.trash

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=OpenPdfReader
+GenericName=PDF Reader
+Comment=Read, annotate, OCR, edit and print PDF documents
+Exec=openpdfreader %f
+Icon=openpdfreader
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+Keywords=PDF;reader;viewer;OCR;annotate;print;
+StartupNotify=true

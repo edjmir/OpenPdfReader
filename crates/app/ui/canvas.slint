@@ -1,0 +1,721 @@
+// The main page canvas: a continuously scrolling column of pages.
+// Structure/style only — lazy rendering and layout math live in Rust.
+
+import { ComboBox } from "std-widgets.slint";
+
+// One editable form-field widget, positioned over its page in content-block
+// coordinates (same space as the overlays). `kind`: 0 text, 1 checkbox,
+// 2 choice. The controls report edits by field `name`.
+export struct FormWidget {
+    name: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    kind: int,        // 0 text, 1 checkbox, 2 choice, 3 radio option
+    text-value: string,
+    bool-value: bool, // checkbox checked / radio option selected
+    options: [string],
+    on-state: string, // the radio option's "on" state name
+}
+
+// One page (or thumbnail) slot. Geometry is always known (from PageLayout
+// at the current scale); `image` stays empty until lazily rendered.
+// x/y are content-block coordinates (the canvas centers the block); the
+// thumbnail column ignores them and does its own layout.
+export struct PageSlot {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    image: image,
+}
+
+// One row of the start screen's recent-files list.
+export struct RecentEntry {
+    name: string,
+    path: string,
+    pinned: bool,
+}
+
+// One search-match overlay, precomputed by Rust in content-block
+// coordinates (page placement + rect, same space as PageSlot x/y).
+export struct SearchHighlight {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    current: bool,
+}
+
+// One rectangle of the text-selection overlay (same content coordinates).
+export struct SelectionRect {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+// One rectangle of a pending (unsaved) text markup, in its own colour
+// (same content coordinates). `color` already carries the overlay's alpha.
+export struct MarkupRect {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    color: color,
+}
+
+// A pending (unsaved) text box, drawn the way it will be written: Rust
+// wraps the text with the writer's own metrics and hands over the lines.
+// `x`…`height` is the box as displayed (content coordinates);
+// `text-width`/`text-height` is the same box in its reading frame, which
+// differs by a quarter turn when the page was rotated after the box was
+// typed (`rotation`, clockwise degrees).
+export struct FreeTextBox {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    text-width: length,
+    text-height: length,
+    lines: [string],
+    font-size: length,
+    leading: length,
+    padding: length,
+    color: color,
+    rotation: float,
+}
+
+// A pending text-run replacement, previewed by painting `text` over the run
+// (an opaque box hides the original, mimicking the saved result). Same
+// content-block coordinates as the other overlays.
+export struct TextEditRect {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    text: string,
+}
+
+// A staged image replacement, previewed over the frame the original picture
+// occupies. Same content-block coordinates as the other overlays;
+// `rotation` is the page's view rotation in clockwise degrees.
+export struct ImagePreview {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    image: image,
+    rotation: float,
+}
+
+export component PageCanvas inherits Rectangle {
+    // All pages at the current scale; images filled in lazily by Rust.
+    in property <[PageSlot]> slots: [];
+    // Content-block size from Rust's PageLayout (widest row plus margins /
+    // full column height); wide content pans horizontally.
+    in property <length> content-width;
+    in property <length> content-height;
+    in property <bool> empty: true;
+    // Search-match overlays, drawn above the page column.
+    in property <[SearchHighlight]> highlights: [];
+    // Pointer feedback. What the pointer is over with the Select tool
+    // (0 nothing, 1 text markup — clickable, 2 a text box — draggable),
+    // reported by Rust from `hovered`; and what the active tool is set to
+    // make, shown as a small badge beside the pointer: `markup-kind`
+    // (0 highlight, 1 underline, 2 strike-through) in `markup-color`, or a
+    // text box in `text-tool-color`.
+    in property <int> hover-kind: 0;
+    in property <int> markup-kind: 0;
+    in property <color> markup-color: #ffe600;
+    in property <color> text-tool-color: black;
+    callback hovered(length, length);
+    // Outline of the selected annotation (one rect per line fragment).
+    in property <[SelectionRect]> annotation-selection: [];
+    // Pending text boxes, and the outline of one being dragged out.
+    in property <[FreeTextBox]> free-texts: [];
+    in property <[SelectionRect]> textbox-outline: [];
+    // The text box being typed into (content coordinates, like overlays):
+    // Rust places it, the TextInput inside owns the keyboard until it loses
+    // focus, which commits it.
+    in property <bool> textbox-editing: false;
+    in property <length> textbox-x;
+    in property <length> textbox-y;
+    in property <length> textbox-width;
+    in property <length> textbox-height;
+    in property <length> textbox-font-size: 12px;
+    in property <length> textbox-padding: 2px;
+    in property <color> textbox-color: black;
+    in-out property <string> textbox-text;
+    callback textbox-commit();
+    // Whether a form text field is being typed into: while it is, text
+    // shortcuts (Ctrl+Z, Ctrl+C, Home…) belong to it, not to the document.
+    // Rust clears it when the widgets are rebuilt (a rebuilt field cannot
+    // report losing a focus it no longer has).
+    in-out property <bool> form-text-focused: false;
+    // Text-selection overlay rectangles.
+    in property <[SelectionRect]> selection: [];
+    // Pending (unsaved) highlight rectangles, same viewport-relative terms.
+    in property <[MarkupRect]> pending-highlights: [];
+    // Pending text-run replacements, previewed over their run.
+    in property <[TextEditRect]> text-edits: [];
+    // Outline of the image the user picked (at most one).
+    in property <[SelectionRect]> image-selection: [];
+    // Staged image replacements, drawn over the pictures they replace.
+    in property <[ImagePreview]> image-previews: [];
+    // Interactive form-field widgets overlaid on the pages (empty unless the
+    // document has a fillable form).
+    in property <[FormWidget]> form-widgets: [];
+    // Recently opened files for the start screen (most recent first).
+    in property <[RecentEntry]> recent: [];
+    // Active tool (`app::Tool` as an int): 0 select text, 1 markup, 3 text box,
+    // 2 pick image. Only the pointer shape depends on it here — what a press
+    // and a release actually do is decided in Rust.
+    in property <int> tool: 0;
+
+    // Form-field edits, keyed by field name.
+    callback form-text-edited(string, string);
+    callback form-checkbox-toggled(string, bool);
+    callback form-choice-selected(string, string);
+    // Radio: select option `on-state` of group `name`.
+    callback form-radio-selected(string, string);
+    // A text field lost focus after being edited: commit it into the page
+    // render so the value shows natively (no overlay box lingering).
+    callback form-committed(string);
+    // Fired with the 0-based index of the clicked recent file.
+    callback recent-clicked(int);
+    // Fired when a recent row's pin is toggled (same index).
+    callback recent-pin-toggled(int);
+    // Text selection drag, in viewport coordinates. `selection-finished`
+    // fires on release — the Markup tool turns the drag into a markup
+    // there and stays active for the next one.
+    callback selection-started(length, length);
+    callback selection-updated(length, length);
+    callback selection-finished();
+    // A double click on the page (re-edits the text box under it).
+    callback selection-double-clicked();
+    // Ctrl+wheel zoom: direction (+1 in / -1 out) and the cursor position
+    // (viewport coordinates) to anchor the zoom on.
+    callback zoom-wheel(int, length, length);
+
+    // Scroll position (Flickable semantics: 0 at top, negative scrolled down).
+    in-out property <length> scroll-y <=> flick.viewport-y;
+
+    callback scrolled();
+    callback resized();
+
+    background: #525252;
+    changed width => { root.resized(); }
+    changed height => { root.resized(); }
+
+    flick := Flickable {
+        // Explicit size (the std-widgets ScrollView pattern): without it the
+        // compiler forwards the content column's height as a max-height
+        // constraint, capping the whole window layout at the content height.
+        width: parent.width;
+        height: parent.height;
+        // The wheel still scrolls; drag is reserved for text selection (an
+        // interactive Flickable steals the drag from the TouchArea below).
+        interactive: false;
+        changed viewport-y => { root.scrolled(); }
+        viewport-width: max(self.width, root.content-width);
+        viewport-height: max(self.height, root.content-height);
+
+        // Horizontal centering of the whole content block; every page and
+        // overlay below adds this single offset to its content coordinates.
+        property <length> content-offset: (self.viewport-width - root.content-width) / 2;
+
+        // Pages at their PageLayout placements: white placeholders of the
+        // exact page size; the rendered image covers each once available.
+        for slot in root.slots: Rectangle {
+            x: flick.content-offset + slot.x;
+            y: slot.y;
+            width: slot.width;
+            height: slot.height;
+            background: white;
+
+            Image {
+                source: slot.image;
+                width: 100%;
+                height: 100%;
+            }
+        }
+
+        // Text selection: drag selects (the wheel still scrolls; panning by
+        // drag is intentionally given up, as in Evince). Pressing anywhere
+        // starts a new selection, which also clears the previous one.
+        selection-area := TouchArea {
+            enabled: !root.empty;
+            width: flick.viewport-width;
+            height: flick.viewport-height;
+            // The pointer says what a press here will do. Select tool: a
+            // text box can be dragged (move, then a closed hand while it is
+            // carried), markup can be clicked (hand), anything else selects
+            // text (I-beam). Markup tool: I-beam too — it marks text — with
+            // the badge below saying how. Text tool: crosshair, to draw a
+            // box. Image tool: hand.
+            mouse-cursor: root.tool == 0
+                ? (root.hover-kind == 2
+                    ? (self.pressed ? MouseCursor.grabbing : MouseCursor.move)
+                    : (root.hover-kind == 1 ? MouseCursor.pointer : MouseCursor.text))
+                : (root.tool == 1
+                    ? MouseCursor.text
+                    : (root.tool == 3 ? MouseCursor.crosshair : MouseCursor.pointer));
+            // Only the Select tool needs to know what is under the pointer.
+            changed mouse-x => {
+                if (root.tool == 0 && self.has-hover) {
+                    root.hovered(self.mouse-x, self.mouse-y);
+                }
+            }
+            changed mouse-y => {
+                if (root.tool == 0 && self.has-hover) {
+                    root.hovered(self.mouse-x, self.mouse-y);
+                }
+            }
+            pointer-event(event) => {
+                if (event.button != PointerEventButton.left) {
+                    return;
+                }
+                if (event.kind == PointerEventKind.down) {
+                    root.selection-started(self.mouse-x, self.mouse-y);
+                } else if (event.kind == PointerEventKind.up) {
+                    root.selection-finished();
+                }
+            }
+            moved => {
+                root.selection-updated(self.mouse-x, self.mouse-y);
+            }
+            double-clicked => { root.selection-double-clicked(); }
+            scroll-event(event) => {
+                // Ctrl+wheel zooms around the cursor; plain wheel falls
+                // through to the Flickable and scrolls.
+                if (event.modifiers.control && event.delta-y != 0) {
+                    root.zoom-wheel(
+                        event.delta-y > 0 ? 1 : -1,
+                        self.mouse-x,
+                        self.mouse-y);
+                    return accept;
+                }
+                reject
+            }
+        }
+
+        // Staged image replacements, at the bottom of the overlay stack:
+        // they are page *content*, so highlights and search hits must stay
+        // readable on top of them.
+        for p in root.image-previews: Rectangle {
+            x: flick.content-offset + p.x;
+            y: p.y;
+            width: p.width;
+            height: p.height;
+            // Opaque, so the picture underneath is gone the way it will be
+            // after saving. The written file pads with transparency and the
+            // page shows through there; white is what a page nearly always
+            // is, and the same approximation the text-edit preview makes.
+            background: white;
+            clip: true;
+
+            Image {
+                // The writer pads the replacement onto a canvas matching the
+                // frame's proportions, so the picture keeps its own aspect
+                // inside the frame: `contain` is exactly that. On a quarter
+                // turn the axes swap first, so the fit is against the frame
+                // the rotation will land on.
+                property <bool> quarter-turn: p.rotation == 90 || p.rotation == 270;
+                width: self.quarter-turn ? parent.height : parent.width;
+                height: self.quarter-turn ? parent.width : parent.height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                source: p.image;
+                image-fit: contain;
+                transform-rotation: p.rotation * 1deg;
+            }
+        }
+
+        // Pending highlights (lowest overlay: selection and search hits
+        // must stay readable on top of them).
+        for h in root.pending-highlights: Rectangle {
+            x: flick.content-offset + h.x;
+            y: h.y;
+            width: h.width;
+            height: h.height;
+            background: h.color;
+        }
+
+        // Selection overlay (below search highlights so the current search
+        // hit stays visible on top).
+        for s in root.selection: Rectangle {
+            x: flick.content-offset + s.x;
+            y: s.y;
+            width: s.width;
+            height: s.height;
+            background: #3584e455;
+        }
+
+        for h in root.highlights: Rectangle {
+            x: flick.content-offset + h.x;
+            y: h.y;
+            width: h.width;
+            height: h.height;
+            background: h.current ? #ff980090 : #ffd54f60;
+            border-radius: 2px;
+        }
+
+        // Pending text-run replacements: an opaque box masks the original run
+        // and the new text is drawn from its origin, extending naturally (like
+        // the saved result — "without reflow", so it may run past the box).
+        for e in root.text-edits: Rectangle {
+            x: flick.content-offset + e.x;
+            y: e.y;
+            width: e.width;
+            height: e.height;
+            background: white;
+            // Do not clip: a longer replacement must stay readable, mirroring
+            // how the written file lays it out (no reflow of the rest).
+            clip: false;
+            Text {
+                x: 0;
+                y: 0;
+                height: 100%;
+                text: e.text;
+                color: black;
+                font-size: parent.height * 0.8;
+                vertical-alignment: center;
+                horizontal-alignment: left;
+            }
+        }
+
+        // The picked image: an outline only, so the picture stays visible.
+        // Pending text boxes: page content until saved, so they sit low in
+        // the stack like the image previews. No TouchArea — clicks fall
+        // through to the selection area.
+        for b in root.free-texts: Rectangle {
+            x: flick.content-offset + b.x;
+            y: b.y;
+            width: b.width;
+            height: b.height;
+
+            Rectangle {
+                // The reading frame, turned with the page when the page was
+                // rotated after the box was typed.
+                width: b.text-width;
+                height: b.text-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                transform-rotation: b.rotation * 1deg;
+                clip: true;
+
+                for line[index] in b.lines: Text {
+                    x: b.padding;
+                    y: b.padding + index * b.leading;
+                    height: b.leading;
+                    text: line;
+                    font-family: "Helvetica";
+                    font-size: b.font-size;
+                    color: b.color;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                }
+            }
+        }
+
+        // The box being dragged out with the text-box tool.
+        for r in root.textbox-outline: Rectangle {
+            x: flick.content-offset + r.x;
+            y: r.y;
+            width: r.width;
+            height: r.height;
+            background: #4a90d91a;
+            border-width: 1px;
+            border-color: #4a90d9;
+        }
+
+        // The text box being typed into. It grows downwards with the text;
+        // losing the focus (a click elsewhere, Escape, another tool) commits.
+        if root.textbox-editing: Rectangle {
+            x: flick.content-offset + root.textbox-x;
+            y: root.textbox-y;
+            width: root.textbox-width;
+            height: max(root.textbox-height, textbox-input.preferred-height + 2 * root.textbox-padding);
+            background: #ffffffe6;
+            border-width: 1px;
+            border-color: #4a90d9;
+
+            textbox-input := TextInput {
+                x: root.textbox-padding;
+                y: root.textbox-padding;
+                width: parent.width - 2 * root.textbox-padding;
+                text <=> root.textbox-text;
+                font-family: "Helvetica";
+                font-size: root.textbox-font-size;
+                color: root.textbox-color;
+                single-line: false;
+                wrap: word-wrap;
+                init => { self.focus(); }
+                changed has-focus => {
+                    if (!self.has-focus) {
+                        root.textbox-commit();
+                    }
+                }
+            }
+        }
+
+        // The selected annotation: an outline only, like the picked image.
+        for r in root.annotation-selection: Rectangle {
+            x: flick.content-offset + r.x - 2px;
+            y: r.y - 2px;
+            width: r.width + 4px;
+            height: r.height + 4px;
+            background: transparent;
+            border-width: 2px;
+            border-color: #4a90d9;
+            border-radius: 2px;
+        }
+
+        for r in root.image-selection: Rectangle {
+            x: flick.content-offset + r.x;
+            y: r.y;
+            width: r.width;
+            height: r.height;
+            background: transparent;
+            border-width: 2px;
+            border-color: #4a90d9;
+            border-radius: 2px;
+        }
+
+        // The tool badge: a small tag riding beside the pointer that shows
+        // what the active tool will make — a highlighted, underlined or
+        // struck-through letter in the current colour, or a "T" for a text
+        // box. It has no TouchArea, so it never takes a click.
+        if selection-area.has-hover && (root.tool == 1 || root.tool == 3) && !root.textbox-editing: Rectangle {
+            x: selection-area.mouse-x + 12px;
+            y: selection-area.mouse-y + 14px;
+            width: 22px;
+            height: 22px;
+            border-radius: 4px;
+            background: #fffffff0;
+            border-width: 1px;
+            border-color: #505050;
+            drop-shadow-blur: 3px;
+            drop-shadow-color: #00000060;
+
+            // Highlight: a band of the colour behind the letter.
+            if root.tool == 1 && root.markup-kind == 0: Rectangle {
+                x: 3px;
+                y: 5px;
+                width: parent.width - 6px;
+                height: parent.height - 10px;
+                background: root.markup-color;
+            }
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.tool == 3 ? "T" : "A";
+                color: root.tool == 3 ? root.text-tool-color : #111111;
+                font-size: 13px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            // Underline / strike-through: a line of the colour under or
+            // through the letter.
+            if root.tool == 1 && root.markup-kind != 0: Rectangle {
+                x: 4px;
+                y: root.markup-kind == 1 ? parent.height - 5px : (parent.height - self.height) / 2;
+                width: parent.width - 8px;
+                height: 2px;
+                background: root.markup-color;
+            }
+        }
+
+        // Interactive form widgets, on top of everything (they capture
+        // clicks in their rect; the selection area gets clicks elsewhere).
+        // Evince-style: a field is *latent* — only a faint highlight, the
+        // page's rendered value shows through — until you interact with it.
+        // A text field shows a styled opaque editing box only while focused;
+        // on blur the value is committed into the page render (Rust sets it
+        // in Poppler and re-renders), so nothing lingers on top. Checkboxes
+        // and choices stay latent (the page render reflects their state);
+        // a click toggles / opens them and re-renders.
+        for w in root.form-widgets: Rectangle {
+            x: flick.content-offset + w.x;
+            y: w.y;
+            width: w.width;
+            height: w.height;
+
+            // Text field: opaque editable box only while focused.
+            if w.kind == 0: text-box := Rectangle {
+                property <bool> shown: text-input.has-focus;
+                clip: true;
+                border-radius: 4px;
+                background: text-box.shown ? #ffffff : #4a90d914;
+                border-width: text-box.shown ? 2px : 1px;
+                border-color: text-box.shown ? #4a90d9 : #4a90d955;
+                drop-shadow-blur: text-box.shown ? 8px : 0px;
+                drop-shadow-color: #0000004d;
+
+                text-input := TextInput {
+                    // `dirty` gates the commit so unedited fields don't
+                    // trigger a needless re-render on blur.
+                    property <bool> dirty;
+                    x: 5px;
+                    width: parent.width - 10px;
+                    y: (parent.height - self.height) / 2;
+                    // Transparent while latent so the page value shows, not
+                    // a duplicate; dark while editing.
+                    color: text-box.shown ? #111111 : transparent;
+                    font-size: min(max(parent.height * 0.55, 8px), 15px);
+                    single-line: true;
+                    init => { self.text = w.text-value; }
+                    edited => {
+                        self.dirty = true;
+                        root.form-text-edited(w.name, self.text);
+                    }
+                    changed has-focus => {
+                        root.form-text-focused = self.has-focus;
+                        if (!self.has-focus && self.dirty) {
+                            self.dirty = false;
+                            root.form-committed(w.name);
+                        }
+                    }
+                }
+            }
+
+            // Checkbox: latent; the page shows the state, a click toggles it.
+            if w.kind == 1: Rectangle {
+                border-radius: 3px;
+                background: #4a90d914;
+                border-width: 1px;
+                border-color: #4a90d955;
+                TouchArea {
+                    clicked => { root.form-checkbox-toggled(w.name, !w.bool-value); }
+                }
+            }
+
+            // Radio option: a circle with a dot when this option is the
+            // group's selection. Drawn (opaque) rather than latent — Poppler
+            // can't be told which option to render without matching, so the
+            // overlay shows the live choice; a save+reopen renders natively.
+            if w.kind == 3: radio := Rectangle {
+                background: #ffffff;
+                border-width: 1.5px;
+                border-color: #4a90d9;
+                border-radius: max(self.width, self.height);
+
+                Rectangle {
+                    width: parent.width * 0.5;
+                    height: parent.height * 0.5;
+                    border-radius: max(self.width, self.height);
+                    background: w.bool-value ? #4a90d9 : transparent;
+                }
+                TouchArea {
+                    clicked => { root.form-radio-selected(w.name, w.on-state); }
+                }
+            }
+
+            // Choice: latent hint until clicked, then a dropdown.
+            if w.kind == 2: choice := Rectangle {
+                property <bool> open;
+                border-radius: 3px;
+                background: choice.open ? transparent : #4a90d914;
+                border-width: 1px;
+                border-color: choice.open ? transparent : #4a90d955;
+
+                if !choice.open: TouchArea {
+                    clicked => { choice.open = true; }
+                }
+                if choice.open: ComboBox {
+                    width: 100%;
+                    height: 100%;
+                    model: w.options;
+                    init => { self.current-value = w.text-value; }
+                    selected(value) => { root.form-choice-selected(w.name, value); }
+                }
+            }
+        }
+    }
+
+    // Start screen: call to action plus the clickable recent-files list.
+    if root.empty: VerticalLayout {
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+
+            VerticalLayout {
+                width: min(440px, root.width - 40px);
+                spacing: 8px;
+
+                Text {
+                    text: "Open a PDF to get started";
+                    color: #e8e8e8;
+                    font-size: 15px;
+                    horizontal-alignment: center;
+                }
+
+                if root.recent.length > 0: Text {
+                    text: "Recent files";
+                    color: #a8a8a8;
+                    font-size: 12px;
+                }
+
+                for entry[index] in root.recent: Rectangle {
+                    height: 44px;
+                    border-radius: 4px;
+                    background: touch.has-hover ? #616161 : #4a4a4a;
+
+                    touch := TouchArea {
+                        clicked => { root.recent-clicked(index); }
+                    }
+
+                    VerticalLayout {
+                        padding-left: 10px;
+                        // Room for the pin button on the right.
+                        padding-right: 38px;
+                        alignment: center;
+
+                        Text {
+                            text: entry.name;
+                            color: #f0f0f0;
+                            font-size: 13px;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            text: entry.path;
+                            color: #a8a8a8;
+                            font-size: 10px;
+                            overflow: elide;
+                        }
+                    }
+
+                    // Pin toggle: always shown on pinned rows, revealed
+                    // on hover otherwise. On top, so its click does not
+                    // bubble into the row's open action.
+                    pin-touch := TouchArea {
+                        x: parent.width - 32px;
+                        width: 28px;
+                        height: 100%;
+                        visible: entry.pinned || touch.has-hover || self.has-hover;
+                        clicked => { root.recent-pin-toggled(index); }
+
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "📌";
+                            font-size: 13px;
+                            opacity: entry.pinned
+                                ? 1.0
+                                : (pin-touch.has-hover ? 0.7 : 0.35);
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

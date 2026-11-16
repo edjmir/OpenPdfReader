@@ -1,0 +1,31 @@
+# pdf-write: lopdf/qpdf-backed manipulation (the "write path").
+[package]
+name = "pdf-write"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pdf-core = { path = "../pdf-core" }  # shared types (PageRect, Highlight) and error vocabulary
+lopdf = { workspace = true }         # pure-Rust PDF object model; Poppler barely writes
+thiserror = { workspace = true }     # typed errors, shown to the user by the app
+# Reads system font files: char→glyph lookup, advances for /W, the OS/2
+# embedding-permission check and the "has TrueType outlines" gate. Version
+# pinned to what subsetter itself parses with, so both agree on a font.
+ttf-parser = "0.25.1"
+# Subsets the embedded substitute font to the glyphs the replacement draws —
+# a 400 kB system font becomes ~5 kB (Typst's subsetter, same job: PDF
+# export). default-features off: `variable-fonts` only pulls skrifa/
+# write-fonts/kurbo for `subset_with_variations`, which we never call, so the
+# only real dependency is rustc-hash 2.1 — already in our Cargo.lock.
+subsetter = { version = "0.2.6", default-features = false }
+# Decodes the replacement picked for an image swap. lopdf has an
+# `embed_image` feature that would do this, but it pulls lopdf's own `image`
+# with a wider codec set than the workspace deliberately ships, and it drops
+# alpha instead of writing an /SMask — so the ~90 lines live here instead.
+image = { workspace = true }
+
+[dev-dependencies]
+pdf-render = { path = "../pdf-render" }  # round-trip check: Poppler must open what lopdf wrote
