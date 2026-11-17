@@ -1626,6 +1626,28 @@ impl AppState {
         changed
     }
 
+    /// The link at `point` on original page `page` (the page's stored
+    /// display space, like annotations). Links overlap now and then — a
+    /// word inside a bigger linked phrase — so the **smallest** area wins,
+    /// the one the pointer is most plausibly aimed at.
+    pub fn link_at(&self, page: usize, point: (f64, f64)) -> Option<pdf_core::PdfLink> {
+        self.document()?
+            .links(page)
+            .iter()
+            .filter(|link| {
+                point.0 >= link.rect.x
+                    && point.0 <= link.rect.x + link.rect.width
+                    && point.1 >= link.rect.y
+                    && point.1 <= link.rect.y + link.rect.height
+            })
+            .min_by(|a, b| {
+                (a.rect.width * a.rect.height)
+                    .partial_cmp(&(b.rect.width * b.rect.height))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .cloned()
+    }
+
     /// The annotation at `point` on original page `page`, without selecting
     /// it — what a click there would pick (also what the pointer is
     /// hovering, for the cursor).
@@ -2254,6 +2276,9 @@ pub struct Document {
     signatures: Vec<pdf_core::SignatureField>,
     /// Whether the document has fillable form fields (detected at open).
     has_form_fields: bool,
+    /// Links per page, read from the engine the first time a page is
+    /// hovered or clicked and kept (the pointer asks on every move).
+    links: std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<Vec<pdf_core::PdfLink>>>>,
 }
 
 impl Document {
@@ -2305,7 +2330,19 @@ impl Document {
             password,
             signatures,
             has_form_fields,
+            links: std::cell::RefCell::new(std::collections::HashMap::new()),
         })
+    }
+
+    /// The links on original page `page`; empty when the engine cannot
+    /// read them. Cached after the first call for a page.
+    pub fn links(&self, page: usize) -> std::rc::Rc<Vec<pdf_core::PdfLink>> {
+        if let Some(cached) = self.links.borrow().get(&page) {
+            return cached.clone();
+        }
+        let links = std::rc::Rc::new(self.pdf.links(page).unwrap_or_default());
+        self.links.borrow_mut().insert(page, links.clone());
+        links
     }
 
     /// Whether the document has fillable interactive form fields.
@@ -4266,5 +4303,32 @@ mod tests {
         // Already big enough: untouched.
         let roomy = make(PageRect { x: 10.0, y: 10.0, width: 150.0, height: 40.0 }, Rotation::R0);
         assert_eq!(fitted_text_box(roomy.clone(), page), roomy);
+    }
+
+    #[test]
+    fn the_smallest_link_under_the_point_wins_and_pages_are_independent() {
+        use pdf_core::LinkTarget;
+
+        let mut state = AppState::default();
+        state.set_document(Document::open(&corpus_links()).unwrap());
+        let target = |x: f64, y: f64| state.link_at(0, (x, y)).map(|link| link.target);
+
+        // Inside the URI link of page 1 (top-left (130,10), 60x20).
+        assert_eq!(target(150.0, 20.0), Some(LinkTarget::Uri("https://example.org/a?b=1".to_owned())));
+        // The edges count; just outside does not.
+        assert!(target(130.0, 10.0).is_some());
+        assert!(target(190.0, 30.0).is_some());
+        assert!(target(190.1, 20.0).is_none());
+        // Between links, and on a page that has none.
+        assert!(target(65.0, 20.0).is_none());
+        assert!(state.link_at(1, (150.0, 20.0)).is_none());
+        assert!(state.link_at(99, (150.0, 20.0)).is_none());
+        // Asking twice reads the engine once (the cache hands out the same list).
+        let document = state.document().unwrap();
+        assert!(std::rc::Rc::ptr_eq(&document.links(0), &document.links(0)));
+    }
+
+    fn corpus_links() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/links.pdf")
     }
 }

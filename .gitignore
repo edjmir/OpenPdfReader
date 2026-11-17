@@ -6,3 +6,5 @@
 # tests/corpus/README.md). Never commit these.
 tests/corpus/local-*.pdf
 *.trash
+
+__pycache__/

@@ -22,6 +22,9 @@ printing.
   fit-to-width/page, presentation mode, bookmarks, recent files.
 - **Search & select**: full-text search with highlighting; text selection and
   copy.
+- **Links**: follow internal and web links; hover a link to preview where it
+  leads (a citation, a glossary entry, a slide) without losing your place, and
+  go Back with Alt+Left.
 - **Annotate**: highlight, underline and strike through text in your choice of
   colours; type text boxes straight onto a page; select, recolour, move,
   re-edit and delete annotations — all saved into the file.

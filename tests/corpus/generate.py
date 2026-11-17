@@ -47,6 +47,13 @@ corpus files are collected separately; these are the minimal known-good ones.
 - scan.pdf         the OCR-candidate detector's fixture: p1 draws a raster
                    image and has no text (a "scan"), p2 has Helvetica text,
                    p3 is entirely blank (no text, no image — NOT a scan)
+- links.pdf        every kind of link, on a 200x100 page 1: XYZ (with a point,
+                   with only a top, with neither), Fit, FitH, a *named*
+                   destination, a named destination that does not exist, a URI
+                   and a Launch action (not followable);
+                   page 3 has a black 40x20 box at top-left (20,70) for
+                   region-render checks; page 4 is /Rotate 90 (anchors on a
+                   sideways page are not placeable)
 - encrypted.pdf    text.pdf encrypted with AES-256 (user password "secret",
                    owner password "owner") via the qpdf CLI — the password
                    prompt's fixture. Regenerated only when qpdf is present;
@@ -569,6 +576,51 @@ def outline() -> bytes:
     ])
 
 
+def links() -> bytes:
+    def link(rect: str, action: bytes) -> bytes:
+        return (
+            b"<< /Type /Annot /Subtype /Link /Rect [" + rect.encode()
+            + b"] /Border [0 0 0] " + action + b" >>"
+        )
+
+    box = stream_obj(b"0 0 0 rg 20 10 40 20 re f\n")
+    return build_pdf([
+        # 1 catalog (with the name tree the named link resolves through)
+        b"<< /Type /Catalog /Pages 2 0 R /Dests 16 0 R >>",
+        # 2
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>",
+        # 3 page 1, carrying ten links
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+        b"/Annots [7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 19 0 R] >>",
+        # 4 page 2
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>",
+        # 5 page 3 (a black box to look for)
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 18 0 R >>",
+        # 6 page 4, turned
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate 90 "
+        b"/Annots [17 0 R] >>",
+        # 7..15 the links of page 1
+        link("10 70 60 90", b"/Dest [4 0 R /XYZ 30 40 null]"),
+        link("70 70 120 90", b"/A << /S /GoTo /D /acro >>"),
+        link("130 70 190 90", b"/A << /S /URI /URI (https://example.org/a?b=1) >>"),
+        link("10 40 60 60", b"/Dest [4 0 R /Fit]"),
+        link("70 40 120 60", b"/Dest [5 0 R /FitH 25]"),
+        link("130 40 190 60", b"/Dest [4 0 R /XYZ null null null]"),
+        link("10 10 60 30", b"/A << /S /Launch /F (other.pdf) >>"),
+        link("70 10 120 30", b"/Dest [6 0 R /XYZ 10 20 null]"),
+        link("130 10 190 30", b"/Dest [4 0 R /XYZ null 70 null]"),
+        # 16 the named destination
+        b"<< /acro [5 0 R /XYZ 20 50 null] >>",
+        # 17 the link on the turned page
+        link("10 10 50 40", b"/Dest [3 0 R /Fit]"),
+        # 18 content of page 3
+        box,
+        # 19 a thin strip down the right edge leading to a named
+        # destination nobody defined (a glossary entry never printed)
+        link("193 0 200 100", b"/A << /S /GoTo /D (nowhere) >>"),
+    ])
+
+
 def inherited() -> bytes:
     return build_pdf([
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -663,6 +715,7 @@ def main() -> None:
         ("undecodable.pdf", undecodable()),
         ("repeated_text.pdf", repeated_text()),
         ("outline.pdf", outline()),
+        ("links.pdf", links()),
         ("inherited.pdf", inherited()),
         ("scan.pdf", scan()),
         ("form.pdf", form()),

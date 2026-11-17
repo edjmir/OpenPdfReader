@@ -451,6 +451,52 @@ pub struct PdfAnnotation {
     pub free_text: Option<FreeTextContent>,
 }
 
+/// What a link asks the view to show of its destination page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LinkView {
+    /// The destination names no position: the page, from its top.
+    Top,
+    /// The whole page (`/Fit`, `/FitB`).
+    WholePage,
+    /// Start the view at this point: points, top-left origin, in the page's
+    /// displayed space (`/XYZ`, `/FitH`, `/FitV`, `/FitR` — the named edge
+    /// only; the other coordinate is 0).
+    At { x: f64, y: f64 },
+}
+
+/// Where a link in a PDF leads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkTarget {
+    /// A place in this same document.
+    Page {
+        /// 0-based page index, in the document's original order.
+        page: usize,
+        view: LinkView,
+    },
+    /// A jump within this document to a named destination that **is not in
+    /// the document** — typically a glossary or cross-reference target that
+    /// was never generated (LaTeX `\hyperlink` to a `\hypertarget` that was
+    /// not printed). Every viewer shows these as dead links; this one says
+    /// so. The string is the missing name.
+    Unresolved(String),
+    /// A web address (or mail address) — returned as written in the file,
+    /// *unchecked*: callers decide which schemes they will open.
+    Uri(String),
+    /// Anything else (launching a file, a remote document, JavaScript, a
+    /// named action such as "NextPage"): listed so the area can be told
+    /// from plain text, but not followed.
+    Other,
+}
+
+/// A clickable area on a page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfLink {
+    /// The area on its page: points, top-left origin, the page's displayed
+    /// space (the convention of [`PageRect`] everywhere).
+    pub rect: PageRect,
+    pub target: LinkTarget,
+}
+
 /// A per-page rotation to bake into a saved copy: the extra clockwise
 /// turn applied on top of the page's existing `/Rotate` (writers key it
 /// by *source* page index, like [`Markup`]).
@@ -540,6 +586,22 @@ pub trait PdfDocument {
     /// resolution rather than as rendered on the page. Fails when no image
     /// is drawn there or its pixel format cannot be read.
     fn extract_image(&self, index: usize, rect: PageRect) -> Result<RenderedPage, PdfError>;
+
+    /// Every link on page `index`, in the order the file lists them.
+    fn links(&self, index: usize) -> Result<Vec<PdfLink>, PdfError>;
+
+    /// Renders only `region` of page `index` — a rectangle of the page *as
+    /// displayed under `rotation`* (points, top-left origin) — at `scale`
+    /// pixels per point. Cheaper than rendering the page and cropping it,
+    /// which is the point: link previews show a small area of a big page.
+    /// The region is clamped to the page; an empty result is an error.
+    fn render_region(
+        &self,
+        index: usize,
+        region: PageRect,
+        scale: f64,
+        rotation: Rotation,
+    ) -> Result<RenderedPage, PdfError>;
 
     /// Hides or shows `annotation` in the *rendering* document, so a
     /// subsequent [`Self::render_page`] draws the page without (or with)

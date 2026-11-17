@@ -7,6 +7,7 @@
 mod annotations;
 mod document;
 mod images;
+mod links;
 mod outline;
 mod renderer;
 mod signatures;

@@ -8,6 +8,7 @@ use pdf_core::SignatureField;
 
 use crate::annotations;
 use crate::images;
+use crate::links;
 use crate::outline;
 use crate::renderer;
 use crate::signatures;
@@ -105,6 +106,28 @@ impl PdfDocument for PopplerDocument {
 
     fn set_form_field(&self, name: &str, value: &pdf_core::FormValue) -> bool {
         signatures::set_form_field(&self.inner, self.page_count(), name, value)
+    }
+
+    fn links(&self, index: usize) -> Result<Vec<pdf_core::PdfLink>, PdfError> {
+        let page = i32::try_from(index)
+            .ok()
+            .and_then(|i| self.inner.page(i))
+            .ok_or(PdfError::PageOutOfBounds(index))?;
+        Ok(links::page_links(&self.inner, &page))
+    }
+
+    fn render_region(
+        &self,
+        index: usize,
+        region: PageRect,
+        scale: f64,
+        rotation: Rotation,
+    ) -> Result<RenderedPage, PdfError> {
+        let page = i32::try_from(index)
+            .ok()
+            .and_then(|i| self.inner.page(i))
+            .ok_or(PdfError::PageOutOfBounds(index))?;
+        renderer::rasterize_region(&page, index, region, scale, rotation)
     }
 
     fn extract_image(&self, index: usize, rect: PageRect) -> Result<RenderedPage, PdfError> {

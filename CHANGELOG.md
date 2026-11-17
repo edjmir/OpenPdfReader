@@ -4,6 +4,19 @@ All notable changes to OpenPdfReader are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Hyperlinks. Click a link to follow it: internal links scroll to the
+  destination, web and mail links open in your browser or mail program.
+- Link previews: rest the pointer on a link and, after a moment, a small
+  window shows where it leads (the cited reference, the glossary entry, the
+  slide) so you can read it without leaving your place. Links to a web
+  address show the address; links whose destination is missing from the
+  document say so.
+- Back and Forward (Alt+Left / Alt+Right, and a Back button) return to where
+  a link was followed from.
+
 ## [0.1.0] — 2026-11-15
 
 First public release. Developed and tested on Linux; see the README for the

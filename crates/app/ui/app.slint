@@ -230,6 +230,23 @@ export component AppWindow inherits Window {
     // Pointer feedback (see `PageCanvas`): what the pointer is over, and
     // the colours the tool badge shows. `hovered` asks Rust what is there.
     in property <int> hover-kind: 0;
+    // Link feedback and history (see the matching `PageCanvas` / `ToolBar`
+    // properties). Rust owns all of it.
+    in property <[SelectionRect]> link-hover-rects: [];
+    in property <bool> link-preview-visible: false;
+    in property <bool> link-preview-has-image: false;
+    in property <image> link-preview-image;
+    in property <length> link-preview-width: 0px;
+    in property <length> link-preview-height: 0px;
+    in property <length> link-preview-x: 0px;
+    in property <length> link-preview-y: 0px;
+    in property <string> link-preview-caption;
+    callback canvas-hover-left();
+    // Back / Forward through the places links took you from.
+    in property <bool> can-go-back: false;
+    in property <bool> can-go-forward: false;
+    callback go-back-requested();
+    callback go-forward-requested();
     in property <color> markup-color: #ffe600;
     in property <color> text-tool-color: black;
     callback canvas-hovered(length, length);
@@ -599,6 +616,20 @@ export component AppWindow inherits Window {
                 activated => { root.organizer-toggle-requested(); }
             }
             MenuItem {
+                // Returns to where a link was followed from.
+                title: "Back";
+                shortcut: @keys(Alt + LeftArrow);
+                enabled: root.menu-ready && root.can-go-back;
+                activated => { root.go-back-requested(); }
+            }
+            MenuItem {
+                title: "Forward";
+                shortcut: @keys(Alt + RightArrow);
+                enabled: root.menu-ready && root.can-go-forward;
+                activated => { root.go-forward-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
                 title: "Presentation";
                 shortcut: @keys(F5);
                 enabled: root.menu-ready;
@@ -825,6 +856,8 @@ export component AppWindow inherits Window {
                 zoom-out-clicked => { root.zoom-out-requested(); }
                 fit-page-clicked => { root.fit-page-requested(); }
                 fit-width-clicked => { root.fit-width-requested(); }
+                can-go-back: root.can-go-back;
+                back-clicked => { root.go-back-requested(); }
                 search-status: root.search-status;
                 search-active: root.search-active;
                 bookmarked: root.current-bookmarked;
@@ -929,6 +962,16 @@ export component AppWindow inherits Window {
                         markup-color: root.markup-color;
                         text-tool-color: root.text-tool-color;
                         hovered(x, y) => { root.canvas-hovered(x, y); }
+                        hover-left => { root.canvas-hover-left(); }
+                        link-hover-rects: root.link-hover-rects;
+                        link-preview-visible: root.link-preview-visible;
+                        link-preview-has-image: root.link-preview-has-image;
+                        link-preview-image: root.link-preview-image;
+                        link-preview-width: root.link-preview-width;
+                        link-preview-height: root.link-preview-height;
+                        link-preview-x: root.link-preview-x;
+                        link-preview-y: root.link-preview-y;
+                        link-preview-caption: root.link-preview-caption;
                         annotation-selection: root.annotation-selection;
                         free-texts: root.free-texts;
                         textbox-outline: root.textbox-outline;

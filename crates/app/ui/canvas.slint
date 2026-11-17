@@ -127,6 +127,23 @@ export component PageCanvas inherits Rectangle {
     // (0 highlight, 1 underline, 2 strike-through) in `markup-color`, or a
     // text box in `text-tool-color`.
     in property <int> hover-kind: 0;
+    // Link feedback (Select tool). The pointer was held over a link: its
+    // area is outlined, and after a moment a preview of where it leads is
+    // shown — a rendered piece of the destination page (`has-image`) for
+    // an internal link, or just the address for a web link. Rust decides
+    // all of it; `x`/`y` is where the pointer was when the preview was
+    // asked for, in viewport coordinates, so the box stays put.
+    in property <[SelectionRect]> link-hover-rects: [];
+    in property <bool> link-preview-visible: false;
+    in property <bool> link-preview-has-image: false;
+    in property <image> link-preview-image;
+    in property <length> link-preview-width: 0px;
+    in property <length> link-preview-height: 0px;
+    in property <length> link-preview-x: 0px;
+    in property <length> link-preview-y: 0px;
+    in property <string> link-preview-caption;
+    // The pointer left the page area: nothing is hovered any more.
+    callback hover-left();
     in property <int> markup-kind: 0;
     in property <color> markup-color: #ffe600;
     in property <color> text-tool-color: black;
@@ -258,10 +275,15 @@ export component PageCanvas inherits Rectangle {
             mouse-cursor: root.tool == 0
                 ? (root.hover-kind == 2
                     ? (self.pressed ? MouseCursor.grabbing : MouseCursor.move)
-                    : (root.hover-kind == 1 ? MouseCursor.pointer : MouseCursor.text))
+                    : ((root.hover-kind == 1 || root.hover-kind == 3) ? MouseCursor.pointer : MouseCursor.text))
                 : (root.tool == 1
                     ? MouseCursor.text
                     : (root.tool == 3 ? MouseCursor.crosshair : MouseCursor.pointer));
+            changed has-hover => {
+                if (!self.has-hover) {
+                    root.hover-left();
+                }
+            }
             // Only the Select tool needs to know what is under the pointer.
             changed mouse-x => {
                 if (root.tool == 0 && self.has-hover) {
@@ -484,6 +506,18 @@ export component PageCanvas inherits Rectangle {
             border-radius: 2px;
         }
 
+        // The link under the pointer: a faint wash over its area.
+        for r in root.link-hover-rects: Rectangle {
+            x: flick.content-offset + r.x;
+            y: r.y;
+            width: r.width;
+            height: r.height;
+            background: #4a90d926;
+            border-width: 1px;
+            border-color: #4a90d980;
+            border-radius: 2px;
+        }
+
         // The tool badge: a small tag riding beside the pointer that shows
         // what the active tool will make — a highlighted, underlined or
         // struck-through letter in the current colour, or a "T" for a text
@@ -528,6 +562,63 @@ export component PageCanvas inherits Rectangle {
                 width: parent.width - 8px;
                 height: 2px;
                 background: root.markup-color;
+            }
+        }
+
+        // The link preview. No TouchArea: it never takes a click, and it is
+        // placed beside where the pointer was, so the pointer is not on it.
+        // Below the pointer when there is room in the visible part of the
+        // page area, above it when not; kept inside the width.
+        if root.link-preview-visible: Rectangle {
+            property <length> box-width: root.link-preview-has-image
+                ? root.link-preview-width + 2px
+                : 340px;
+            property <length> box-height: root.link-preview-has-image
+                ? root.link-preview-height + 24px
+                : 44px;
+            width: self.box-width;
+            height: self.box-height;
+            x: max(6px, min(root.link-preview-x + 16px, flick.viewport-width - self.box-width - 6px));
+            y: (root.link-preview-y + 22px + self.box-height > -flick.viewport-y + flick.height - 6px)
+                ? max(-flick.viewport-y + 6px, root.link-preview-y - self.box-height - 12px)
+                : root.link-preview-y + 22px;
+            background: #f4f4f4;
+            border-width: 1px;
+            border-color: #4a90d9;
+            border-radius: 4px;
+            drop-shadow-blur: 8px;
+            drop-shadow-color: #00000090;
+            drop-shadow-offset-y: 2px;
+            clip: true;
+
+            if root.link-preview-has-image: Image {
+                x: 1px;
+                y: 1px;
+                width: root.link-preview-width;
+                height: root.link-preview-height;
+                source: root.link-preview-image;
+            }
+
+            // The caption: "Page 12" under a picture, the address alone
+            // in a web link's tooltip (two lines, elided).
+            Rectangle {
+                x: 0px;
+                y: root.link-preview-has-image ? parent.height - 22px : 0px;
+                width: parent.width;
+                height: root.link-preview-has-image ? 22px : parent.height;
+                background: root.link-preview-has-image ? #e6eefa : transparent;
+
+                Text {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    height: parent.height;
+                    text: root.link-preview-caption;
+                    color: #1a1a1a;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
             }
         }
 

@@ -1,6 +1,6 @@
 //! Rasterization of a Poppler page into the engine-agnostic `RenderedPage`.
 
-use pdf_core::{PdfError, RenderedPage, Rotation};
+use pdf_core::{PageRect, PdfError, RenderedPage, Rotation};
 
 /// Renders `page` at `scale` (1.0 = one pixel per PDF point) rotated by
 /// `rotation` onto a white background and converts cairo's native-endian
@@ -12,14 +12,50 @@ pub fn rasterize(
     scale: f64,
     rotation: Rotation,
 ) -> Result<RenderedPage, PdfError> {
+    let (width_pt, height_pt) = rotation.apply_to_size(page.size());
+    rasterize_region(
+        page,
+        index,
+        PageRect {
+            x: 0.0,
+            y: 0.0,
+            width: width_pt,
+            height: height_pt,
+        },
+        scale,
+        rotation,
+    )
+}
+
+/// Like [`rasterize`], but only for `region`: a rectangle of the page as
+/// displayed under `rotation` (points, top-left origin), clamped to the
+/// page. The surface is the size of the region, not of the page, so a small
+/// preview of a big page costs a small surface (and cairo skips what falls
+/// outside it).
+pub fn rasterize_region(
+    page: &poppler::Page,
+    index: usize,
+    region: PageRect,
+    scale: f64,
+    rotation: Rotation,
+) -> Result<RenderedPage, PdfError> {
     let render_error = |reason: String| PdfError::Render { index, reason };
 
     let (width_pt, height_pt) = rotation.apply_to_size(page.size());
-    let width = (width_pt * scale).ceil() as i32;
-    let height = (height_pt * scale).ceil() as i32;
-    if width <= 0 || height <= 0 {
+    // The whole rotated page in device pixels: the rotation below is done
+    // against *this* size, whatever part of it is then kept.
+    let full_width = (width_pt * scale).ceil() as i32;
+    let full_height = (height_pt * scale).ceil() as i32;
+
+    let left = region.x.clamp(0.0, width_pt);
+    let top = region.y.clamp(0.0, height_pt);
+    let right = (region.x + region.width).clamp(0.0, width_pt);
+    let bottom = (region.y + region.height).clamp(0.0, height_pt);
+    let width = ((right - left) * scale).ceil() as i32;
+    let height = ((bottom - top) * scale).ceil() as i32;
+    if width <= 0 || height <= 0 || full_width <= 0 || full_height <= 0 {
         return Err(render_error(format!(
-            "invalid page size {width_pt}x{height_pt}pt at scale {scale}"
+            "invalid render area {width_pt}x{height_pt}pt (region {region:?}) at scale {scale}"
         )));
     }
 
@@ -34,21 +70,23 @@ pub fn rasterize(
         // alpha unpremultiplication is needed below).
         context.set_source_rgb(1.0, 1.0, 1.0);
         context.paint().map_err(|error| render_error(error.to_string()))?;
+        // Slide the wanted region onto the surface's origin.
+        context.translate(-left * scale, -top * scale);
         // Clockwise view rotation: rotate the device space around the origin,
         // then shift the page back into the surface (whose size is already
         // the rotated one — see `apply_to_size` above).
         match rotation {
             Rotation::R0 => {}
             Rotation::R90 => {
-                context.translate(f64::from(width), 0.0);
+                context.translate(f64::from(full_width), 0.0);
                 context.rotate(std::f64::consts::FRAC_PI_2);
             }
             Rotation::R180 => {
-                context.translate(f64::from(width), f64::from(height));
+                context.translate(f64::from(full_width), f64::from(full_height));
                 context.rotate(std::f64::consts::PI);
             }
             Rotation::R270 => {
-                context.translate(0.0, f64::from(height));
+                context.translate(0.0, f64::from(full_height));
                 context.rotate(-std::f64::consts::FRAC_PI_2);
             }
         }

@@ -234,6 +234,41 @@ struct TextBoxDraft {
     replaces: Option<AnnotationTarget>,
 }
 
+/// The link the pointer is held over.
+#[derive(Clone, PartialEq)]
+struct HoveredLink {
+    /// The page it is on (original index).
+    page: usize,
+    link: pdf_core::PdfLink,
+}
+
+/// Where the view was before a link took it somewhere: the page at the top
+/// of the viewport and how far into it, in that page's view-space points —
+/// independent of the zoom and layout at the time, so it survives both.
+#[derive(Clone, Copy)]
+struct ViewAnchor {
+    /// Original page index.
+    page: usize,
+    offset: f64,
+}
+
+/// A destination preview: (page, region x, region y, scale ×100, rotation).
+type PreviewKey = (usize, i32, i32, i32, Rotation);
+
+/// How long the pointer must rest on a link before its preview appears:
+/// long enough not to flash while the pointer crosses a line of links,
+/// short enough to feel immediate.
+const LINK_PREVIEW_DELAY: Duration = Duration::from_millis(350);
+/// Previews kept for instant re-showing (a citation hovered twice).
+const MAX_CACHED_PREVIEWS: usize = 24;
+/// Space left above a destination point when a link jumps there, in pixels.
+const LINK_JUMP_MARGIN: f64 = 48.0;
+/// Places remembered by Back.
+const MAX_LINK_HISTORY: usize = 50;
+/// How far (pixels) the pointer may travel between press and release and
+/// still be a click rather than a drag.
+const CLICK_SLOP: f64 = 4.0;
+
 /// A text box being dragged to a new place with the Select tool.
 struct TextBoxMove {
     /// The page it is on: original index and display position.
@@ -278,6 +313,18 @@ struct ViewCache {
     text_box_editing: Option<TextBoxDraft>,
     // Select tool: the text box being dragged to a new place.
     text_box_move: Option<TextBoxMove>,
+    // Links (Select tool): what the pointer rests on, where it was, the
+    // timer that turns resting into a preview, the preview being rendered
+    // (the serial tells a stale outcome from the current one), previews
+    // already rendered, and the Back / Forward stacks.
+    link_hover: Option<HoveredLink>,
+    link_hover_at: (f64, f64),
+    link_preview_timer: Timer,
+    link_preview_serial: u64,
+    link_preview_pending: Option<(PreviewKey, String)>,
+    link_previews: std::collections::HashMap<PreviewKey, Image>,
+    link_back: Vec<ViewAnchor>,
+    link_forward: Vec<ViewAnchor>,
     // Active thumbnail-reorder drag: (dragged slot, insertion position).
     thumb_drag: Option<(usize, usize)>,
     // Running batch-OCR job, if any (None = idle; dropping it cancels).
@@ -343,6 +390,14 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         text_box_drag: None,
         text_box_editing: None,
         text_box_move: None,
+        link_hover: None,
+        link_hover_at: (0.0, 0.0),
+        link_preview_timer: Timer::default(),
+        link_preview_serial: 0,
+        link_preview_pending: None,
+        link_previews: std::collections::HashMap::new(),
+        link_back: Vec::new(),
+        link_forward: Vec::new(),
         thumb_drag: None,
         batch_ocr: None,
         preview_images: std::collections::HashMap::new(),
@@ -385,6 +440,7 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     wire_image_edit(window, state.clone(), cache.clone());
     wire_print(window, state.clone(), cache.clone());
     wire_text_boxes(window, state.clone(), cache.clone());
+    wire_links(window, state.clone(), cache.clone());
     wire_close(window, state.clone());
     wire_redo(window, state.clone(), cache.clone());
     wire_export(window, state.clone());
@@ -559,11 +615,18 @@ fn install_document(
         cache_ref.text_box_drag = None;
         cache_ref.text_box_editing = None;
         cache_ref.text_box_move = None;
+        // Links, previews and the way back all belonged to the old document.
+        cache_ref.link_hover = None;
+        cache_ref.link_previews.clear();
+        cache_ref.link_back.clear();
+        cache_ref.link_forward.clear();
         // Freshly opened rendering documents hide nothing.
         cache_ref.hidden_annotations.clear();
     }
     window.set_textbox_editing(false);
     window.set_textbox_outline(ModelRc::default());
+    clear_link_hover(window, cache);
+    refresh_link_history(window, cache);
     state.borrow_mut().set_document(document);
     window.set_scroll_y(0.0);
     window.set_thumbs_scroll_y(0.0);
@@ -1868,6 +1931,7 @@ fn select_tool(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCac
     commit_text_box(window, state, cache);
     cache.borrow_mut().text_box_drag = None;
     window.set_textbox_outline(ModelRc::default());
+    clear_link_hover(window, cache);
     if !state.borrow_mut().set_tool(tool) {
         return;
     }
@@ -1898,6 +1962,8 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     window.on_selection_started(move |x, y| {
         let Some(window) = weak.upgrade() else { return };
         let (x, y) = (f64::from(x), f64::from(y));
+        // A press is the end of hovering: the preview has done its job.
+        clear_link_hover(&window, &cache_start);
         // A press anywhere on the page finishes the box being typed. (The
         // typing box also commits when it loses the focus, but that
         // notification arrives after this press has been handled.)
@@ -1943,15 +2009,24 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             return;
         }
         if state_end.borrow().tool() == Tool::SelectText {
-            // A press and release that selected no text is a click: it
-            // picks the annotation under the pointer, if there is one.
-            let clicked = !state_end
-                .borrow()
-                .selection()
-                .is_some_and(|selection| !selection.rects.is_empty());
+            // A press and release with the pointer barely moved is a click.
+            // (Not "nothing got selected": a hand that shakes a pixel or two
+            // selects the glyph under it, and a link must still open.)
             let anchor = cache_end.borrow().selection_anchor;
+            let last = cache_end.borrow().link_hover_at;
+            let travelled = anchor.map_or(f64::INFINITY, |(x, y)| (last.0 - x).hypot(last.1 - y));
+            let clicked = travelled < CLICK_SLOP;
+            if clicked && state_end.borrow().selection().is_some() {
+                // Drop the hair-width selection the shake made.
+                state_end.borrow_mut().clear_selection();
+                rebuild_selection_overlay(&window, &state_end, &cache_end);
+            }
             if let (true, Some((x, y))) = (clicked, anchor) {
-                pick_annotation_at(&window, &state_end, &cache_end, x, y);
+                // A click on a link follows it; anywhere else it picks an
+                // annotation, if one is there.
+                if !follow_link_at(&window, &state_end, &cache_end, x, y) {
+                    pick_annotation_at(&window, &state_end, &cache_end, x, y);
+                }
             }
             return;
         }
@@ -2482,11 +2557,24 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                     state_ref.annotation_kind(state_ref.annotation_at(page, point)?)
                 })
         };
-        let hover = match kind {
+        let mut hover = match kind {
             Some(pdf_core::AnnotationKind::Markup(_)) => 1,
             Some(pdf_core::AnnotationKind::FreeText) => 2,
             None => 0,
         };
+        // Our own annotations come first; a link is what is left under the
+        // pointer. Resting on one outlines it and, after a moment, previews
+        // where it leads.
+        cache_hover.borrow_mut().link_hover_at = (f64::from(x), f64::from(y));
+        let link = if hover == 0 {
+            hovered_link_at(&window, &state_hover.borrow(), &cache_hover.borrow(), f64::from(x), f64::from(y))
+        } else {
+            None
+        };
+        if link.is_some() {
+            hover = 3;
+        }
+        set_hovered_link(&window, &state_hover, &cache_hover, link);
         // Set only on a change: this runs on every pointer move.
         if window.get_hover_kind() != hover {
             window.set_hover_kind(hover);
@@ -4812,6 +4900,7 @@ fn render_visible_grid(window: &AppWindow, state: &SharedAppState, cache: &Share
             page: original,
             scale: ORGANIZER_CELL_WIDTH / page_width,
             rotation: state_ref.page_rotation(original),
+            region: None,
         });
     }
     for index in evicted {
@@ -4859,7 +4948,14 @@ fn deliver_renders(window: &AppWindow, cache: &SharedViewCache) {
         };
         let mut cache_ref = cache.borrow_mut();
         let cache_ref = &mut *cache_ref;
+        if request.target == RenderTarget::Preview {
+            deliver_link_preview(window, cache_ref, request.generation, result);
+            continue;
+        }
         let (tracker, rendered) = match request.target {
+            // Handled above; kept so the match stays exhaustive without a
+            // wildcard that would hide a future target.
+            RenderTarget::Preview => continue,
             RenderTarget::Canvas => (&mut cache_ref.canvas_jobs, &mut cache_ref.rendered),
             RenderTarget::Thumbnail => (&mut cache_ref.thumb_jobs, &mut cache_ref.thumb_rendered),
             RenderTarget::Grid => (&mut cache_ref.grid_jobs, &mut cache_ref.grid_rendered),
@@ -4882,6 +4978,7 @@ fn deliver_renders(window: &AppWindow, cache: &SharedViewCache) {
         tracker.stale.remove(&request.slot);
         rendered.insert(request.slot);
         match request.target {
+            RenderTarget::Preview => {}
             RenderTarget::Canvas | RenderTarget::Thumbnail => {
                 let model = if request.target == RenderTarget::Canvas {
                     &cache_ref.slots
@@ -4915,6 +5012,9 @@ fn wire_scrolling(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             return;
         };
         update_current_page_indicator(&window, &state_scroll, &cache);
+        // The content moved under the pointer: whatever it rested on is not
+        // there any more. (The next pointer move finds the new link.)
+        clear_link_hover(&window, &cache);
 
         let weak = window.as_weak();
         let state = state_scroll.clone();
@@ -5005,6 +5105,8 @@ fn canvas_size(window: &AppWindow) -> (f64, f64) {
 /// Rebuilds the page column for the current document and zoom: recomputes the
 /// layout, resets all slots to placeholders, then renders the visible ones.
 fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    // Zoom, an edit, a relayout: positions on screen mean something else now.
+    clear_link_hover(window, cache);
     {
         let state_ref = state.borrow();
         let Some(document) = state_ref.document() else {
@@ -5220,6 +5322,7 @@ fn render_visible(window: &AppWindow, state: &SharedAppState, cache: &SharedView
                 page: original,
                 scale: cache_ref.scale,
                 rotation: state_ref.page_rotation(original),
+                region: None,
             });
         }
         for index in evicted {
@@ -5351,6 +5454,7 @@ fn render_visible_thumbnails(window: &AppWindow, state: &SharedAppState, cache: 
             page: original,
             scale: THUMBNAIL_WIDTH / page_width,
             rotation: state_ref.page_rotation(original),
+            region: None,
         });
     }
     for index in evicted {
@@ -5406,6 +5510,436 @@ fn scroll_to_current_page(window: &AppWindow, state: &SharedAppState, cache: &Sh
     // The scrolled callback fires on the property change, but not when the
     // value is already equal — render explicitly to cover that case.
     render_visible(window, state, cache);
+}
+
+
+// ───────────────────────────── Links ─────────────────────────────
+
+/// The page and point (the page's stored display space — where links and
+/// annotations live) under viewport point `(x, y)`, only when the pointer
+/// is actually **on** a page. (Selection clamps to the page edge so a drag
+/// may wander; hovering must not, or the grey gutter beside a link at the
+/// page's edge would count as that link.)
+fn page_point_inside(
+    window: &AppWindow,
+    state: &AppState,
+    cache: &ViewCache,
+    x: f64,
+    y: f64,
+) -> Option<(usize, (f64, f64))> {
+    let document = state.document()?;
+    if cache.layout.is_empty() {
+        return None;
+    }
+    let (canvas_width, _) = canvas_size(window);
+    let offset = cache.content_offset(canvas_width);
+    let position = cache.layout.page_at_point(x - offset, y);
+    let original = state.original_page(position);
+    let page_size = document.page_size(original).ok()?;
+    let rotation = state.page_rotation(original);
+    let placement = cache.layout.placement(position);
+    let (view_width, view_height) = rotation.apply_to_size(page_size);
+    let view_point = (
+        (x - offset - placement.x) / cache.scale,
+        (y - placement.y) / cache.scale,
+    );
+    if view_point.0 < 0.0 || view_point.1 < 0.0 || view_point.0 > view_width || view_point.1 > view_height {
+        return None;
+    }
+    Some((original, rotation.unapply_to_point(view_point, page_size)))
+}
+
+/// The link under viewport point `(x, y)`, if any.
+fn hovered_link_at(
+    window: &AppWindow,
+    state: &AppState,
+    cache: &ViewCache,
+    x: f64,
+    y: f64,
+) -> Option<HoveredLink> {
+    let (page, point) = page_point_inside(window, state, cache, x, y)?;
+    let link = state.link_at(page, point)?;
+    Some(HoveredLink { page, link })
+}
+
+/// The outline drawn over a hovered link, in content coordinates.
+fn link_hover_rect(state: &AppState, cache: &ViewCache, hovered: &HoveredLink) -> Option<SelectionRect> {
+    let page_size = state.document()?.page_size(hovered.page).ok()?;
+    let position = state.order_position(hovered.page)?;
+    let rect = state
+        .page_rotation(hovered.page)
+        .apply_to_rect(hovered.link.rect, page_size);
+    let placement = cache.layout.placement(position);
+    Some(SelectionRect {
+        x: (placement.x + rect.x * cache.scale) as f32,
+        y: (placement.y + rect.y * cache.scale) as f32,
+        width: (rect.width * cache.scale) as f32,
+        height: (rect.height * cache.scale) as f32,
+    })
+}
+
+/// Records what the pointer rests on. A *change* — onto another link, or
+/// off one — cancels the preview of the old one, outlines the new one and
+/// starts the timer that turns resting into a preview. Called on every
+/// pointer move, so the unchanged case returns at once.
+fn set_hovered_link(
+    window: &AppWindow,
+    state: &SharedAppState,
+    cache: &SharedViewCache,
+    hovered: Option<HoveredLink>,
+) {
+    if cache.borrow().link_hover == hovered {
+        return;
+    }
+    hide_link_preview(window, cache);
+    let rects: Vec<SelectionRect> = hovered
+        .as_ref()
+        .and_then(|hovered| link_hover_rect(&state.borrow(), &cache.borrow(), hovered))
+        .into_iter()
+        .collect();
+    let resting = hovered.is_some();
+    cache.borrow_mut().link_hover = hovered;
+    window.set_link_hover_rects(ModelRc::from(Rc::new(VecModel::from(rects))));
+    if !resting {
+        return;
+    }
+    // Weak cache reference in the timer's closure: the cache owns the timer.
+    let weak = window.as_weak();
+    let state = state.clone();
+    let cache_weak = Rc::downgrade(cache);
+    cache.borrow().link_preview_timer.start(TimerMode::SingleShot, LINK_PREVIEW_DELAY, move || {
+        let (Some(window), Some(cache)) = (weak.upgrade(), cache_weak.upgrade()) else {
+            return;
+        };
+        show_link_preview(&window, &state, &cache);
+    });
+}
+
+/// Cancels a preview: stops the timer, forgets any render in flight (its
+/// outcome will carry an old serial and be dropped) and hides the box.
+fn hide_link_preview(window: &AppWindow, cache: &SharedViewCache) {
+    {
+        let mut cache_ref = cache.borrow_mut();
+        cache_ref.link_preview_timer.stop();
+        cache_ref.link_preview_serial += 1;
+        cache_ref.link_preview_pending = None;
+        cache_ref.worker.retain(RenderTarget::Preview, |_| false);
+    }
+    window.set_link_preview_visible(false);
+}
+
+/// Ends all hovering: no link rested on, no preview, no outline, ordinary
+/// cursor. Cheap when there was nothing — it runs on every scroll event.
+fn clear_link_hover(window: &AppWindow, cache: &SharedViewCache) {
+    let active = {
+        let cache_ref = cache.borrow();
+        cache_ref.link_hover.is_some() || cache_ref.link_preview_pending.is_some()
+    } || window.get_link_preview_visible();
+    if !active {
+        return;
+    }
+    hide_link_preview(window, cache);
+    cache.borrow_mut().link_hover = None;
+    window.set_link_hover_rects(ModelRc::default());
+    if window.get_hover_kind() == 3 {
+        window.set_hover_kind(0);
+    }
+}
+
+/// The pointer rested on a link long enough: show where it leads. A web
+/// link shows its address (what a browser's status bar would); an internal
+/// one asks the render thread for a picture of the destination — or, if it
+/// has rendered that very area before, shows it at once.
+fn show_link_preview(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let (Some(hovered), (x, y)) = ({
+        let cache_ref = cache.borrow();
+        (cache_ref.link_hover.clone(), cache_ref.link_hover_at)
+    }) else {
+        return;
+    };
+    window.set_link_preview_x(x as f32);
+    window.set_link_preview_y(y as f32);
+
+    let (page, view) = match &hovered.link.target {
+        pdf_core::LinkTarget::Uri(uri) => {
+            window.set_link_preview_caption(uri.as_str().into());
+            window.set_link_preview_has_image(false);
+            window.set_link_preview_visible(true);
+            return;
+        }
+        pdf_core::LinkTarget::Page { page, view } => (*page, *view),
+        pdf_core::LinkTarget::Unresolved(name) => {
+            // Say why there is nothing to preview, or the feature looks
+            // broken on every document whose glossary was never printed.
+            window.set_link_preview_caption(
+                format!("This link's destination is not in the document (\"{name}\")").into(),
+            );
+            window.set_link_preview_has_image(false);
+            window.set_link_preview_visible(true);
+            return;
+        }
+        pdf_core::LinkTarget::Other => return,
+    };
+
+    let state_ref = state.borrow();
+    let (Some(document), Some(position)) = (state_ref.document(), state_ref.order_position(page)) else {
+        return; // leads to a page that was deleted
+    };
+    let Ok(page_size) = document.page_size(page) else { return };
+    let rotation = state_ref.page_rotation(page);
+    let mut cache_ref = cache.borrow_mut();
+    let geometry = crate::links::preview_geometry(page_size, rotation, view, cache_ref.scale);
+    let caption = format!("Page {}", position + 1);
+    let key: PreviewKey = (
+        page,
+        (geometry.region.x * 10.0).round() as i32,
+        (geometry.region.y * 10.0).round() as i32,
+        (geometry.scale * 100.0).round() as i32,
+        rotation,
+    );
+
+    if let Some(image) = cache_ref.link_previews.get(&key).cloned() {
+        let size = image.size();
+        display_link_preview(window, image, size.width as f32, size.height as f32, &caption);
+        return;
+    }
+    cache_ref.link_preview_pending = Some((key, caption));
+    let generation = cache_ref.link_preview_serial;
+    cache_ref.worker.request(RenderRequest {
+        target: RenderTarget::Preview,
+        generation,
+        slot: 0,
+        page,
+        scale: geometry.scale,
+        rotation,
+        region: Some(geometry.region),
+    });
+}
+
+fn display_link_preview(window: &AppWindow, image: Image, width: f32, height: f32, caption: &str) {
+    window.set_link_preview_image(image);
+    window.set_link_preview_width(width);
+    window.set_link_preview_height(height);
+    window.set_link_preview_caption(caption.into());
+    window.set_link_preview_has_image(true);
+    window.set_link_preview_visible(true);
+}
+
+/// A preview came back from the render thread. Shown only if it is still
+/// the one wanted — the pointer may have moved on while it rendered.
+fn deliver_link_preview(
+    window: &AppWindow,
+    cache: &mut ViewCache,
+    generation: u64,
+    result: Result<pdf_core::RenderedPage, String>,
+) {
+    if generation != cache.link_preview_serial {
+        return;
+    }
+    let Some((key, caption)) = cache.link_preview_pending.take() else {
+        return;
+    };
+    // A failed preview is not worth a status message: the link still works.
+    let Ok(page) = result else { return };
+    let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        &page.pixels,
+        page.width,
+        page.height,
+    ));
+    if cache.link_previews.len() >= MAX_CACHED_PREVIEWS {
+        cache.link_previews.clear();
+    }
+    cache.link_previews.insert(key, image.clone());
+    display_link_preview(window, image, page.width as f32, page.height as f32, &caption);
+}
+
+/// A click at viewport point `(x, y)`: follows the link there, if any.
+/// Returns whether there was one (the click is then used up).
+fn follow_link_at(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, x: f64, y: f64) -> bool {
+    let hovered = hovered_link_at(window, &state.borrow(), &cache.borrow(), x, y);
+    let Some(hovered) = hovered else { return false };
+    clear_link_hover(window, cache);
+    follow_link(window, state, cache, &hovered.link);
+    true
+}
+
+fn follow_link(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, link: &pdf_core::PdfLink) {
+    match &link.target {
+        pdf_core::LinkTarget::Page { page, view } => {
+            jump_to_link_destination(window, state, cache, *page, *view);
+        }
+        pdf_core::LinkTarget::Uri(uri) => match crate::links::openable_uri(uri) {
+            Ok(uri) => match crate::links::open_uri(uri) {
+                Ok(()) => window.set_status_text(format!("Opening {uri}").into()),
+                Err(error) => window.set_status_text(
+                    format!("Could not open {uri}: {error} (is a web browser set up?)").into(),
+                ),
+            },
+            Err(reason) => window.set_status_text(format!("Not opening this link: {reason}").into()),
+        },
+        pdf_core::LinkTarget::Unresolved(name) => window.set_status_text(
+            format!("This link leads nowhere: its destination \"{name}\" is not in the document").into(),
+        ),
+        pdf_core::LinkTarget::Other => {
+            window.set_status_text("This link's action is not supported yet".into());
+        }
+    }
+}
+
+/// Scrolls to a link's destination, remembering where it came from so Back
+/// can return.
+fn jump_to_link_destination(
+    window: &AppWindow,
+    state: &SharedAppState,
+    cache: &SharedViewCache,
+    page: usize,
+    view: pdf_core::LinkView,
+) {
+    let target = {
+        let state_ref = state.borrow();
+        let cache_ref = cache.borrow();
+        let (Some(document), Some(position)) = (state_ref.document(), state_ref.order_position(page)) else {
+            drop(cache_ref);
+            drop(state_ref);
+            window.set_status_text("That link leads to a page that has been deleted".into());
+            return;
+        };
+        let Ok(page_size) = document.page_size(page) else { return };
+        let offset = crate::links::jump_offset(page_size, state_ref.page_rotation(page), view);
+        let top = cache_ref.layout.placement(position).y;
+        let target = if offset > 0.0 {
+            // A point on the page: leave room above it.
+            top + offset * cache_ref.scale - LINK_JUMP_MARGIN
+        } else {
+            top - PAGE_SPACING
+        };
+        (position, target)
+    };
+
+    if let Some(here) = view_anchor(window, state, cache) {
+        let mut cache_ref = cache.borrow_mut();
+        cache_ref.link_back.push(here);
+        if cache_ref.link_back.len() > MAX_LINK_HISTORY {
+            cache_ref.link_back.remove(0);
+        }
+        // A new jump abandons whatever Forward would have led to.
+        cache_ref.link_forward.clear();
+    }
+    state.borrow_mut().set_current_page(target.0);
+    scroll_view_to(window, state, cache, target.1);
+    refresh_link_history(window, cache);
+}
+
+/// Where the view is, as a place that survives a zoom or a relayout.
+fn view_anchor(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) -> Option<ViewAnchor> {
+    let cache_ref = cache.borrow();
+    if cache_ref.layout.is_empty() {
+        return None;
+    }
+    let scroll_top = -f64::from(window.get_scroll_y());
+    let position = cache_ref.layout.page_at(scroll_top);
+    let placement = cache_ref.layout.placement(position);
+    Some(ViewAnchor {
+        page: state.borrow().original_page(position),
+        offset: (scroll_top - placement.y) / cache_ref.scale,
+    })
+}
+
+/// Puts the view back at `anchor`; `false` when its page is gone.
+fn restore_view_anchor(
+    window: &AppWindow,
+    state: &SharedAppState,
+    cache: &SharedViewCache,
+    anchor: ViewAnchor,
+) -> bool {
+    let Some(position) = state.borrow().order_position(anchor.page) else {
+        return false;
+    };
+    let target = {
+        let cache_ref = cache.borrow();
+        if cache_ref.layout.is_empty() {
+            return false;
+        }
+        cache_ref.layout.placement(position).y + anchor.offset * cache_ref.scale
+    };
+    scroll_view_to(window, state, cache, target);
+    true
+}
+
+/// Scrolls so `target` (pixels from the top of the content) is at the top
+/// of the viewport, kept inside the document, and brings the indicator and
+/// the rendered pages up to date.
+fn scroll_view_to(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, target: f64) {
+    let target = {
+        let cache_ref = cache.borrow();
+        let (_, canvas_height) = canvas_size(window);
+        target.clamp(0.0, (cache_ref.layout.total_height() - canvas_height).max(0.0))
+    };
+    window.set_scroll_y(-target as f32);
+    // The scrolled callback fires only when the value changed; render and
+    // sync explicitly to cover the case where it did not.
+    render_visible(window, state, cache);
+    update_current_page_indicator(window, state, cache);
+}
+
+/// Alt+Left / Alt+Right: the previous / next place in the link history.
+fn step_link_history(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, forward: bool) {
+    loop {
+        let entry = {
+            let mut cache_ref = cache.borrow_mut();
+            if forward {
+                cache_ref.link_forward.pop()
+            } else {
+                cache_ref.link_back.pop()
+            }
+        };
+        let Some(entry) = entry else { break };
+        // Remember where we are for the way back (or forth) again.
+        let here = view_anchor(window, state, cache);
+        if restore_view_anchor(window, state, cache, entry) {
+            if let Some(here) = here {
+                let mut cache_ref = cache.borrow_mut();
+                let other = if forward { &mut cache_ref.link_back } else { &mut cache_ref.link_forward };
+                other.push(here);
+            }
+            break;
+        }
+        // That place no longer exists (its page was deleted): try the one before.
+    }
+    refresh_link_history(window, cache);
+}
+
+fn refresh_link_history(window: &AppWindow, cache: &SharedViewCache) {
+    let cache_ref = cache.borrow();
+    window.set_can_go_back(!cache_ref.link_back.is_empty());
+    window.set_can_go_forward(!cache_ref.link_forward.is_empty());
+}
+
+fn wire_links(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
+    // The pointer left the page area.
+    let weak = window.as_weak();
+    let cache_left = cache.clone();
+    window.on_canvas_hover_left(move || {
+        if let Some(window) = weak.upgrade() {
+            clear_link_hover(&window, &cache_left);
+        }
+    });
+
+    for forward in [false, true] {
+        let weak = window.as_weak();
+        let state = state.clone();
+        let cache = cache.clone();
+        let step = move || {
+            if let Some(window) = weak.upgrade() {
+                step_link_history(&window, &state, &cache, forward);
+            }
+        };
+        if forward {
+            window.on_go_forward_requested(step);
+        } else {
+            window.on_go_back_requested(step);
+        }
+    }
 }
 
 #[cfg(test)]

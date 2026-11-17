@@ -8,6 +8,7 @@ mod bindings;
 mod bookmarks;
 mod error;
 mod export;
+mod links;
 mod markup_settings;
 mod ocr_languages;
 mod print;

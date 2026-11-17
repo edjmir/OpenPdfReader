@@ -103,7 +103,7 @@ OpenPdfReader/
 │   ├── pdf-core/              ← Traits + shared types (no engine code here)
 │   │   └── src/lib.rs
 │   ├── pdf-render/            ← Poppler-backed reading/rendering
-│   │   └── src/{lib.rs, document.rs, renderer.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs}
+│   │   └── src/{lib.rs, document.rs, renderer.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
 │   ├── pdf-write/             ← lopdf/qpdf-backed manipulation
 │   │   └── src/{lib.rs, annotations.rs, free_text.rs, pages.rs, rotation.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
 │   ├── pdf-ocr/               ← Tesseract-backed recognition (leptess)
@@ -124,6 +124,7 @@ OpenPdfReader/
 │           ├── bindings.rs    ← Slint ↔ Rust data bridge
 │           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs  ← Config-dir persistence
 │           ├── export.rs      ← Page export as PNG/JPEG
+│           ├── links.rs       ← Link previews (geometry), openable-URI rules, launching
 │           ├── render_worker.rs ← Background page rendering (own Poppler document, own thread)
 │           ├── print.rs       ← System print dialog (XDG portal) + spooling
 │           └── error.rs       ← Unified error types (thiserror)
@@ -233,9 +234,11 @@ fallback-font saves fail after validation succeeded.
   `.forgejo/workflows/ci.yml`, build + clippy + test on Linux. Forgejo
   Actions reads `.forgejo/`, `.gitea/` and `.github/` workflow dirs and
   uses GitHub-Actions-compatible syntax. Windows/macOS jobs still deferred.
-  **A Forgejo Runner (label `ubuntu-latest`) must be registered on the
-  instance for CI to run, and `[actions] DEFAULT_ACTIONS_URL = github` so
-  `uses:` resolves.**
+  **A Forgejo Runner (label `ubuntu-latest`, mapped to an Ubuntu ≥ 24.04
+  image with `sudo`) must be registered on the instance for CI to run** —
+  step by step in `docs/CI.md`. The workflow references actions by full
+  `https://github.com/...` URL, so no `DEFAULT_ACTIONS_URL` setting is needed.
+  Ubuntu 22.04 images cannot build the project (poppler-glib 22.02 < 23.8).
 
 ---
 
@@ -322,7 +325,7 @@ prerequisite, not polish.
       PickImage}; the tool **stays selected** until changed, Esc returns to
       the default, the active button is accented and the cursor changes.
       Done 2026-07-22. (`Underline`/`TextBox`/`Stamp` arrive with the
-      phases that implement them — Phases 10 and 11.)
+      phases that implement them — Phases 10 and 12.)
 - [x] **Live preview for image replacement.** Done 2026-07-22 — the staged
       swap is painted over the frame the original occupies, on every page
       that draws it. **Phase 8 complete.**
@@ -358,7 +361,23 @@ colour persists **across sessions** in the config dir.
       move (drag) and re-edit (double click / "Edit text"); selected markup
       recolours from its palette. **Phase 10 complete.**
 
-### Phase 11 — Signature stamps
+### Phase 11 — Hyperlinks (complete)
+Asked for by the user on 2026-11-16, ahead of signature stamps: links as
+GNOME's Document Viewer shows them — hover a link and a **preview of where it
+leads** appears, so a citation or an acronym can be read without clicking away
+and losing your place. Done 2026-11-16 — see the snapshot below.
+- [x] **Read links** (area + target) from Poppler: in-document jumps (direct
+      and *named* destinations, every `/XYZ` `/Fit…` flavour), web links, and
+      the rest classified; dangling named destinations told apart.
+- [x] **Region rendering** — render a window of a page, not the page.
+- [x] **Hover preview** — outline the link, and after 350 ms a floating box
+      with the rendered destination (or the address, for a web link), drawn off
+      the UI thread.
+- [x] **Follow** a click: scroll to the destination; open web/mail links in
+      the desktop's handler (http, https, mailto only).
+- [x] **Back / Forward** (Alt+←/→) through the places links took you from.
+
+### Phase 12 — Signature stamps
 The Adobe/Okular workflow: keep a scanned signature and paste it.
 > **Not cryptographic signing.** This places a *picture* of a signature. It
 > is unrelated to Phase 6's digital-signature validation, and must never be
@@ -373,7 +392,7 @@ The Adobe/Okular workflow: keep a scanned signature and paste it.
       existing one — including the `/SMask` path, which is what makes a
       scanned signature sit on the page without a white box around it.
 
-### Phase 12 — Text box typography
+### Phase 13 — Text box typography
 Asked for by the user on 2026-11-16 ("can't we select a system font?") and
 deliberately scheduled rather than squeezed in: it changes how a text box is
 *written*, not just how it is picked. (What already exists is different —
@@ -430,7 +449,7 @@ text boxes have always been base-14 Helvetica.)
 ---
 
 ## Current phase
-**Phases 1–10 complete** (Phase 6 lacks only signature *creation*, Phase 7
+**Phases 1–11 complete** (Phase 6 lacks only signature *creation*, Phase 7
 only the "maybe never" reflow editing — both deferred). Phase 8 (Interface
 foundation) and **Phase 9 (Printing)** both finished 2026-07-22. **Phase 10
 (Markup toolkit) was done in five steps**: step 1 (markup model + highlight colours)
@@ -439,12 +458,13 @@ day by a **usability pass** requested by the user (background rendering,
 redo, shortcut overhaul — see its snapshot at the end of this section);
 steps 3–5 (free-text boxes; select and delete annotations; move / re-edit
 text boxes and recolour markup) done 2026-11-16 — **Phase 10 is complete.
-Phase 11 (signature stamps) is next, then Phase 12 (text box
-typography: font choice, bold/italic, resize handles).** None of Phase 10's on-canvas
+Phase 11 (hyperlinks with destination previews) was then done the same
+week at the user's request; **Phase 12 (signature stamps) is next**, then
+Phase 13 (text box typography: font choice, bold/italic, resize handles).** None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
 **Audit 2026-11-15:** this file was checked against the code — build and
-clippy clean, 210 tests green (260 after "Save image"); **`v0.1.0` was tagged and published
+clippy clean, 210 tests green (274 after Phase 11 hyperlinks); **`v0.1.0` was tagged and published
 2026-11-15** (see "Release history" in the Git note below).
 Architecture snapshot: `pdf-core` holds the abstractions (`PdfDocument` trait
 with `page_count`/`page_size`/`render_page`, `RenderedPage` RGBA8, `PdfError`);
@@ -2027,7 +2047,7 @@ grows a box to hold its lines **along its own reading direction** (the stored
 width for a box typed in a quarter-turned view), inside the page; a box never
 shrinks. `MarkupSettings::text_color_index` was removed (unused). The pointer
 badge keeps showing the *tool's* colour — what a new box will be. Font
-*family* choice and resize handles were scheduled as Phase 12.
+*family* choice and resize handles were scheduled as Phase 13.
 **Save image** (2026-11-16, user request: "it would be useful to also save
 that image on your computer"). With the Image tool and a picture picked, row 2
 has **"Save image…"** next to "Replace image…" (also Edit ▸ "Save image as…"):
@@ -2054,6 +2074,116 @@ saved (the original in the file is). Tests: every picture in `images.pdf`
 extracts at its stored size, a replaced 40x10 red PNG comes back pixel-exact,
 and list → extract → encode writes a 2x2 file. The dialog itself was not
 clicked through.
+**Hyperlinks with destination previews** (done 2026-11-16 — Phase 11; user
+request: "I love how GNOME's Document Viewer shows a preview of the
+destination, it works excellent with acronyms").
+*Types* (`pdf-core`): `PdfLink {rect, target}` (rect: points, top-left origin,
+the page as displayed — the convention everywhere), `LinkTarget::{Page {page,
+view}, Unresolved(name), Uri(String), Other}` and `LinkView::{Top, WholePage,
+At {x, y}}` (what to show of the destination page; `At` is top-left points).
+`PdfDocument::links(index)` and `render_region(index, region, scale,
+rotation)` (a clamped window of the page *as displayed under a view rotation*;
+an empty result is an error). `Unresolved` is an in-document jump to a named
+destination **nobody defined**; `Other` is everything not followable (Launch,
+remote, JavaScript, named actions such as NextPage — not supported yet).
+`Uri` is returned *as written, unchecked*; the app decides what to open.
+*Engine* (`pdf-render/src/links.rs` — the crate's **fifth confined `unsafe`
+module**, same raw-ffi pattern as `outline`/`signatures`/`annotations`/
+`images`, since poppler-rs 0.26 binds none of `PopplerLinkMapping`/
+`PopplerAction`/`PopplerDest`'s fields). **Coordinates, each verified against
+`tests/corpus/links.pdf` including a `/Rotate 90` page:** *link areas* come
+back in the page **as displayed** (already turned by `/Rotate`) but with the
+origin at the **bottom-left** — only a flip against the displayed height; the
+list comes back **reversed** (Poppler prepends), so it is reversed again to
+file order; *destination points* come back in **raw user space** (unrotated,
+not crop-box-relative) → shifted by `poppler_page_get_crop_box` and flipped
+against its height; the stored `/Rotate` is **not reachable** from Poppler's
+API, so on a page whose reported size is its crop box *swapped* the anchor is
+dropped (`LinkView::Top`; a 180° page is undetectable and would be flipped —
+known, rare). `/XYZ`'s "was a left/top given?" lives in a C **bitfield**
+exposed as one `c_uint` (`change_left` = bit 0, `change_top` = bit 1) — a
+test with `/XYZ null 70 null` pins it. Named destinations resolve through
+`poppler_document_find_dest`; a name that does not resolve → `Unresolved`.
+`renderer::rasterize_region` is the old `rasterize` generalized (which now
+calls it with the whole page): the surface is the region's size, the origin
+slides by `translate(-x·scale, -y·scale)` and the rotation is still done
+against the *full* rotated page's device size; a test checks that a region
+render equals the same crop of a full render **in all four rotations**.
+*What the user's real deck taught* (47-slide Beamer): 30 links — 9 web, 10
+"to a point", 11 that Poppler could not resolve. All 21 internal ones are
+**named** destinations; the 11 are `glo:*` — **glossary/acronym entries whose
+targets were never written into the file** (`glo:pnud` appears once in the
+whole PDF: the link itself). No viewer can preview those, so the hover says
+why instead of showing nothing ("This link's destination is not in the
+document ("glo:pnud")") — otherwise the feature looks broken on exactly the
+documents the user had in mind. Beamer also puts every slide's destination a
+point *above* the page's top edge (`y = −1`), which led to the next rule.
+*App logic* (`app/src/links.rs`, pure + tested): `preview_geometry(page_size,
+rotation, view, view_scale)` — a box of `PREVIEW_WIDTH × PREVIEW_HEIGHT` =
+420×190 px at the reading zoom clamped to [1, 2], starting 8pt left / 14pt
+above the destination point and **pulled back inside the page** rather than
+cut; for **page-level destinations** (`Fit`, `Top`, or a point within 1pt of
+the top edge — Beamer) the **whole page** fitted into 420×300 **when that is
+still ≥ 0.55× readable** (a 16:9 slide is ~0.9; an A4 page would be ~0.36 and
+gets the top-window instead). `jump_offset` = how far down to scroll.
+`openable_uri`: only **`http`, `https`, `mailto`**, trimmed, no whitespace or
+control characters, ≤ 2048 bytes — a PDF can put `file:`, `javascript:` or a
+custom scheme in a link and a click must never run what the author chose;
+anything accepted starts with a letter, so it can never be read as an option.
+`open_uri` spawns `xdg-open` / `open` / `rundll32 url.dll,FileProtocolHandler`
+(**Windows branch unverified**) and reaps the child on a thread. No new
+dependency.
+*State*: `Document::links(page)` caches per page behind a `RefCell` (the
+pointer asks on every move); `AppState::link_at(page, point)` — **smallest area
+wins** (a word inside a linked phrase). The render worker gained
+`RenderTarget::Preview` (**highest priority**, declared before `Canvas`; a
+document job still goes first) and `RenderRequest.region`.
+*Interaction, Select tool only.* `canvas-hovered` (already fired on every
+pointer move for annotation cursors) now also hit-tests links **after** our own
+annotations: `page_point_inside` requires the pointer to be **on** the page
+(selection clamps to the edge so a drag may wander; hovering must not, or the
+grey gutter would count as an edge link). `set_hovered_link` acts only on a
+*change*: it cancels the old preview, outlines the link (`link-hover-rects`, a
+faint blue wash) and starts a 350 ms `Timer` (weak cache reference — the cache
+owns the timer); `hover-kind` 3 = link → pointing-hand cursor.
+`show_link_preview` then: web link → tooltip with the address; unresolved →
+explanatory tooltip; page link → `preview_geometry`, a **`PreviewKey` (page,
+region, scale, rotation) cache of 24 images** hit → shown at once, else a
+`Preview` render request. `link_preview_serial` is bumped by every cancel, so
+an outcome that arrives after the pointer moved on is dropped
+(`deliver_link_preview`). The popup (`canvas.slint`, inside the Flickable, no
+TouchArea so it never takes a click) is placed at where the pointer *was* when
+asked (`link-preview-x/y`, so it does not chase the pointer), below it when
+there is room in the visible area, above it when not, kept inside the width;
+a picture + a "Page N" caption, or two lines of text. Dismissed by a press, a
+scroll, a tool change, a zoom/relayout (`refresh_view`), the pointer leaving
+(`hover-left`), a new document. **A click** (pointer travelled < `CLICK_SLOP`
+= 4 px between press and release — *not* "nothing got selected": a shaky hand
+selects the glyph under it and the link must still open; the hair-width
+selection is dropped) follows the link **before** the annotation pick, so a
+link wins over an annotation lying on it. Page jump: `jump_to_link_destination`
+scrolls so the destination point sits `LINK_JUMP_MARGIN` = 48 px below the top
+(page-level: the page top), refuses a deleted page with a message.
+*History:* Back/Forward stacks of `ViewAnchor {page, offset}` — the page at the
+top of the viewport and how far into it **in view-space points**, so a place
+survives a zoom or relayout; capped at 50; a new jump clears Forward; entries
+whose page was deleted are skipped. **View ▸ Back / Forward** (Alt+←/→, gated
+on `can-go-back/forward`) and a row-1 **"↩ Back"** button.
+*Tests:* engine — every link kind, named and dangling destinations, the
+bitfield, `/Rotate`, region render = crop in four rotations; app — geometry
+rules, URI policy (11 hostile and valid cases), `link_at`, worker `Preview`
+priority and region request. **Known limits:** the preview shows the file on
+disk (a *pending* highlight or text box is not drawn in it, like thumbnails);
+preview and jump are for the Select tool only; the popup cannot be entered or
+clicked (it vanishes when the pointer leaves the link, unlike Evince's
+popover); named actions (NextPage/PrevPage…), Launch and remote links are
+listed but not followed; a link lying on one of *our* annotations still wins a
+click (so such an annotation can't be picked by clicking where it overlaps the
+link); no HiDPI scaling of the preview; destinations on a `/Rotate 180` page
+are mirrored. **The hover/click interaction was not exercised on screen by
+Claude** (no virtual display here): engine and logic are tested, the app was
+launched on the fixture and on the real deck, and the preview *content* for a
+real citation was rendered and inspected as an image.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming

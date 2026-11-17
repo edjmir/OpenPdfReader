@@ -19,13 +19,16 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use pdf_core::{FormValue, PdfAnnotation, PdfDocument, RenderedPage, Rotation};
+use pdf_core::{FormValue, PageRect, PdfAnnotation, PdfDocument, RenderedPage, Rotation};
 use pdf_render::PopplerDocument;
 
-/// Which view a render is for. Declared in priority order: the page being
-/// read beats the organizer grid, which beats sidebar thumbnails.
+/// Which view a render is for. Declared in priority order: a link preview
+/// (someone is waiting on it, with the pointer held still) beats the page
+/// being read, which beats the organizer grid, which beats sidebar
+/// thumbnails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RenderTarget {
+    Preview,
     Canvas,
     Grid,
     Thumbnail,
@@ -44,6 +47,9 @@ pub struct RenderRequest {
     pub page: usize,
     pub scale: f64,
     pub rotation: Rotation,
+    /// Render only this part of the page (as displayed under `rotation`;
+    /// points, top-left origin) instead of all of it.
+    pub region: Option<PageRect>,
 }
 
 /// A finished request: the pixels, or why there are none.
@@ -257,9 +263,12 @@ fn run(shared: &Shared, outcomes: &mpsc::Sender<RenderOutcome>, notify: &dyn Fn(
             }
             Job::Render(request) => {
                 let result = match &document {
-                    Some(document) => document
-                        .render_page(request.page, request.scale, request.rotation)
-                        .map_err(|error| error.to_string()),
+                    Some(document) => match request.region {
+                        Some(region) => document
+                            .render_region(request.page, region, request.scale, request.rotation),
+                        None => document.render_page(request.page, request.scale, request.rotation),
+                    }
+                    .map_err(|error| error.to_string()),
                     None => Err(open_error.clone()),
                 };
                 if outcomes.send(RenderOutcome { request, result }).is_err() {
@@ -291,6 +300,7 @@ mod tests {
             page: slot,
             scale: 1.0,
             rotation: Rotation::R0,
+            region: None,
         }
     }
 
@@ -331,6 +341,25 @@ mod tests {
             .unwrap();
         assert_eq!((page.width, page.height), (expected.width, expected.height));
         assert_eq!(page.pixels, expected.pixels);
+    }
+
+    #[test]
+    fn a_region_request_renders_just_that_part() {
+        let (worker, ready) = worker();
+        worker.open(&corpus("links.pdf"), None);
+        // Page 3 of links.pdf has a black 40x20 box at top-left (20, 70).
+        let region = PageRect { x: 20.0, y: 70.0, width: 40.0, height: 20.0 };
+        worker.request(RenderRequest {
+            region: Some(region),
+            page: 2,
+            scale: 2.0,
+            ..request(RenderTarget::Preview, 0)
+        });
+        let outcome = next_outcome(&worker, &ready);
+        assert_eq!(outcome.request.target, RenderTarget::Preview);
+        let page = outcome.result.unwrap();
+        assert_eq!((page.width, page.height), (80, 40));
+        assert!(page.pixels.chunks_exact(4).all(|pixel| pixel[..3] == [0, 0, 0]));
     }
 
     #[test]
@@ -416,6 +445,20 @@ mod tests {
             .collect();
         // The Open, then both canvas pages oldest first, the grid, the thumb.
         assert_eq!(order, vec![None, Some(1), Some(3), Some(2), Some(0)]);
+
+        // A link preview jumps the whole queue of renders — but not a
+        // document job it may depend on.
+        let mut queue = Queue::default();
+        queue.jobs.push_back(Job::Render(request(RenderTarget::Canvas, 5)));
+        queue.jobs.push_back(Job::Render(request(RenderTarget::Preview, 9)));
+        queue.jobs.push_back(Job::SetFormField { name: String::new(), value: FormValue::Checkbox(true) });
+        let order: Vec<Option<usize>> = std::iter::from_fn(|| queue.take_next())
+            .map(|job| match job {
+                Job::Render(request) => Some(request.slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, vec![None, Some(9), Some(5)]);
     }
 
     #[test]

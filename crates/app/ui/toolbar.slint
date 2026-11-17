@@ -162,6 +162,9 @@ export component ToolBar inherits Rectangle {
     callback zoom-out-clicked();
     callback fit-page-clicked();
     callback fit-width-clicked();
+    // Returns to where a link was followed from (Alt+Left).
+    in property <bool> can-go-back: false;
+    callback back-clicked();
     callback bookmark-clicked();
     // Requests the tool with that index (see the `tool` property).
     callback tool-selected(int);
@@ -265,6 +268,15 @@ export component ToolBar inherits Rectangle {
                 text: "Fit width";
                 enabled: root.page-count > 0;
                 clicked => { root.fit-width-clicked(); }
+            }
+
+            Divider {}
+
+            Button {
+                // After following a link: back to where it was clicked.
+                text: "↩ Back";
+                enabled: root.can-go-back;
+                clicked => { root.back-clicked(); }
             }
 
             // Pushes the search cluster to the far right.
