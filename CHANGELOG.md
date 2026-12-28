@@ -17,6 +17,11 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Back and Forward (Alt+Left / Alt+Right, and a Back button) return to where
   a link was followed from.
 
+### Changed
+- Search from the keyboard: in the search field, Enter or Down goes to the
+  next match and Shift+Enter or Up to the previous one. Ctrl+F selects the
+  previous query, so typing replaces it.
+
 ## [0.1.0] — 2026-11-15
 
 First public release. Developed and tested on Linux; see the README for the

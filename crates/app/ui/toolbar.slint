@@ -191,8 +191,27 @@ export component ToolBar inherits Rectangle {
     callback search-next-clicked();
 
     // Lets the window route Ctrl+F into the search field.
+    // Whatever was searched before is selected, so typing replaces it.
     public function focus-search() {
         search-input.focus();
+        search-input.select-all();
+    }
+
+    // The query behind the current results: while the field still holds it,
+    // Enter and the arrows step through the hits instead of searching again.
+    property <string> submitted-query;
+
+    function search-step(forward: bool) {
+        if (root.search-active && search-input.text == root.submitted-query) {
+            if (forward) {
+                root.search-next-clicked();
+            } else {
+                root.search-previous-clicked();
+            }
+        } else {
+            root.submitted-query = search-input.text;
+            root.search-submitted(search-input.text);
+        }
     }
 
     // The contextual row folds away with no document open.
@@ -286,7 +305,22 @@ export component ToolBar inherits Rectangle {
                 width: 170px;
                 placeholder-text: "Search (Ctrl+F)";
                 enabled: root.page-count > 0;
-                accepted(text) => { root.search-submitted(text); }
+                // Enter / Down: next hit; Shift+Enter / Up: previous one.
+                key-pressed(event) => {
+                    if (event.text == Key.Return) {
+                        root.search-step(!event.modifiers.shift);
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow) {
+                        root.search-step(true);
+                        return accept;
+                    }
+                    if (event.text == Key.UpArrow) {
+                        root.search-step(false);
+                        return accept;
+                    }
+                    return reject;
+                }
                 edited(text) => {
                     if (text == "") { root.search-cleared(); }
                 }
@@ -295,7 +329,11 @@ export component ToolBar inherits Rectangle {
             Button {
                 text: "▲";
                 enabled: root.search-active;
-                clicked => { root.search-previous-clicked(); }
+                clicked => {
+                    root.search-previous-clicked();
+                    // Keep the keyboard on the search: Enter goes on stepping.
+                    search-input.focus();
+                }
             }
 
             Text {
@@ -309,7 +347,10 @@ export component ToolBar inherits Rectangle {
             Button {
                 text: "▼";
                 enabled: root.search-active;
-                clicked => { root.search-next-clicked(); }
+                clicked => {
+                    root.search-next-clicked();
+                    search-input.focus();
+                }
             }
         }
 

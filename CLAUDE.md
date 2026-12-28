@@ -377,6 +377,15 @@ and losing your place. Done 2026-11-16 — see the snapshot below.
       the desktop's handler (http, https, mailto only).
 - [x] **Back / Forward** (Alt+←/→) through the places links took you from.
 
+### Next up — Search match options (before Phase 12)
+Pulled forward from Phase 14 by the user on 2026-12-28.
+- [ ] **Match options** — match case, whole words, ignore accents ("pagina"
+      finds "página"). Poppler already does all three and poppler-rs 0.26
+      binds it: `Page::find_text_with_options` + `FindFlags`. Needs a
+      `SearchOptions` type in `pdf-core`, an options popup beside the search
+      field, and `search-step` (toolbar.slint) to treat a changed option as a
+      new search. The choice persists in the config dir.
+
 ### Phase 12 — Signature stamps
 The Adobe/Okular workflow: keep a scanned signature and paste it.
 > **Not cryptographic signing.** This places a *picture* of a signature. It
@@ -435,6 +444,37 @@ text boxes have always been base-14 Helvetica.)
 - [ ] **Resize handles** on a selected text box (today a box only moves, and
       grows downwards when its text needs it), with re-wrap on release.
 
+### Phase 14 — Advanced search
+Asked for by the user on 2026-12-28; the scope below is a proposal, to be
+confirmed when the phase starts. The match options were pulled forward: see
+"Next up" before Phase 12. Today a search is always case-insensitive
+and literal (`Page::find_text`), over the whole document, on the UI thread.
+- [ ] **Results list** — a sidebar tab with every hit, its page number and
+      surrounding text; click jumps to it.
+- [ ] **Search range** — whole document / current page / a page range.
+- [ ] **Search off the UI thread** — results arrive page by page, cancelled
+      by a new query (own Poppler document, the `render_worker` pattern).
+      Prerequisite for search-as-you-type.
+- [ ] **Phrases broken across lines** — `FindFlags::MULTILINE`; one match may
+      then return several rects, so `SearchHit` must hold a list.
+- [ ] *(Optional)* **Regular expressions** — Poppler has none: this means
+      matching over the extracted text and mapping back to rects. Needs a
+      `regex` dependency; decide only once the rest is in use.
+
+### Phase 15 — Custom markup colours
+Asked for by the user on 2026-12-28. Today each markup kind offers a fixed
+six-colour palette (`HIGHLIGHT_PALETTE` / `LINE_PALETTE`). The writer already
+takes any `Rgb`; the limits are in the settings and the UI.
+- [ ] **Pick any colour** for highlight, underline and strike-through — a "+"
+      swatch after the palette opens a picker (hex field plus sliders or a
+      colour area; check what Slint offers before building one).
+- [ ] **Keep custom colours** — saved per kind in `markup-settings` and shown
+      beside the fixed swatches, with a way to remove one. Loading currently
+      rejects colours outside the kind's palette, and the active colour is
+      stored and passed to the UI as a palette *index*: both must change.
+- [ ] **Same picker when recolouring** a selected markup, and for the text
+      box colour, which shares `LINE_PALETTE`.
+
 ### Later / deferred
 - [ ] *(Maybe never)* Text editing **with reflow** — essentially half a word
       processor. Will only be scoped if the project matures far enough.
@@ -459,8 +499,10 @@ redo, shortcut overhaul — see its snapshot at the end of this section);
 steps 3–5 (free-text boxes; select and delete annotations; move / re-edit
 text boxes and recolour markup) done 2026-11-16 — **Phase 10 is complete.
 Phase 11 (hyperlinks with destination previews) was then done the same
-week at the user's request; **Phase 12 (signature stamps) is next**, then
-Phase 13 (text box typography: font choice, bold/italic, resize handles).** None of Phase 10's on-canvas
+week at the user's request; **the search match options are next**
+("Next up" in the roadmap), then Phase 12 (signature stamps), then
+Phase 13 (text box typography: font choice, bold/italic, resize handles),
+then Phase 14 (advanced search) and Phase 15 (custom markup colours).** None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
 **Audit 2026-11-15:** this file was checked against the code — build and
@@ -2184,6 +2226,13 @@ are mirrored. **The hover/click interaction was not exercised on screen by
 Claude** (no virtual display here): engine and logic are tested, the app was
 launched on the fixture and on the real deck, and the preview *content* for a
 real citation was rendered and inspected as an image.
+**Search stepping from the keyboard** (2026-12-28, user report: Enter only
+re-ran the search, so stepping meant clicking ▲/▼). `toolbar.slint`'s
+`search-step(forward)`, called from the search field's `key-pressed`: Enter /
+Down = next, Shift+Enter / Up = previous while the field still holds
+`submitted-query` and there are results; otherwise it runs the search. ▲/▼
+hand the focus back to the field, and Ctrl+F selects the old query.
+Confirmed working by the user.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming
