@@ -93,7 +93,7 @@ export component ToolBar inherits Rectangle {
     // Whether the current page is bookmarked (drives the star button).
     in property <bool> bookmarked;
     // Active tool (`app::Tool` as an int): 0 select text, 1 markup, 3 text box,
-    // 2 pick image. Rust owns the value; the buttons only request a change.
+    // 2 pick image, 4 signature stamp. Rust owns the value; the buttons only request a change.
     in property <int> tool: 0;
     // Whether the current page is an OCR candidate (scan, no text layer),
     // and whether it has already been recognized this session.
@@ -133,13 +133,19 @@ export component ToolBar inherits Rectangle {
     in property <bool> annotation-selected: false;
     callback annotation-delete-clicked();
     // What is selected: 1 text markup (its palette is offered, to recolour
-    // it), 2 a text box (it can be re-edited). `annotation-color-index` is
+    // it), 2 a text box (it can be re-edited), 3 a stamp not saved yet (it
+    // can be resized). `annotation-color-index` is
     // -1 when the markup's current colour is not known or not in the palette.
     in property <int> annotation-kind: 0;
     in property <[color]> annotation-palette: [];
     in property <int> annotation-color-index: -1;
     callback annotation-color-selected(int);
     callback annotation-edit-clicked();
+    // The signature the stamp tool places, and what its buttons ask for
+    // (resize: +1 larger, -1 smaller).
+    in property <string> active-stamp-name;
+    callback stamp-library-clicked();
+    callback stamp-resize-clicked(int);
     // Whether a text selection exists (enables "Highlight" / "Edit text…").
     in property <bool> selection-active;
     // Whether the pending page order differs from the document's (enables
@@ -457,6 +463,13 @@ export component ToolBar inherits Rectangle {
                 clicked => { root.tool-selected(2); }
             }
 
+            if !root.organizer: Button {
+                // Places a picture from the signature library.
+                text: "Stamp";
+                primary: root.tool == 4;
+                clicked => { root.tool-selected(4); }
+            }
+
             if !root.organizer: Divider {}
 
             // Actions of the active tool. With the Markup tool the drag
@@ -477,7 +490,30 @@ export component ToolBar inherits Rectangle {
 
             // A click on an annotation selects it (Select tool); this and the
             // Delete key remove it.
-            if !root.organizer && root.tool == 0 && root.annotation-selected: Button {
+            if !root.organizer && root.tool == 4: Button {
+                // Which signature is placed; opens the library to change it.
+                text: root.active-stamp-name + " ▾";
+                clicked => { root.stamp-library-clicked(); }
+            }
+
+            if !root.organizer && (root.tool == 0 || root.tool == 4) && root.annotation-kind == 3: Button {
+                text: "Smaller";
+                clicked => { root.stamp-resize-clicked(-1); }
+            }
+
+            if !root.organizer && (root.tool == 0 || root.tool == 4) && root.annotation-kind == 3: Button {
+                text: "Larger";
+                clicked => { root.stamp-resize-clicked(1); }
+            }
+
+            if !root.organizer && root.tool == 4 && !root.annotation-selected: Text {
+                text: "Click to place it, or drag to choose the size";
+                color: #a0a0a0;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+
+            if !root.organizer && (root.tool == 0 || root.tool == 4) && root.annotation-selected: Button {
                 text: "Delete annotation";
                 clicked => { root.annotation-delete-clicked(); }
             }

@@ -373,6 +373,15 @@ export component AppWindow inherits Window {
     callback stamps-closed();
     callback stamp-add-requested();
     callback stamp-removed(string);
+    // The stamp tool (see the matching `PageCanvas` / `ToolBar` properties).
+    in property <[ImagePreview]> placed-stamps: [];
+    in property <[ImagePreview]> stamp-draft: [];
+    in property <string> active-stamp-name;
+    in property <image> active-stamp-image;
+    in property <length> active-stamp-width;
+    in property <length> active-stamp-height;
+    callback stamp-chosen(string);
+    callback stamp-resize-requested(int);
     callback stamp-renamed(string, string);
     // Form-field edits, keyed by field name (in-canvas editing).
     callback form-text-edited(string, string);
@@ -677,6 +686,11 @@ export component AppWindow inherits Window {
             }
             MenuSeparator {}
             MenuItem {
+                title: "Place a signature stamp";
+                enabled: root.menu-ready;
+                activated => { root.tool-selected(4); }
+            }
+            MenuItem {
                 title: "Signature stamps…";
                 enabled: !root.modal-open;
                 activated => { root.stamps-requested(); }
@@ -915,6 +929,9 @@ export component AppWindow inherits Window {
                 annotation-selected: root.annotation-selected;
                 annotation-delete-clicked => { root.annotation-delete-requested(); }
                 annotation-kind: root.annotation-kind;
+                active-stamp-name: root.active-stamp-name;
+                stamp-library-clicked => { root.stamps-requested(); }
+                stamp-resize-clicked(steps) => { root.stamp-resize-requested(steps); }
                 annotation-palette: root.annotation-palette;
                 annotation-color-index: root.annotation-color-index;
                 annotation-color-selected(index) => { root.annotation-color-selected(index); }
@@ -1007,6 +1024,11 @@ export component AppWindow inherits Window {
                         link-preview-caption: root.link-preview-caption;
                         annotation-selection: root.annotation-selection;
                         free-texts: root.free-texts;
+                        placed-stamps: root.placed-stamps;
+                        stamp-draft: root.stamp-draft;
+                        active-stamp-image: root.active-stamp-image;
+                        active-stamp-width: root.active-stamp-width;
+                        active-stamp-height: root.active-stamp-height;
                         textbox-outline: root.textbox-outline;
                         textbox-editing: root.textbox-editing;
                         textbox-x: root.textbox-x;
@@ -1493,6 +1515,8 @@ export component AppWindow inherits Window {
             height: 100%;
             stamps: root.stamps;
             message: root.stamps-message;
+            can-place: root.page-count > 0 && !root.organizer && !root.presentation;
+            place-clicked(name) => { root.stamp-chosen(name); }
             add-clicked => { root.stamp-add-requested(); }
             remove-clicked(name) => { root.stamp-removed(name); }
             rename-submitted(name, new-name) => { root.stamp-renamed(name, new-name); }

@@ -11,9 +11,9 @@
 //! used with. [`free_text_supported`] is the gate.
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
-use pdf_core::{FreeText, Rotation};
+use pdf_core::FreeText;
 
-use crate::annotations::{attach_to_page, PageFrame};
+use crate::annotations::{attach_to_page, PageFrame, FLAG_PRINT};
 use crate::forms::encode_text;
 use crate::text_layer::escape_literal;
 use crate::WriteError;
@@ -30,9 +30,6 @@ const DESCENT: f64 = 0.207;
 
 /// Font resource name inside the appearance stream.
 const FONT_RESOURCE: &str = "Helv";
-
-/// Annotation flag bit 3: print the annotation along with the page.
-const FLAG_PRINT: i64 = 4;
 
 /// Helvetica advance widths (1/1000 em) for WinAnsi codes 32..=255, from
 /// Adobe's AFM; 0 marks the codes WinAnsi leaves undefined.
@@ -179,33 +176,10 @@ fn build_annotation(
     }
     let frame = PageFrame::of(document, page_id)?;
 
-    // /Rect: the box's bounds in PDF space, whatever way the page is turned.
-    let rect = free_text.rect;
-    let corners = [
-        (rect.x, rect.y),
-        (rect.x + rect.width, rect.y),
-        (rect.x, rect.y + rect.height),
-        (rect.x + rect.width, rect.y + rect.height),
-    ]
-    .map(|corner| frame.to_pdf(corner));
-    let x0 = corners.iter().map(|corner| corner.0).fold(f64::INFINITY, f64::min);
-    let x1 = corners.iter().map(|corner| corner.0).fold(f64::NEG_INFINITY, f64::max);
-    let y0 = corners.iter().map(|corner| corner.1).fold(f64::INFINITY, f64::min);
-    let y1 = corners.iter().map(|corner| corner.1).fold(f64::NEG_INFINITY, f64::max);
-
     // The appearance is laid out in the box's own reading frame — width
     // along the lines — and turned onto the page by its /Matrix. Viewers
     // fit the transformed /BBox onto /Rect, so no translation is needed.
-    let (width, height) = free_text.rotation.apply_to_size((rect.width, rect.height));
-    let turn = quarter_turns(frame.rotation()) + quarter_turns(free_text.rotation);
-    let matrix: [i64; 6] = match turn % 4 {
-        // Counter-clockwise in PDF space, undoing the clockwise turn the
-        // page is displayed with, so the text reads upright on screen.
-        1 => [0, 1, -1, 0, 0, 0],
-        2 => [-1, 0, 0, -1, 0, 0],
-        3 => [0, -1, 1, 0, 0, 0],
-        _ => [1, 0, 0, 1, 0, 0],
-    };
+    let (width, height) = free_text.rotation.apply_to_size((free_text.rect.width, free_text.rect.height));
 
     let mut fonts = Dictionary::new();
     fonts.set(FONT_RESOURCE, Object::Reference(font_id));
@@ -215,7 +189,7 @@ fn build_annotation(
     form.set("Type", Object::Name(b"XObject".to_vec()));
     form.set("Subtype", Object::Name(b"Form".to_vec()));
     form.set("BBox", Object::Array(vec![0.into(), 0.into(), real(width), real(height)]));
-    form.set("Matrix", Object::Array(matrix.iter().map(|&value| Object::Integer(value)).collect()));
+    form.set("Matrix", frame.upright_matrix(free_text.rotation));
     form.set("Resources", Object::Dictionary(resources));
     let mut stream = Stream::new(form, appearance_content(free_text, width, height));
     // Best effort: an uncompressed stream is still a valid one.
@@ -233,7 +207,7 @@ fn build_annotation(
     let mut annotation = Dictionary::new();
     annotation.set("Type", Object::Name(b"Annot".to_vec()));
     annotation.set("Subtype", Object::Name(b"FreeText".to_vec()));
-    annotation.set("Rect", Object::Array(vec![real(x0), real(y0), real(x1), real(y1)]));
+    annotation.set("Rect", Object::Array(frame.bounds(free_text.rect).map(real).to_vec()));
     annotation.set("Contents", encode_text(&free_text.text));
     annotation.set(
         "DA",
@@ -283,10 +257,6 @@ fn appearance_content(free_text: &FreeText, width: f64, height: f64) -> Vec<u8> 
     }
     content.extend_from_slice(b"ET\nQ\n");
     content
-}
-
-fn quarter_turns(rotation: Rotation) -> i64 {
-    rotation.degrees() / 90
 }
 
 fn real(value: f64) -> Object {

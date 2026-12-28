@@ -105,7 +105,7 @@ OpenPdfReader/
 │   ├── pdf-render/            ← Poppler-backed reading/rendering
 │   │   └── src/{lib.rs, document.rs, renderer.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
 │   ├── pdf-write/             ← lopdf/qpdf-backed manipulation
-│   │   └── src/{lib.rs, annotations.rs, free_text.rs, pages.rs, rotation.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
+│   │   └── src/{lib.rs, annotations.rs, free_text.rs, pages.rs, rotation.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
 │   ├── pdf-ocr/               ← Tesseract-backed recognition (leptess)
 │   │   └── src/lib.rs
 │   └── app/                   ← The Slint application
@@ -124,6 +124,7 @@ OpenPdfReader/
 │           ├── app.rs         ← App state, top-level logic
 │           ├── bindings.rs    ← Slint ↔ Rust data bridge
 │           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs / search_settings.rs / signature_stamps.rs  ← Config-dir persistence
+│           ├── stamp_geometry.rs ← Size and place of a stamp (pure)
 │           ├── export.rs      ← Page export as PNG/JPEG
 │           ├── links.rs       ← Link previews (geometry), openable-URI rules, launching
 │           ├── render_worker.rs ← Background page rendering (own Poppler document, own thread)
@@ -383,7 +384,7 @@ and losing your place. Done 2026-11-16 — see the snapshot below.
 Pulled forward from Phase 14 by the user; done 2026-12-28.
 - [x] **Match options** — match case, whole words, ignore accents.
 
-### Phase 12 — Signature stamps
+### Phase 12 — Signature stamps (complete)
 The Adobe/Okular workflow: keep a scanned signature and paste it.
 > **Not cryptographic signing.** This places a *picture* of a signature. It
 > is unrelated to Phase 6's digital-signature validation, and must never be
@@ -391,9 +392,9 @@ The Adobe/Okular workflow: keep a scanned signature and paste it.
 - [x] **Signature library** — done 2026-12-28, see the snapshot. Store scanned signature images (PNG with
       transparency) in the config dir, alongside recent files, bookmarks and
       OCR languages, with the same atomic-write policy.
-- [ ] **Place a stamp** — pick one from the library, then click or drag on
+- [x] **Place a stamp** — done 2026-12-28, see the snapshot. Pick one from the library, then click or drag on
       the page to position and size it; works on any page.
-- [ ] Reuses the image embedding built in Phase 7 (`images.rs`), but
+- [x] Reuses the image embedding built in Phase 7 (`images.rs`), but
       **inserting** a new XObject and its placement rather than rewriting an
       existing one — including the `/SMask` path, which is what makes a
       scanned signature sit on the page without a white box around it.
@@ -485,7 +486,7 @@ takes any `Rgb`; the limits are in the settings and the UI.
 ---
 
 ## Current phase
-**Phases 1–11 complete** (Phase 6 lacks only signature *creation*, Phase 7
+**Phases 1–12 complete** (Phase 6 lacks only signature *creation*, Phase 7
 only the "maybe never" reflow editing — both deferred). Phase 8 (Interface
 foundation) and **Phase 9 (Printing)** both finished 2026-07-22. **Phase 10
 (Markup toolkit) was done in five steps**: step 1 (markup model + highlight colours)
@@ -496,9 +497,8 @@ steps 3–5 (free-text boxes; select and delete annotations; move / re-edit
 text boxes and recolour markup) done 2026-11-16 — **Phase 10 is complete.
 Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
-**Phase 12 (signature stamps) is in progress**
-(library done, placing a stamp is next), then
-Phase 13 (text box typography: font choice, bold/italic, resize handles),
+**Phase 12 (signature stamps) was completed on 2026-12-28.** Next is
+**Phase 13 (text box typography: font choice, bold/italic, resize handles),
 then Phase 14 (advanced search) and Phase 15 (custom markup colours).** None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
@@ -2260,6 +2260,32 @@ Escape would stop closing the panel. **Out of scope by user decision
 (2026-12-28): removing a scan's background** — stamps are expected to be
 transparent PNGs already. Panel, clicks and keys checked with simulated window
 events; confirmed working by the user.
+**Placing a signature stamp** (2026-12-28 — **Phase 12 complete**).
+*Writer* (`pdf-write/src/stamps.rs`): `pdf_core::Stamp {page, rect, picture:
+Arc<StampPicture>, rotation}` → a standard `/Stamp` annotation whose `/AP`
+form draws the picture, with an `/SMask` when it has transparency
+(`images::image_streams`, shared with image replacement). `Edits.stamps` runs
+after the free texts. Stamps sharing the same `Arc` share one embedded image.
+`PageFrame::bounds` and `PageFrame::upright_matrix` now hold the `/Rect` and
+`/Matrix` rules that free text and stamps have in common. `list_annotations`
+also lists `/Stamp`, **including other programs'**, so those can be deleted.
+*App*: `Tool::Stamp` (UI int 4). `AppState.active_stamp` holds the chosen
+picture's *pixels*: renaming or removing the library file never affects what
+is already placed. Choosing the tool takes the last chosen stamp, else the
+first readable one; an empty library opens the panel instead. The panel's rows
+have "Place". A click fits the picture in 150×75 pt centred on the pointer, a
+drag sizes it, always in proportion and inside the page (`stamp_geometry.rs`).
+A ghost of the picture follows the pointer. The new stamp stays selected:
+"Smaller" / "Larger" (×1.15), Delete, and dragging it (Stamp or Select tool)
+through the text-box move gesture, now `begin_move_selected` / `move_pending`.
+**Known limits:** a stamp already in the file can be selected and deleted, not
+moved or resized (its picture is not read back); no resize handles (Phase 13
+plans them for text boxes — do both together); like other pending
+edits, unsaved stamps show on the reading canvas only. Checked with
+simulated window events: place, drag, resize, turn, undo, save, delete.
+Confirmed working by the user.
+*Checking on screen:* `take_snapshot` often returns an older frame than the
+current state; trust the models, or take several in a row.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming

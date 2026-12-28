@@ -7,8 +7,12 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use pdf_core::{FreeText, Markup, MarkupKind, OutlineEntry, PageRect, PageText, PdfDocument, RenderedPage, Rotation};
+use pdf_core::{
+    FreeText, Markup, MarkupKind, OutlineEntry, PageRect, PageText, PdfDocument, RenderedPage,
+    Rotation, Stamp, StampPicture,
+};
 use pdf_render::PopplerDocument;
 
 use crate::bookmarks::Bookmarks;
@@ -16,6 +20,7 @@ use crate::error::AppError;
 use crate::markup_settings::MarkupSettings;
 use crate::search_settings::SearchSettings;
 use crate::signature_stamps::SignatureStamps;
+use crate::stamp_geometry::scaled_stamp;
 use crate::ocr_languages::OcrLanguages;
 use crate::recent::RecentFiles;
 
@@ -76,6 +81,8 @@ pub enum Tool {
     PickImage,
     /// Drag (or click) places a box to type text into, straight on the page.
     TextBox,
+    /// Click (or drag) places the chosen signature picture.
+    Stamp,
 }
 
 /// An annotation the user can select: one already in the file, or one made
@@ -86,6 +93,15 @@ pub enum AnnotationTarget {
     Existing(pdf_core::AnnotationId),
     PendingMarkup(usize),
     PendingFreeText(usize),
+    PendingStamp(usize),
+}
+
+/// The library picture the stamp tool places. Holds its own pixels, so a
+/// stamp already placed does not depend on the library any more.
+#[derive(Clone)]
+pub struct ActiveStamp {
+    pub name: String,
+    pub picture: Arc<StampPicture>,
 }
 
 /// Width of the box a plain click makes with the text-box tool, in points.
@@ -605,6 +621,7 @@ struct EditSnapshot {
     rotations: Vec<Rotation>,
     markups: Vec<Markup>,
     free_texts: Vec<FreeText>,
+    stamps: Vec<Stamp>,
     ocr_texts: Vec<PageText>,
     page_order: Vec<usize>,
     form_values: Vec<pdf_core::FormFill>,
@@ -657,6 +674,10 @@ pub struct AppState {
     /// consumes them). Cleared when the document changes.
     markups: Vec<Markup>,
     free_texts: Vec<FreeText>,
+    /// Signature pictures placed this session, not yet written to a file.
+    stamps: Vec<Stamp>,
+    /// What the stamp tool places; kept across documents like the tool.
+    active_stamp: Option<ActiveStamp>,
     /// Recognized-but-unsaved OCR text layers, page indices into the
     /// document's original order ("Save As…" writes them as invisible
     /// text). Cleared when the document changes.
@@ -834,6 +855,7 @@ impl AppState {
         self.selection = None;
         self.markups.clear();
         self.free_texts.clear();
+        self.stamps.clear();
         self.ocr_texts.clear();
         self.organizer_selected.clear();
         self.organizer_anchor = None;
@@ -1121,6 +1143,7 @@ impl AppState {
         }
         self.markups.retain(|markup| markup.page != original);
         self.free_texts.retain(|free_text| free_text.page != original);
+        self.stamps.retain(|stamp| stamp.page != original);
         self.selected_annotation = None;
         self.ocr_texts.retain(|layer| layer.page != original);
         self.text_edits.retain(|edit| edit.page != original);
@@ -1494,6 +1517,7 @@ impl AppState {
     pub fn has_unsaved_edits(&self) -> bool {
         !self.markups.is_empty()
             || !self.free_texts.is_empty()
+            || !self.stamps.is_empty()
             || self.any_page_rotated()
             || self.pages_edited()
             || !self.ocr_texts.is_empty()
@@ -1529,6 +1553,7 @@ impl AppState {
             rotations: self.rotations.clone(),
             markups: self.markups.clone(),
             free_texts: self.free_texts.clone(),
+            stamps: self.stamps.clone(),
             ocr_texts: self.ocr_texts.clone(),
             page_order: self.page_order.clone(),
             form_values: self.form_values.clone(),
@@ -1583,6 +1608,7 @@ impl AppState {
         self.rotations = snapshot.rotations;
         self.markups = snapshot.markups;
         self.free_texts = snapshot.free_texts;
+        self.stamps = snapshot.stamps;
         self.ocr_texts = snapshot.ocr_texts;
         self.page_order = snapshot.page_order;
         self.form_values = snapshot.form_values;
@@ -1642,6 +1668,10 @@ impl AppState {
                 .free_texts
                 .get(index)
                 .map(|free_text| (free_text.page, vec![free_text.rect])),
+            AnnotationTarget::PendingStamp(index) => self
+                .stamps
+                .get(index)
+                .map(|stamp| (stamp.page, vec![stamp.rect])),
         }
     }
 
@@ -1709,10 +1739,18 @@ impl AppState {
                 std::slice::from_ref(&free_text.rect),
             )
         });
+        let stamps = self.stamps.iter().enumerate().map(|(index, stamp)| {
+            (
+                AnnotationTarget::PendingStamp(index),
+                stamp.page,
+                std::slice::from_ref(&stamp.rect),
+            )
+        });
 
         existing
             .chain(markups)
             .chain(free_texts)
+            .chain(stamps)
             .filter(|(_, on_page, _)| *on_page == page)
             .filter_map(|(target, _, rects)| {
                 rects
@@ -1742,6 +1780,10 @@ impl AppState {
                 .free_texts
                 .get(index)
                 .map(|_| pdf_core::AnnotationKind::FreeText),
+            AnnotationTarget::PendingStamp(index) => self
+                .stamps
+                .get(index)
+                .map(|_| pdf_core::AnnotationKind::Stamp),
         }
     }
 
@@ -1770,7 +1812,7 @@ impl AppState {
                     rotation: content.rotation,
                 })
             }
-            AnnotationTarget::PendingMarkup(_) => None,
+            AnnotationTarget::PendingMarkup(_) | AnnotationTarget::PendingStamp(_) => None,
         }
     }
 
@@ -1804,6 +1846,8 @@ impl AppState {
                 });
                 AnnotationTarget::PendingMarkup(self.markups.len() - 1)
             }
+            // Its picture is not read back from the file.
+            pdf_core::AnnotationKind::Stamp => return None,
         };
         self.deleted_annotations.push(id);
         Some(adopted)
@@ -1832,6 +1876,93 @@ impl AppState {
         if let Some(free_text) = self.free_texts.get_mut(index) {
             free_text.rect = rect;
         }
+    }
+
+    /// Starts moving the selected text box or pending stamp: one undo step
+    /// for the whole drag. Returns what to move with [`Self::move_pending`],
+    /// or `None` when the selection cannot be moved.
+    pub fn begin_move_selected(&mut self) -> Option<AnnotationTarget> {
+        if let Some(target @ AnnotationTarget::PendingStamp(index)) = self.selected_annotation {
+            self.stamps.get(index)?;
+            self.push_undo();
+            return Some(target);
+        }
+        self.begin_move_selected_text_box()
+            .map(AnnotationTarget::PendingFreeText)
+    }
+
+    /// Puts a pending text box or stamp at `rect` — the steps of a drag
+    /// begun with [`Self::begin_move_selected`], which recorded the undo.
+    pub fn move_pending(&mut self, target: AnnotationTarget, rect: PageRect) {
+        match target {
+            AnnotationTarget::PendingFreeText(index) => self.set_free_text_rect(index, rect),
+            AnnotationTarget::PendingStamp(index) => {
+                if let Some(stamp) = self.stamps.get_mut(index) {
+                    stamp.rect = rect;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Signature pictures placed this session, not yet written to a file.
+    pub fn pending_stamps(&self) -> &[Stamp] {
+        &self.stamps
+    }
+
+    /// Records a stamp (one undo step) and selects it, so that it can be
+    /// resized or removed right away.
+    pub fn add_stamp(&mut self, stamp: Stamp) {
+        self.push_undo();
+        self.stamps.push(stamp);
+        self.selected_annotation = Some(AnnotationTarget::PendingStamp(self.stamps.len() - 1));
+    }
+
+    /// The topmost pending stamp at `point` on original page `page` — what
+    /// the stamp tool grabs instead of placing another one there.
+    pub fn stamp_at(&self, page: usize, point: (f64, f64)) -> Option<AnnotationTarget> {
+        self.stamps
+            .iter()
+            .rposition(|stamp| {
+                stamp.page == page
+                    && (stamp.rect.x..=stamp.rect.x + stamp.rect.width).contains(&point.0)
+                    && (stamp.rect.y..=stamp.rect.y + stamp.rect.height).contains(&point.1)
+            })
+            .map(AnnotationTarget::PendingStamp)
+    }
+
+    /// Makes the selected pending stamp `factor` times as large (one undo
+    /// step). Returns whether anything changed.
+    pub fn resize_selected_stamp(&mut self, factor: f64) -> bool {
+        let Some(AnnotationTarget::PendingStamp(index)) = self.selected_annotation else {
+            return false;
+        };
+        let Some(stamp) = self.stamps.get(index) else {
+            return false;
+        };
+        let Some(page_size) = self
+            .document
+            .as_ref()
+            .and_then(|document| document.page_size(stamp.page).ok())
+        else {
+            return false;
+        };
+        let resized = scaled_stamp(stamp.rect, factor, page_size);
+        if resized == stamp.rect {
+            return false;
+        }
+        self.push_undo();
+        self.stamps[index].rect = resized;
+        true
+    }
+
+    /// What the stamp tool places, if a picture has been chosen.
+    pub fn active_stamp(&self) -> Option<&ActiveStamp> {
+        self.active_stamp.as_ref()
+    }
+
+    pub fn set_active_stamp(&mut self, stamp: Option<ActiveStamp>) {
+        self.active_stamp = stamp;
     }
 
     /// Replaces the text box `target` with `replacement` — the outcome of
@@ -1968,6 +2099,9 @@ impl AppState {
             }
             AnnotationTarget::PendingFreeText(index) => {
                 self.free_texts.remove(index);
+            }
+            AnnotationTarget::PendingStamp(index) => {
+                self.stamps.remove(index);
             }
         }
         true
@@ -4166,6 +4300,71 @@ mod tests {
             },
         ]);
         (state, highlight, text_box)
+    }
+
+    #[test]
+    fn a_stamp_is_placed_moved_resized_and_removed_one_undo_step_each() {
+        let mut state = AppState::default();
+        state.set_document(Document::open(&corpus_text()).unwrap());
+        let rect = PageRect { x: 20.0, y: 20.0, width: 40.0, height: 20.0 };
+        let stamp = Stamp {
+            page: 0,
+            rect,
+            picture: Arc::new(StampPicture { width: 2, height: 1, pixels: vec![0; 8] }),
+            rotation: Rotation::R0,
+        };
+        state.add_stamp(stamp.clone());
+        assert!(state.has_unsaved_edits());
+        let target = AnnotationTarget::PendingStamp(0);
+        assert_eq!(state.selected_annotation(), Some(target), "ready to be adjusted");
+
+        // A drag: many steps, one undo.
+        assert_eq!(state.begin_move_selected(), Some(target));
+        for x in [30.0, 50.0, 90.0] {
+            state.move_pending(target, PageRect { x, ..rect });
+        }
+        assert_eq!(state.stamp_at(0, (95.0, 25.0)), Some(target));
+        assert_eq!(state.stamp_at(0, (25.0, 25.0)), None);
+        assert_eq!(state.stamp_at(1, (95.0, 25.0)), None);
+
+        assert!(state.resize_selected_stamp(1.5));
+        assert_eq!(state.pending_stamps()[0].rect.width, 60.0);
+        state.undo();
+        assert_eq!(state.pending_stamps()[0].rect, PageRect { x: 90.0, ..rect });
+        state.undo();
+        assert_eq!(state.pending_stamps()[0].rect, rect);
+        assert!(!state.resize_selected_stamp(1.5), "undo dropped the selection");
+
+        state.select_annotation_at(0, (25.0, 25.0));
+        assert!(state.delete_selected_annotation());
+        assert!(state.pending_stamps().is_empty());
+        state.undo();
+        assert_eq!(state.pending_stamps(), [stamp]);
+
+        // A stamp leaves with its page.
+        state.delete_page(0);
+        assert!(state.pending_stamps().is_empty());
+    }
+
+    #[test]
+    fn a_stamp_already_in_the_file_can_be_removed_but_not_moved() {
+        let mut state = AppState::default();
+        state.set_document(Document::open(&corpus_text()).unwrap());
+        let id = pdf_core::AnnotationId { number: 9, generation: 0 };
+        state.set_annotations(vec![pdf_core::PdfAnnotation {
+            id,
+            page: 0,
+            kind: pdf_core::AnnotationKind::Stamp,
+            rects: vec![PageRect { x: 20.0, y: 20.0, width: 40.0, height: 20.0 }],
+            native_rect: [20.0, 60.0, 60.0, 80.0],
+            free_text: None,
+        }]);
+        state.select_annotation_at(0, (25.0, 25.0));
+        assert!(state.begin_move_selected().is_none());
+        assert!(!state.resize_selected_stamp(2.0));
+        assert!(!state.can_undo(), "refusals are not undo steps");
+        assert!(state.delete_selected_annotation());
+        assert_eq!(state.pending_deleted_annotations(), [id]);
     }
 
     #[test]

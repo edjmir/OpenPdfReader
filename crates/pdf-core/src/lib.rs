@@ -414,6 +414,39 @@ pub struct FreeText {
     pub rotation: Rotation,
 }
 
+/// The picture of a stamp: tight RGBA8 rows, top to bottom.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StampPicture {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// The size only: a dump of the pixels helps nobody.
+impl std::fmt::Debug for StampPicture {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "StampPicture({}x{})", self.width, self.height)
+    }
+}
+
+/// A picture (a scanned signature) to be placed on a page. Not a digital
+/// signature: it proves nothing about who signed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stamp {
+    /// 0-based page index.
+    pub page: usize,
+    /// Where it goes, in the same space as [`FreeText::rect`]. The picture
+    /// fills it, so it should have the picture's proportions (exchanged
+    /// when `rotation` is sideways).
+    pub rect: PageRect,
+    /// Its own copy of the pixels, shared by every stamp made from it: the
+    /// file it came from may be gone by the time the document is saved.
+    pub picture: std::sync::Arc<StampPicture>,
+    /// How the page view was turned when it was placed: the picture is
+    /// upright in *that* view, like [`FreeText::rotation`].
+    pub rotation: Rotation,
+}
+
 /// Identity of an annotation object inside a PDF (object number +
 /// generation), the handle used to name a listed annotation again when an
 /// edit is applied. Stable across loads of the *same* file, like
@@ -429,6 +462,8 @@ pub struct AnnotationId {
 pub enum AnnotationKind {
     Markup(MarkupKind),
     FreeText,
+    /// A picture stamp, ours or another program's.
+    Stamp,
 }
 
 /// What a free-text box already in the document says and how — enough to

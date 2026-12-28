@@ -241,6 +241,7 @@ mod tests {
             edits: pdf_write::Edits {
                 markups: Vec::new(),
                 free_texts: Vec::new(),
+                stamps: Vec::new(),
                 deleted_annotations: Vec::new(),
                 rotations: Vec::new(),
                 page_order: Vec::new(),

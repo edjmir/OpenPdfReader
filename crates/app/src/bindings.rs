@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use std::path::Path;
 use pdf_core::Rotation;
 
 use crate::app::{
-    fit_in_view, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout,
+    fit_in_view, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout,
     PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, MAX_SEARCH_HITS,
     ORGANIZER_CELL_WIDTH, PAGE_SPACING,
 };
@@ -26,6 +27,7 @@ use crate::error::AppError;
 use crate::export;
 use crate::markup_settings::{palette, LINE_PALETTE, MARKUP_KINDS};
 use crate::signature_stamps;
+use crate::stamp_geometry::{default_stamp_size, stamp_view_rect};
 use crate::render_worker::{RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
 use crate::{
     AppWindow, FormWidget, FreeTextBox, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PageSlot, RecentEntry,
@@ -270,7 +272,7 @@ const MAX_LINK_HISTORY: usize = 50;
 /// still be a click rather than a drag.
 const CLICK_SLOP: f64 = 4.0;
 
-/// A text box being dragged to a new place with the Select tool.
+/// A text box or stamp being dragged to a new place.
 struct TextBoxMove {
     /// The page it is on: original index and display position.
     page: usize,
@@ -279,9 +281,9 @@ struct TextBoxMove {
     /// page's view space.
     start: (f64, f64),
     origin: pdf_core::PageRect,
-    /// The pending box being moved — `None` until the pointer has travelled
+    /// The pending annotation being moved — `None` until the pointer has travelled
     /// far enough to call it a drag (a click must not rewrite anything).
-    index: Option<usize>,
+    moving: Option<AnnotationTarget>,
 }
 
 /// How far (points) the pointer must travel before a press on a text box
@@ -314,6 +316,10 @@ struct ViewCache {
     text_box_editing: Option<TextBoxDraft>,
     // Select tool: the text box being dragged to a new place.
     text_box_move: Option<TextBoxMove>,
+    /// A stamp being placed (press and current pointer, like a text box).
+    stamp_drag: Option<TextBoxDrag>,
+    /// Each placed picture as a UI image, found by identity.
+    stamp_images: Vec<(Arc<pdf_core::StampPicture>, Image)>,
     // Links (Select tool): what the pointer rests on, where it was, the
     // timer that turns resting into a preview, the preview being rendered
     // (the serial tells a stale outcome from the current one), previews
@@ -391,6 +397,8 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         text_box_drag: None,
         text_box_editing: None,
         text_box_move: None,
+        stamp_drag: None,
+        stamp_images: Vec::new(),
         link_hover: None,
         link_hover_at: (0.0, 0.0),
         link_preview_timer: Timer::default(),
@@ -427,7 +435,7 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     wire_extract(window, state.clone());
     wire_encrypt(window, state.clone());
     wire_signatures(window, state.clone());
-    wire_signature_stamps(window, state.clone());
+    wire_signature_stamps(window, state.clone(), cache.clone());
     wire_forms(window, state.clone(), cache.clone());
     wire_merge(window, state.clone(), cache.clone());
     wire_ocr(window, state.clone(), cache.clone());
@@ -617,6 +625,8 @@ fn install_document(
         cache_ref.text_box_drag = None;
         cache_ref.text_box_editing = None;
         cache_ref.text_box_move = None;
+        cache_ref.stamp_drag = None;
+        cache_ref.stamp_images.clear();
         // Links, previews and the way back all belonged to the old document.
         cache_ref.link_hover = None;
         cache_ref.link_previews.clear();
@@ -627,6 +637,7 @@ fn install_document(
     }
     window.set_textbox_editing(false);
     window.set_textbox_outline(ModelRc::default());
+    window.set_stamp_draft(ModelRc::default());
     clear_link_hover(window, cache);
     refresh_link_history(window, cache);
     state.borrow_mut().set_document(document);
@@ -809,6 +820,14 @@ fn refresh_annotation_selection(window: &AppWindow, state: &SharedAppState, cach
             (1, colors.to_vec(), current)
         }
         Some(pdf_core::AnnotationKind::FreeText) => (2, Vec::new(), -1),
+        // Only a stamp of this session can be resized; one in the file can
+        // just be removed, which every selected annotation offers.
+        Some(pdf_core::AnnotationKind::Stamp)
+            if matches!(state_ref.selected_annotation(), Some(AnnotationTarget::PendingStamp(_))) =>
+        {
+            (3, Vec::new(), -1)
+        }
+        Some(pdf_core::AnnotationKind::Stamp) => (0, Vec::new(), -1),
         None => (0, Vec::new(), -1),
     };
     let swatches: Vec<slint::Color> = swatches
@@ -852,7 +871,10 @@ fn text_box_move_pressed(window: &AppWindow, state: &SharedAppState, cache: &Sha
         let is_text_box = target
             .and_then(|target| state_ref.annotation_kind(target))
             .is_some_and(|kind| kind == pdf_core::AnnotationKind::FreeText);
-        if !is_text_box {
+        // A stamp already in the file is only picked, on release: it may be
+        // a page-wide watermark, with text to select under it.
+        let is_stamp = matches!(target, Some(AnnotationTarget::PendingStamp(_)));
+        if !is_text_box && !is_stamp {
             // Markup (or nothing) under the press: a drag selects text, and
             // a click picks the markup on release — put things back.
             state_ref.set_selected_annotation(previous);
@@ -861,13 +883,15 @@ fn text_box_move_pressed(window: &AppWindow, state: &SharedAppState, cache: &Sha
         // A box the writer could not reproduce stays selectable (to delete
         // it) but cannot be moved.
         target
-            .and_then(|target| state_ref.free_text_of(target))
-            .map(|free_text| TextBoxMove {
+            .filter(|&target| is_stamp || state_ref.free_text_of(target).is_some())
+            .and_then(|target| state_ref.annotation_rects(target))
+            .and_then(|(_, rects)| rects.first().copied())
+            .map(|rect| TextBoxMove {
                 page,
                 position,
                 start: view_point,
-                origin: rotation.apply_to_rect(free_text.rect, page_size),
-                index: None,
+                origin: rotation.apply_to_rect(rect, page_size),
+                moving: None,
             })
     };
     if armed.is_none() {
@@ -887,8 +911,8 @@ fn text_box_move_pressed(window: &AppWindow, state: &SharedAppState, cache: &Sha
 /// page. The first real movement records the undo step (and, for a box
 /// already in the file, swaps it for a pending copy).
 fn text_box_move_dragged(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, x: f64, y: f64) -> bool {
-    let (position, page, start, origin, index) = match cache.borrow().text_box_move.as_ref() {
-        Some(drag) => (drag.position, drag.page, drag.start, drag.origin, drag.index),
+    let (position, page, start, origin, moving) = match cache.borrow().text_box_move.as_ref() {
+        Some(drag) => (drag.position, drag.page, drag.start, drag.origin, drag.moving),
         None => return false,
     };
     let Some((_, _, point)) =
@@ -898,23 +922,23 @@ fn text_box_move_dragged(window: &AppWindow, state: &SharedAppState, cache: &Sha
     };
     let delta = (point.0 - start.0, point.1 - start.1);
 
-    let index = match index {
-        Some(index) => index,
+    let target = match moving {
+        Some(target) => target,
         None => {
             if delta.0.abs() < MOVE_THRESHOLD && delta.1.abs() < MOVE_THRESHOLD {
                 return true;
             }
-            let Some(index) = state.borrow_mut().begin_move_selected_text_box() else {
+            let Some(target) = state.borrow_mut().begin_move_selected() else {
                 cache.borrow_mut().text_box_move = None;
                 return true;
             };
             if let Some(drag) = cache.borrow_mut().text_box_move.as_mut() {
-                drag.index = Some(index);
+                drag.moving = Some(target);
             }
             // A box from the file was just retired in favour of a pending
             // copy: hide the original natively and draw the copy.
             refresh_view(window, state, cache);
-            index
+            target
         }
     };
 
@@ -937,8 +961,9 @@ fn text_box_move_dragged(window: &AppWindow, state: &SharedAppState, cache: &Sha
             })
     };
     if let Some(rect) = moved {
-        state.borrow_mut().set_free_text_rect(index, rect);
+        state.borrow_mut().move_pending(target, rect);
         rebuild_free_text_overlay(window, state, cache);
+        rebuild_stamp_overlay(window, state, cache);
         refresh_annotation_selection(window, state, cache);
     }
     true
@@ -1094,7 +1119,35 @@ fn wire_signatures(window: &AppWindow, state: SharedAppState) {
 const STAMP_PREVIEW_SIZE: u32 = 300;
 
 /// The signature library (Tools ▸ Signature stamps…): list, add, remove.
-fn wire_signature_stamps(window: &AppWindow, state: SharedAppState) {
+fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
+    // "Place": this is the picture the stamp tool puts on the page now.
+    let weak = window.as_weak();
+    let state_place = state.clone();
+    let cache_place = cache.clone();
+    window.on_stamp_chosen(move |name| {
+        let Some(window) = weak.upgrade() else { return };
+        match choose_stamp(&window, &state_place, &cache_place, &name) {
+            Ok(()) => {
+                window.invoke_stamps_closed();
+                select_tool(&window, &state_place, &cache_place, Tool::Stamp);
+            }
+            Err(error) => window.set_stamps_message(error.into()),
+        }
+    });
+
+    // "Smaller" / "Larger" on the selected stamp.
+    let weak = window.as_weak();
+    let state_resize = state.clone();
+    let cache_resize = cache.clone();
+    window.on_stamp_resize_requested(move |steps| {
+        let Some(window) = weak.upgrade() else { return };
+        if state_resize.borrow_mut().resize_selected_stamp(STAMP_RESIZE_STEP.powi(steps)) {
+            rebuild_stamp_overlay(&window, &state_resize, &cache_resize);
+            refresh_annotation_selection(&window, &state_resize, &cache_resize);
+            refresh_edit_state(&window, &state_resize);
+        }
+    });
+
     let weak = window.as_weak();
     let state_open = state.clone();
     window.on_stamps_requested(move || {
@@ -1118,9 +1171,20 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState) {
 
     let weak = window.as_weak();
     let state_remove = state.clone();
+    let cache_remove = cache.clone();
     window.on_stamp_removed(move |name| {
         let Some(window) = weak.upgrade() else { return };
         let result = state_remove.borrow_mut().signature_stamps_mut().remove(&name);
+        let was_active =
+            state_remove.borrow().active_stamp().is_some_and(|stamp| stamp.name == name.as_str());
+        if result.is_ok() && was_active {
+            // Placed copies stay; there is just nothing left to place.
+            state_remove.borrow_mut().set_active_stamp(None);
+            refresh_active_stamp(&window, &state_remove, &cache_remove);
+            if state_remove.borrow().tool() == Tool::Stamp {
+                select_tool(&window, &state_remove, &cache_remove, Tool::SelectText);
+            }
+        }
         window.set_stamps_message(match result {
             Ok(()) => format!("Removed “{name}”.").into(),
             Err(error) => error.to_string().into(),
@@ -1131,11 +1195,20 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState) {
 
     let weak = window.as_weak();
     let state_rename = state.clone();
+    let cache_rename = cache.clone();
     window.on_stamp_renamed(move |name, new_name| {
         let Some(window) = weak.upgrade() else { return };
         let result = state_rename.borrow_mut().signature_stamps_mut().rename(&name, &new_name);
         match result {
             Ok(renamed) => {
+                let active = state_rename.borrow().active_stamp().cloned();
+                if let Some(active) = active.filter(|stamp| stamp.name == name.as_str()) {
+                    state_rename.borrow_mut().set_active_stamp(Some(ActiveStamp {
+                        name: renamed.clone(),
+                        ..active
+                    }));
+                    refresh_active_stamp(&window, &state_rename, &cache_rename);
+                }
                 let message = if renamed == name.as_str() {
                     String::new()
                 } else {
@@ -1177,6 +1250,231 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState) {
             eprintln!("failed to spawn add-signature dialog task: {error}");
         }
     });
+}
+
+/// One press of "Larger" (or, inverted, "Smaller").
+const STAMP_RESIZE_STEP: f64 = 1.15;
+
+/// Loads the library picture `name` and makes it what the stamp tool places.
+fn choose_stamp(
+    window: &AppWindow,
+    state: &SharedAppState,
+    cache: &SharedViewCache,
+    name: &str,
+) -> Result<(), String> {
+    let path = state
+        .borrow()
+        .signature_stamps()
+        .stamps()
+        .iter()
+        .find(|stamp| stamp.name == name)
+        .map(|stamp| stamp.path.clone())
+        .ok_or_else(|| format!("“{name}” is no longer in the library"))?;
+    let picture = signature_stamps::load_picture(&path)
+        .map_err(|error| format!("Could not read “{name}”: {error}"))?
+        .to_rgba8();
+    if picture.width() == 0 || picture.height() == 0 {
+        return Err(format!("“{name}” is empty"));
+    }
+    let active = ActiveStamp {
+        name: name.to_owned(),
+        picture: Arc::new(pdf_core::StampPicture {
+            width: picture.width(),
+            height: picture.height(),
+            pixels: picture.into_raw(),
+        }),
+    };
+    state.borrow_mut().set_active_stamp(Some(active));
+    refresh_active_stamp(window, state, cache);
+    Ok(())
+}
+
+/// Makes sure the stamp tool has something to place: the picture already
+/// chosen, else the first readable one of the library.
+fn choose_default_stamp(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) -> bool {
+    if state.borrow().active_stamp().is_some() {
+        return true;
+    }
+    state.borrow_mut().signature_stamps_mut().reload();
+    let names: Vec<String> = state
+        .borrow()
+        .signature_stamps()
+        .stamps()
+        .iter()
+        .map(|stamp| stamp.name.clone())
+        .collect();
+    names.iter().any(|name| choose_stamp(window, state, cache, name).is_ok())
+}
+
+/// `picture` as a UI image, converted once per picture.
+fn stamp_image(cache: &SharedViewCache, picture: &Arc<pdf_core::StampPicture>) -> Image {
+    let known = cache
+        .borrow()
+        .stamp_images
+        .iter()
+        .find(|(known, _)| Arc::ptr_eq(known, picture))
+        .map(|(_, image)| image.clone());
+    known.unwrap_or_else(|| {
+        let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            &picture.pixels,
+            picture.width,
+            picture.height,
+        ));
+        cache.borrow_mut().stamp_images.push((picture.clone(), image.clone()));
+        image
+    })
+}
+
+/// Syncs what the stamp tool shows: the chosen picture's name, and the
+/// ghost that follows the pointer at the size a click would place.
+fn refresh_active_stamp(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let active = state.borrow().active_stamp().cloned();
+    let Some(active) = active else {
+        window.set_active_stamp_name("".into());
+        window.set_active_stamp_image(Image::default());
+        return;
+    };
+    let scale = cache.borrow().scale;
+    let (width, height) = default_stamp_size(picture_aspect(&active.picture));
+    window.set_active_stamp_name(active.name.as_str().into());
+    window.set_active_stamp_image(stamp_image(cache, &active.picture));
+    window.set_active_stamp_width((width * scale) as f32);
+    window.set_active_stamp_height((height * scale) as f32);
+}
+
+fn picture_aspect(picture: &pdf_core::StampPicture) -> f64 {
+    f64::from(picture.width) / f64::from(picture.height)
+}
+
+/// Stamp tool, press: take hold of the stamp under the pointer to move it,
+/// or start placing a new one.
+fn stamp_pressed(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, x: f64, y: f64) {
+    let Some((position, page, point)) =
+        text_box_point(window, &state.borrow(), &cache.borrow(), None, x, y)
+    else {
+        return;
+    };
+    let grabbed = {
+        let mut state_ref = state.borrow_mut();
+        let Some(page_size) = state_ref
+            .document()
+            .and_then(|document| document.page_size(page).ok())
+        else {
+            return;
+        };
+        let rotation = state_ref.page_rotation(page);
+        let target = state_ref.stamp_at(page, rotation.unapply_to_point(point, page_size));
+        state_ref.set_selected_annotation(target);
+        target
+            .and_then(|target| state_ref.annotation_rects(target))
+            .and_then(|(_, rects)| rects.first().copied())
+            .map(|rect| TextBoxMove {
+                page,
+                position,
+                start: point,
+                origin: rotation.apply_to_rect(rect, page_size),
+                moving: None,
+            })
+    };
+    {
+        let mut cache_ref = cache.borrow_mut();
+        cache_ref.stamp_drag = grabbed.is_none().then_some(TextBoxDrag {
+            page,
+            position,
+            start: point,
+            end: point,
+        });
+        cache_ref.text_box_move = grabbed;
+    }
+    refresh_annotation_selection(window, state, cache);
+    rebuild_stamp_draft(window, state, cache);
+}
+
+/// Stamp tool, drag: the picture grows from the press to the pointer.
+fn stamp_dragged(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, x: f64, y: f64) {
+    let Some(position) = cache.borrow().stamp_drag.as_ref().map(|drag| drag.position) else {
+        return;
+    };
+    let point = text_box_point(window, &state.borrow(), &cache.borrow(), Some(position), x, y);
+    if let (Some((_, _, point)), Some(drag)) = (point, cache.borrow_mut().stamp_drag.as_mut()) {
+        drag.end = point;
+    }
+    rebuild_stamp_draft(window, state, cache);
+}
+
+/// Stamp tool, release: the picture becomes a pending edit where it is
+/// shown, selected, and the tool stays active for the next one.
+fn stamp_released(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let placed = drafted_stamp(&state.borrow(), &cache.borrow());
+    cache.borrow_mut().stamp_drag = None;
+    window.set_stamp_draft(ModelRc::default());
+    let Some(stamp) = placed else { return };
+    state.borrow_mut().add_stamp(stamp);
+    rebuild_stamp_overlay(window, state, cache);
+    refresh_annotation_selection(window, state, cache);
+    refresh_edit_state(window, state);
+    window.set_status_text("Signature placed — drag it to move it, Delete removes it".into());
+}
+
+/// The stamp the current drag would place.
+fn drafted_stamp(state: &AppState, cache: &ViewCache) -> Option<pdf_core::Stamp> {
+    let drag = cache.stamp_drag.as_ref()?;
+    let picture = state.active_stamp()?.picture.clone();
+    let page_size = state.document()?.page_size(drag.page).ok()?;
+    let rotation = state.page_rotation(drag.page);
+    let in_view = stamp_view_rect(
+        drag.start,
+        drag.end,
+        rotation.apply_to_size(page_size),
+        picture_aspect(&picture),
+    );
+    Some(pdf_core::Stamp {
+        page: drag.page,
+        rect: view_rect_to_page(in_view, page_size, rotation),
+        picture,
+        rotation,
+    })
+}
+
+fn rebuild_stamp_draft(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let drafted = drafted_stamp(&state.borrow(), &cache.borrow());
+    let draft: Vec<ImagePreview> = drafted
+        .and_then(|stamp| stamp_overlay(&state.borrow(), cache, &stamp))
+        .into_iter()
+        .collect();
+    window.set_stamp_draft(ModelRc::from(Rc::new(VecModel::from(draft))));
+}
+
+/// Where and how `stamp` shows in the current view.
+fn stamp_overlay(state: &AppState, cache: &SharedViewCache, stamp: &pdf_core::Stamp) -> Option<ImagePreview> {
+    let image = stamp_image(cache, &stamp.picture);
+    let cache_ref = cache.borrow();
+    let page_size = state.document()?.page_size(stamp.page).ok()?;
+    let placement = cache_ref.layout.placement(state.order_position(stamp.page)?);
+    let scale = cache_ref.scale;
+    // Upright in the view it was placed in: it turns by whatever the page
+    // has been turned since, like a text box.
+    let view = state.page_rotation(stamp.page);
+    let rect = view.apply_to_rect(stamp.rect, page_size);
+    Some(ImagePreview {
+        x: (placement.x + rect.x * scale) as f32,
+        y: (placement.y + rect.y * scale) as f32,
+        width: (rect.width * scale) as f32,
+        height: (rect.height * scale) as f32,
+        image,
+        rotation: (view.degrees() - stamp.rotation.degrees()).rem_euclid(360) as f32,
+    })
+}
+
+/// Recomputes the pending stamps' overlay at the current scale.
+fn rebuild_stamp_overlay(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let state_ref = state.borrow();
+    let stamps: Vec<ImagePreview> = state_ref
+        .pending_stamps()
+        .iter()
+        .filter_map(|stamp| stamp_overlay(&state_ref, cache, stamp))
+        .collect();
+    window.set_placed_stamps(ModelRc::from(Rc::new(VecModel::from(stamps))));
 }
 
 /// Rebuilds the library's rows, decoding each picture into a small preview.
@@ -2061,6 +2359,7 @@ fn tool_index(tool: Tool) -> i32 {
         Tool::Markup => 1,
         Tool::PickImage => 2,
         Tool::TextBox => 3,
+        Tool::Stamp => 4,
     }
 }
 
@@ -2069,6 +2368,7 @@ fn tool_from_index(index: i32) -> Tool {
         1 => Tool::Markup,
         2 => Tool::PickImage,
         3 => Tool::TextBox,
+        4 => Tool::Stamp,
         _ => Tool::SelectText,
     }
 }
@@ -2085,6 +2385,8 @@ fn select_tool(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCac
     commit_text_box(window, state, cache);
     cache.borrow_mut().text_box_drag = None;
     window.set_textbox_outline(ModelRc::default());
+    cache.borrow_mut().stamp_drag = None;
+    window.set_stamp_draft(ModelRc::default());
     clear_link_hover(window, cache);
     if !state.borrow_mut().set_tool(tool) {
         return;
@@ -2103,7 +2405,13 @@ fn wire_tools(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
     let weak = window.as_weak();
     window.on_tool_selected(move |which| {
         let Some(window) = weak.upgrade() else { return };
-        select_tool(&window, &state, &cache, tool_from_index(which));
+        let tool = tool_from_index(which);
+        if tool == Tool::Stamp && !choose_default_stamp(&window, &state, &cache) {
+            // Nothing to place yet: the library is where to add it.
+            window.invoke_stamps_requested();
+            return;
+        }
+        select_tool(&window, &state, &cache, tool);
     });
 }
 
@@ -2124,6 +2432,10 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         commit_text_box(&window, &state_start, &cache_start);
         if state_start.borrow().tool() == Tool::TextBox {
             text_box_pressed(&window, &state_start, &cache_start, x, y);
+            return;
+        }
+        if state_start.borrow().tool() == Tool::Stamp {
+            stamp_pressed(&window, &state_start, &cache_start, x, y);
             return;
         }
         if state_start.borrow().tool() == Tool::PickImage {
@@ -2155,6 +2467,10 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         let Some(window) = weak.upgrade() else { return };
         if state_end.borrow().tool() == Tool::TextBox {
             text_box_released(&window, &state_end, &cache_end);
+            return;
+        }
+        if cache_end.borrow().stamp_drag.is_some() {
+            stamp_released(&window, &state_end, &cache_end);
             return;
         }
         if cache_end.borrow_mut().text_box_move.take().is_some() {
@@ -2208,6 +2524,10 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             return;
         }
         if text_box_move_dragged(&window, &state_drag, &cache_drag, f64::from(x), f64::from(y)) {
+            return;
+        }
+        if state_drag.borrow().tool() == Tool::Stamp {
+            stamp_dragged(&window, &state_drag, &cache_drag, f64::from(x), f64::from(y));
             return;
         }
         let mapped = {
@@ -2700,7 +3020,8 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     let cache_hover = cache.clone();
     window.on_canvas_hovered(move |x, y| {
         let Some(window) = weak.upgrade() else { return };
-        let kind = {
+        let stamping = state_hover.borrow().tool() == Tool::Stamp;
+        let target = {
             let state_ref = state_hover.borrow();
             text_box_point(&window, &state_ref, &cache_hover.borrow(), None, f64::from(x), f64::from(y))
                 .and_then(|(_, page, view_point)| {
@@ -2708,19 +3029,26 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                     let point = state_ref
                         .page_rotation(page)
                         .unapply_to_point(view_point, page_size);
-                    state_ref.annotation_kind(state_ref.annotation_at(page, point)?)
+                    // The stamp tool only takes hold of stamps.
+                    let target = if stamping {
+                        state_ref.stamp_at(page, point)?
+                    } else {
+                        state_ref.annotation_at(page, point)?
+                    };
+                    Some((target, state_ref.annotation_kind(target)?))
                 })
         };
-        let mut hover = match kind {
-            Some(pdf_core::AnnotationKind::Markup(_)) => 1,
-            Some(pdf_core::AnnotationKind::FreeText) => 2,
+        let mut hover = match target {
+            Some((AnnotationTarget::PendingStamp(_), _)) => 2,
+            Some((_, pdf_core::AnnotationKind::FreeText)) => 2,
+            Some(_) => 1,
             None => 0,
         };
         // Our own annotations come first; a link is what is left under the
         // pointer. Resting on one outlines it and, after a moment, previews
         // where it leads.
         cache_hover.borrow_mut().link_hover_at = (f64::from(x), f64::from(y));
-        let link = if hover == 0 {
+        let link = if hover == 0 && !stamping {
             hovered_link_at(&window, &state_hover.borrow(), &cache_hover.borrow(), f64::from(x), f64::from(y))
         } else {
             None
@@ -3066,6 +3394,7 @@ fn build_pending_edits(state_ref: &AppState) -> Option<(std::path::PathBuf, pdf_
     let edits = pdf_write::Edits {
         markups: state_ref.pending_markups().to_vec(),
                 free_texts: state_ref.pending_free_texts().to_vec(),
+                stamps: state_ref.pending_stamps().to_vec(),
                 deleted_annotations: state_ref.pending_deleted_annotations().to_vec(),
         rotations: state_ref.page_rotations_edit(),
         page_order: if state_ref.pages_edited() {
@@ -3201,6 +3530,8 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                 "marked up"
             } else if !edits.free_texts.is_empty() {
                 "annotated"
+            } else if !edits.stamps.is_empty() {
+                "stamped"
             } else if !edits.rotations.is_empty() {
                 "rotated"
             } else if !edits.image_edits.is_empty() {
@@ -3238,6 +3569,9 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             }
             if !edits.free_texts.is_empty() {
                 saved.push(format!("{} text box(es)", edits.free_texts.len()));
+            }
+            if !edits.stamps.is_empty() {
+                saved.push(format!("{} signature stamp(s)", edits.stamps.len()));
             }
             if !edits.deleted_annotations.is_empty() {
                 saved.push(format!(
@@ -3875,6 +4209,7 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
             let edits = pdf_write::Edits {
                 markups: state_ref.pending_markups().to_vec(),
                 free_texts: state_ref.pending_free_texts().to_vec(),
+                stamps: state_ref.pending_stamps().to_vec(),
                 deleted_annotations: state_ref.pending_deleted_annotations().to_vec(),
                 rotations: state_ref.page_rotations_edit(),
                 page_order: if state_ref.pages_edited() {
@@ -4243,6 +4578,7 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
             let edits = pdf_write::Edits {
                 markups: state_ref.pending_markups().to_vec(),
                 free_texts: state_ref.pending_free_texts().to_vec(),
+                stamps: state_ref.pending_stamps().to_vec(),
                 deleted_annotations: state_ref.pending_deleted_annotations().to_vec(),
                 rotations: state_ref.page_rotations_edit(),
                 page_order: if state_ref.pages_edited() {
@@ -5354,6 +5690,8 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
     rebuild_selection_overlay(window, state, cache);
     rebuild_pending_highlights(window, state, cache);
     rebuild_free_text_overlay(window, state, cache);
+    rebuild_stamp_overlay(window, state, cache);
+    refresh_active_stamp(window, state, cache);
     rebuild_text_edit_overlay(window, state, cache);
     refresh_image_selection(window, state, cache);
     rebuild_image_previews(window, state, cache);

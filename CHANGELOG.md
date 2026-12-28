@@ -20,7 +20,10 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   words, and ignore accents ("pagina" also finds "página"). Remembered
   between sessions.
 - Signature stamps (Tools menu): a library for pictures of your signature
-  (add, rename, remove), stored only on your computer. Placing them on a page is the next step.
+  (add, rename, remove), stored only on your computer, and a Stamp tool that
+  places one on any page: click, or drag to choose the size. A placed
+  signature can be moved, resized and removed; once saved, only removed. This
+  is a picture, not a digital signature.
 
 ### Changed
 - Search from the keyboard: in the search field, Enter or Down goes to the

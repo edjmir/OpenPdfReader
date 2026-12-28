@@ -386,35 +386,42 @@ fn encode_replacement(
     // Padding is transparent, so any padding needs the mask too.
     transparent |= canvas_width != width || canvas_height != height;
 
-    let mut stream = Stream::new(
-        dictionary! {
-            "Type" => Object::Name(b"XObject".to_vec()),
-            "Subtype" => Object::Name(b"Image".to_vec()),
-            "Width" => Object::Integer(i64::from(canvas_width)),
-            "Height" => Object::Integer(i64::from(canvas_height)),
-            "ColorSpace" => Object::Name(b"DeviceRGB".to_vec()),
-            "BitsPerComponent" => Object::Integer(8),
-        },
+    Ok(image_streams(
+        canvas_width,
+        canvas_height,
         rgb,
-    );
-    let _ = stream.compress();
+        transparent.then_some(alpha),
+    ))
+}
 
-    let mask = transparent.then(|| {
-        let mut mask = Stream::new(
+/// The image XObject for `rgb` (8 bits per channel, tight rows) and, given
+/// an `alpha` channel, the soft mask to reference from its `/SMask`.
+pub(crate) fn image_streams(
+    width: u32,
+    height: u32,
+    rgb: Vec<u8>,
+    alpha: Option<Vec<u8>>,
+) -> (Stream, Option<Stream>) {
+    let samples = |color_space: &[u8], data: Vec<u8>| {
+        let mut stream = Stream::new(
             dictionary! {
                 "Type" => Object::Name(b"XObject".to_vec()),
                 "Subtype" => Object::Name(b"Image".to_vec()),
-                "Width" => Object::Integer(i64::from(canvas_width)),
-                "Height" => Object::Integer(i64::from(canvas_height)),
-                "ColorSpace" => Object::Name(b"DeviceGray".to_vec()),
+                "Width" => Object::Integer(i64::from(width)),
+                "Height" => Object::Integer(i64::from(height)),
+                "ColorSpace" => Object::Name(color_space.to_vec()),
                 "BitsPerComponent" => Object::Integer(8),
             },
-            alpha,
+            data,
         );
-        let _ = mask.compress();
-        mask
-    });
-    Ok((stream, mask))
+        // Best effort: an uncompressed stream is still a valid one.
+        let _ = stream.compress();
+        stream
+    };
+    (
+        samples(b"DeviceRGB", rgb),
+        alpha.map(|alpha| samples(b"DeviceGray", alpha)),
+    )
 }
 
 /// A numeric operand as `f64`.

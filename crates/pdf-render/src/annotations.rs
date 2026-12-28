@@ -49,6 +49,7 @@ fn poppler_type(kind: AnnotationKind) -> AnnotType {
         AnnotationKind::Markup(MarkupKind::Underline) => AnnotType::Underline,
         AnnotationKind::Markup(MarkupKind::StrikeOut) => AnnotType::StrikeOut,
         AnnotationKind::FreeText => AnnotType::FreeText,
+        AnnotationKind::Stamp => AnnotType::Stamp,
     }
 }
 

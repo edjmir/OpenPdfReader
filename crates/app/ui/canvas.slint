@@ -110,6 +110,28 @@ export struct ImagePreview {
     rotation: float,
 }
 
+// One signature picture on the page. Drawn in its own upright frame, turned
+// with the page when the page was rotated after it was placed.
+component StampView inherits Rectangle {
+    in property <length> offset;
+    in property <ImagePreview> stamp;
+    property <bool> quarter-turn: root.stamp.rotation == 90 || root.stamp.rotation == 270;
+    x: root.offset + root.stamp.x;
+    y: root.stamp.y;
+    width: root.stamp.width;
+    height: root.stamp.height;
+
+    Image {
+        width: root.quarter-turn ? parent.height : parent.width;
+        height: root.quarter-turn ? parent.width : parent.height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.stamp.image;
+        image-fit: fill;
+        transform-rotation: root.stamp.rotation * 1deg;
+    }
+}
+
 export component PageCanvas inherits Rectangle {
     // All pages at the current scale; images filled in lazily by Rust.
     in property <[PageSlot]> slots: [];
@@ -181,13 +203,20 @@ export component PageCanvas inherits Rectangle {
     in property <[SelectionRect]> image-selection: [];
     // Staged image replacements, drawn over the pictures they replace.
     in property <[ImagePreview]> image-previews: [];
+    // Signature pictures placed this session, the one being placed, and the
+    // ghost under the pointer: the chosen picture at the size a click gives.
+    in property <[ImagePreview]> placed-stamps: [];
+    in property <[ImagePreview]> stamp-draft: [];
+    in property <image> active-stamp-image;
+    in property <length> active-stamp-width;
+    in property <length> active-stamp-height;
     // Interactive form-field widgets overlaid on the pages (empty unless the
     // document has a fillable form).
     in property <[FormWidget]> form-widgets: [];
     // Recently opened files for the start screen (most recent first).
     in property <[RecentEntry]> recent: [];
     // Active tool (`app::Tool` as an int): 0 select text, 1 markup, 3 text box,
-    // 2 pick image. Only the pointer shape depends on it here — what a press
+    // 2 pick image, 4 signature stamp. Only the pointer shape depends on it here — what a press
     // and a release actually do is decided in Rust.
     in property <int> tool: 0;
 
@@ -271,27 +300,28 @@ export component PageCanvas inherits Rectangle {
             // carried), markup can be clicked (hand), anything else selects
             // text (I-beam). Markup tool: I-beam too — it marks text — with
             // the badge below saying how. Text tool: crosshair, to draw a
-            // box. Image tool: hand.
-            mouse-cursor: root.tool == 0
+            // box. Image tool: hand. Stamp tool: a stamp already placed can
+            // be dragged, as with the Select tool; elsewhere a crosshair.
+            mouse-cursor: (root.tool == 0 || (root.tool == 4 && root.hover-kind == 2))
                 ? (root.hover-kind == 2
                     ? (self.pressed ? MouseCursor.grabbing : MouseCursor.move)
                     : ((root.hover-kind == 1 || root.hover-kind == 3) ? MouseCursor.pointer : MouseCursor.text))
                 : (root.tool == 1
                     ? MouseCursor.text
-                    : (root.tool == 3 ? MouseCursor.crosshair : MouseCursor.pointer));
+                    : ((root.tool == 3 || root.tool == 4) ? MouseCursor.crosshair : MouseCursor.pointer));
             changed has-hover => {
                 if (!self.has-hover) {
                     root.hover-left();
                 }
             }
-            // Only the Select tool needs to know what is under the pointer.
+            // Only the Select and stamp tools need to know what is under the pointer.
             changed mouse-x => {
-                if (root.tool == 0 && self.has-hover) {
+                if ((root.tool == 0 || root.tool == 4) && self.has-hover) {
                     root.hovered(self.mouse-x, self.mouse-y);
                 }
             }
             changed mouse-y => {
-                if (root.tool == 0 && self.has-hover) {
+                if ((root.tool == 0 || root.tool == 4) && self.has-hover) {
                     root.hovered(self.mouse-x, self.mouse-y);
                 }
             }
@@ -440,6 +470,28 @@ export component PageCanvas inherits Rectangle {
                     wrap: no-wrap;
                 }
             }
+        }
+
+        // Placed signatures: on the page like the text boxes, and see-through
+        // where the picture is.
+        for p in root.placed-stamps: StampView { offset: flick.content-offset; stamp: p; }
+
+        // The one being placed.
+        for p in root.stamp-draft: StampView {
+            offset: flick.content-offset;
+            stamp: p;
+            opacity: 0.7;
+        }
+
+        // What a click would place, before there is a press.
+        if root.tool == 4 && selection-area.has-hover && !selection-area.pressed && root.hover-kind != 2: Image {
+            x: selection-area.mouse-x - self.width / 2;
+            y: selection-area.mouse-y - self.height / 2;
+            width: root.active-stamp-width;
+            height: root.active-stamp-height;
+            source: root.active-stamp-image;
+            image-fit: fill;
+            opacity: 0.45;
         }
 
         // The box being dragged out with the text-box tool.

@@ -9,6 +9,7 @@ mod annotations;
 mod encrypt;
 mod forms;
 mod free_text;
+mod stamps;
 mod images;
 mod merge;
 mod pages;
@@ -33,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 use lopdf::Document;
 use pdf_core::{
-    AnnotationId, FormFill, FreeText, ImageEdit, Markup, PageRotation, PageText, TextEdit,
+    AnnotationId, FormFill, FreeText, ImageEdit, Markup, PageRotation, PageText, Stamp, TextEdit,
 };
 use thiserror::Error;
 
@@ -70,6 +71,8 @@ pub struct Edits {
     pub deleted_annotations: Vec<AnnotationId>,
     /// Free-text boxes to add, page indices into the *source* order.
     pub free_texts: Vec<FreeText>,
+    /// Picture stamps to place, page indices into the *source* order.
+    pub stamps: Vec<Stamp>,
     /// Per-page extra rotation, page indices into the *source* order (like
     /// highlights). Pages not listed keep their existing `/Rotate`.
     pub rotations: Vec<PageRotation>,
@@ -121,6 +124,7 @@ pub fn save_with_edits(source: &Path, target: &Path, edits: &Edits) -> Result<()
     annotations::delete_annotations(&mut document, &edits.deleted_annotations)?;
     annotations::add_markups(&mut document, &edits.markups)?;
     free_text::add_free_texts(&mut document, &edits.free_texts)?;
+    stamps::add_stamps(&mut document, &edits.stamps)?;
     text_layer::add_text_layers(&mut document, &edits.ocr_text)?;
     rotation::add_rotations(&mut document, &edits.rotations)?;
     pages::reorder_pages(&mut document, &edits.page_order)?;

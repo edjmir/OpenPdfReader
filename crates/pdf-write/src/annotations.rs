@@ -17,7 +17,7 @@ use crate::rotation::inherited_rotation;
 use crate::WriteError;
 
 /// Annotation flag bit 3: print the annotation along with the page.
-const FLAG_PRINT: i64 = 4;
+pub(crate) const FLAG_PRINT: i64 = 4;
 
 /// Adds `markups` to `document` as text-markup annotations (in memory —
 /// saving and verification live in the crate root).
@@ -36,8 +36,8 @@ pub(crate) fn add_markups(document: &mut Document, markups: &[Markup]) -> Result
     Ok(())
 }
 
-/// Every annotation the editor can act on — text markup and free-text
-/// boxes — in page order, then in `/Annots` order. Other kinds (links, form
+/// Every annotation the editor can act on — text markup, free-text boxes
+/// and stamps — in page order, then in `/Annots` order. Other kinds (links, form
 /// widgets, pop-ups…) are not listed.
 pub fn list_annotations(
     source: &Path,
@@ -66,6 +66,7 @@ fn collect_annotations(document: &Document) -> Vec<PdfAnnotation> {
                 Ok(b"Underline") => AnnotationKind::Markup(MarkupKind::Underline),
                 Ok(b"StrikeOut") => AnnotationKind::Markup(MarkupKind::StrikeOut),
                 Ok(b"FreeText") => AnnotationKind::FreeText,
+                Ok(b"Stamp") => AnnotationKind::Stamp,
                 _ => continue,
             };
             let Some(numbers) = numbers_at(document, dictionary, b"Rect") else {
@@ -80,7 +81,7 @@ fn collect_annotations(document: &Document) -> Vec<PdfAnnotation> {
             // — which is much tighter than /Rect on a multi-line passage.
             let quads = match kind {
                 AnnotationKind::Markup(_) => numbers_at(document, dictionary, b"QuadPoints"),
-                AnnotationKind::FreeText => None,
+                AnnotationKind::FreeText | AnnotationKind::Stamp => None,
             };
             let mut rects: Vec<PageRect> = quads
                 .iter()
@@ -113,7 +114,7 @@ fn collect_annotations(document: &Document) -> Vec<PdfAnnotation> {
                     AnnotationKind::FreeText => {
                         Some(free_text_content(document, dictionary, frame.rotation()))
                     }
-                    AnnotationKind::Markup(_) => None,
+                    AnnotationKind::Markup(_) | AnnotationKind::Stamp => None,
                 },
             });
         }
@@ -460,6 +461,30 @@ impl PageFrame {
     pub(crate) fn relative(&self, [x0, y0, x1, y1]: [f64; 4]) -> [f64; 4] {
         let bottom = self.top - self.size.1;
         [x0 - self.left, y0 - bottom, x1 - self.left, y1 - bottom]
+    }
+
+    /// The PDF-space bounds (`[x0 y0 x1 y1]`) of a displayed rectangle,
+    /// whatever way the page is turned — an annotation's `/Rect`.
+    pub(crate) fn bounds(&self, rect: PageRect) -> [f64; 4] {
+        let (ax, ay) = self.to_pdf((rect.x, rect.y));
+        let (bx, by) = self.to_pdf((rect.x + rect.width, rect.y + rect.height));
+        [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)]
+    }
+
+    /// The `/Matrix` that makes an appearance stream read upright in a view
+    /// turned by `rotation` on top of the stored page: counter-clockwise in
+    /// PDF space, undoing the clockwise turn the page is displayed with.
+    /// Viewers fit the turned `/BBox` onto `/Rect`, so it needs no
+    /// translation.
+    pub(crate) fn upright_matrix(&self, rotation: Rotation) -> Object {
+        let turns = (self.rotation.degrees() + rotation.degrees()) / 90;
+        let matrix: [i64; 6] = match turns % 4 {
+            1 => [0, 1, -1, 0, 0, 0],
+            2 => [-1, 0, 0, -1, 0, 0],
+            3 => [0, -1, 1, 0, 0, 0],
+            _ => [1, 0, 0, 1, 0, 0],
+        };
+        Object::Array(matrix.map(Object::Integer).to_vec())
     }
 
     /// Maps a point on the displayed page to PDF coordinates: undo the
