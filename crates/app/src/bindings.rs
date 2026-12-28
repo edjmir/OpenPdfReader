@@ -25,10 +25,11 @@ use crate::app::{
 use crate::error::AppError;
 use crate::export;
 use crate::markup_settings::{palette, LINE_PALETTE, MARKUP_KINDS};
+use crate::signature_stamps;
 use crate::render_worker::{RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
 use crate::{
     AppWindow, FormWidget, FreeTextBox, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PageSlot, RecentEntry,
-    SearchHighlight, SelectionRect, SignatureRow, TextEditRect,
+    SearchHighlight, SelectionRect, SignatureRow, StampRow, TextEditRect,
 };
 
 /// Shared application state. UI-thread only (Poppler objects are
@@ -426,6 +427,7 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     wire_extract(window, state.clone());
     wire_encrypt(window, state.clone());
     wire_signatures(window, state.clone());
+    wire_signature_stamps(window, state.clone());
     wire_forms(window, state.clone(), cache.clone());
     wire_merge(window, state.clone(), cache.clone());
     wire_ocr(window, state.clone(), cache.clone());
@@ -1085,6 +1087,142 @@ fn wire_signatures(window: &AppWindow, state: SharedAppState) {
             window.set_signatures_prompt(false);
         }
     });
+}
+
+/// Longest side of a signature preview in the library: twice its box, so it
+/// stays sharp on a dense screen without holding whole scans in memory.
+const STAMP_PREVIEW_SIZE: u32 = 300;
+
+/// The signature library (Tools ▸ Signature stamps…): list, add, remove.
+fn wire_signature_stamps(window: &AppWindow, state: SharedAppState) {
+    let weak = window.as_weak();
+    let state_open = state.clone();
+    window.on_stamps_requested(move || {
+        let Some(window) = weak.upgrade() else { return };
+        state_open.borrow_mut().signature_stamps_mut().reload();
+        window.set_stamps_message("".into());
+        refresh_signature_stamps(&window, &state_open);
+        window.set_stamps_prompt(true);
+        // Escape closes the panel through the window's key handler.
+        window.invoke_focus_document();
+    });
+
+    let weak = window.as_weak();
+    window.on_stamps_closed(move || {
+        let Some(window) = weak.upgrade() else { return };
+        window.set_stamps_prompt(false);
+        // Drops the previews with the rows.
+        window.set_stamps(ModelRc::default());
+        window.invoke_focus_document();
+    });
+
+    let weak = window.as_weak();
+    let state_remove = state.clone();
+    window.on_stamp_removed(move |name| {
+        let Some(window) = weak.upgrade() else { return };
+        let result = state_remove.borrow_mut().signature_stamps_mut().remove(&name);
+        window.set_stamps_message(match result {
+            Ok(()) => format!("Removed “{name}”.").into(),
+            Err(error) => error.to_string().into(),
+        });
+        refresh_signature_stamps(&window, &state_remove);
+        window.invoke_focus_document();
+    });
+
+    let weak = window.as_weak();
+    let state_rename = state.clone();
+    window.on_stamp_renamed(move |name, new_name| {
+        let Some(window) = weak.upgrade() else { return };
+        let result = state_rename.borrow_mut().signature_stamps_mut().rename(&name, &new_name);
+        match result {
+            Ok(renamed) => {
+                let message = if renamed == name.as_str() {
+                    String::new()
+                } else {
+                    format!("Renamed “{name}” to “{renamed}”.")
+                };
+                window.set_stamps_message(message.into());
+                refresh_signature_stamps(&window, &state_rename);
+                window.invoke_focus_document();
+            }
+            // The row keeps what was typed, to be corrected.
+            Err(error) => window.set_stamps_message(error.to_string().into()),
+        }
+    });
+
+    let weak = window.as_weak();
+    window.on_stamp_add_requested(move || {
+        let weak = weak.clone();
+        let state = state.clone();
+        let dialog = async move {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("Choose a picture of your signature")
+                .add_filter("Images", &["png", "jpg", "jpeg"])
+                .pick_file()
+                .await;
+            let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
+                return; // dialog cancelled, or window already closed
+            };
+            let result = state.borrow_mut().signature_stamps_mut().add(picked.path());
+            window.set_stamps_message(match result {
+                Ok(name) => format!("Added “{name}”.").into(),
+                Err(error) => error.to_string().into(),
+            });
+            // Closed while the file dialog was up: nothing to redraw.
+            if window.get_stamps_prompt() {
+                refresh_signature_stamps(&window, &state);
+            }
+        };
+        if let Err(error) = slint::spawn_local(dialog) {
+            eprintln!("failed to spawn add-signature dialog task: {error}");
+        }
+    });
+}
+
+/// Rebuilds the library's rows, decoding each picture into a small preview.
+fn refresh_signature_stamps(window: &AppWindow, state: &SharedAppState) {
+    let rows: Vec<StampRow> = state
+        .borrow()
+        .signature_stamps()
+        .stamps()
+        .iter()
+        .map(|stamp| {
+            let name = stamp.name.as_str().into();
+            let picture = match signature_stamps::load_picture(&stamp.path) {
+                Ok(picture) => picture,
+                // Still listed, so that it can be removed.
+                Err(error) => {
+                    return StampRow {
+                        name,
+                        warning: format!("Cannot be read: {error}").into(),
+                        ..StampRow::default()
+                    }
+                }
+            };
+            let warning = if signature_stamps::has_transparency(&picture) {
+                ""
+            } else {
+                "No transparent background: it will cover what is under it."
+            };
+            let preview = if picture.width().max(picture.height()) > STAMP_PREVIEW_SIZE {
+                picture.thumbnail(STAMP_PREVIEW_SIZE, STAMP_PREVIEW_SIZE)
+            } else {
+                picture.clone()
+            }
+            .to_rgba8();
+            StampRow {
+                name,
+                detail: format!("{} × {} pixels", picture.width(), picture.height()).into(),
+                warning: warning.into(),
+                preview: Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                    preview.as_raw(),
+                    preview.width(),
+                    preview.height(),
+                )),
+            }
+        })
+        .collect();
+    window.set_stamps(ModelRc::from(Rc::new(VecModel::from(rows))));
 }
 
 /// Rebuilds the in-canvas form-widget model: each field's viewport rect

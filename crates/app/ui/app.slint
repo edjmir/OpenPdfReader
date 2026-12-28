@@ -10,6 +10,7 @@ import { StatusBar } from "statusbar.slint";
 import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, MarkupRect, FreeTextBox, TextEditRect, ImagePreview, FormWidget } from "canvas.slint";
 import { Sidebar, OutlineRow } from "sidebar.slint";
 import { OrganizerGrid, GridCell } from "organizer.slint";
+import { StampLibrary, StampRow } from "stamp_library.slint";
 
 // One digital signature, precomputed by Rust for the signatures panel.
 export struct SignatureRow {
@@ -19,7 +20,7 @@ export struct SignatureRow {
     kind: int,        // 0 = valid, 1 = warning, 2 = error
 }
 
-export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, MarkupRect, FreeTextBox, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget }
+export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, MarkupRect, FreeTextBox, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow }
 
 export component AppWindow inherits Window {
     // File name of the currently open document; empty when none is open.
@@ -364,6 +365,15 @@ export component AppWindow inherits Window {
     // Signatures panel: open it, close it.
     callback signatures-requested();
     callback signatures-closed();
+    // The library of scanned signatures (pictures, not digital signatures).
+    in property <[StampRow]> stamps: [];
+    in-out property <bool> stamps-prompt: false;
+    in property <string> stamps-message;
+    callback stamps-requested();
+    callback stamps-closed();
+    callback stamp-add-requested();
+    callback stamp-removed(string);
+    callback stamp-renamed(string, string);
     // Form-field edits, keyed by field name (in-canvas editing).
     callback form-text-edited(string, string);
     callback form-checkbox-toggled(string, bool);
@@ -388,7 +398,7 @@ export component AppWindow inherits Window {
     // by `enabled`) — otherwise Ctrl+O would fire behind the password prompt.
     property <bool> modal-open: root.password-prompt || root.encrypt-prompt
         || root.image-prompt || root.edit-text-prompt
-        || root.signatures-prompt || root.close-prompt;
+        || root.signatures-prompt || root.stamps-prompt || root.close-prompt;
     // Menu entries that need a document, plus the modal guard.
     property <bool> menu-ready: root.page-count > 0 && !root.modal-open;
     // True while the user is typing in a text field. Shortcuts a text field
@@ -667,6 +677,12 @@ export component AppWindow inherits Window {
             }
             MenuSeparator {}
             MenuItem {
+                title: "Signature stamps…";
+                enabled: !root.modal-open;
+                activated => { root.stamps-requested(); }
+            }
+            MenuSeparator {}
+            MenuItem {
                 title: root.current-bookmarked ? "Remove bookmark" : "Bookmark this page";
                 shortcut: @keys(Control + "d");
                 enabled: root.menu-ready;
@@ -730,6 +746,13 @@ export component AppWindow inherits Window {
                     root.signatures-closed();
                 }
                 return accept;
+            }
+            if (root.stamps-prompt) {
+                if (event.text == Key.Escape) {
+                    root.stamps-closed();
+                    return accept;
+                }
+                return reject;
             }
             if (root.close-prompt) {
                 if (event.text == Key.Escape) {
@@ -1463,6 +1486,18 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+        }
+
+        if root.stamps-prompt: StampLibrary {
+            width: 100%;
+            height: 100%;
+            stamps: root.stamps;
+            message: root.stamps-message;
+            add-clicked => { root.stamp-add-requested(); }
+            remove-clicked(name) => { root.stamp-removed(name); }
+            rename-submitted(name, new-name) => { root.stamp-renamed(name, new-name); }
+            focus-released => { root.focus-document(); }
+            closed => { root.stamps-closed(); }
         }
 
         // Unsaved-changes prompt on close: compact, with all four choices.

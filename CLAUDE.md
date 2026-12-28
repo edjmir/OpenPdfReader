@@ -117,12 +117,13 @@ OpenPdfReader/
 │       │   ├── canvas.slint
 │       │   ├── organizer.slint
 │       │   ├── password_field.slint
+│       │   ├── stamp_library.slint
 │       │   └── statusbar.slint
 │       └── src/
 │           ├── main.rs        ← Entry point, app init
 │           ├── app.rs         ← App state, top-level logic
 │           ├── bindings.rs    ← Slint ↔ Rust data bridge
-│           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs / search_settings.rs  ← Config-dir persistence
+│           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs / search_settings.rs / signature_stamps.rs  ← Config-dir persistence
 │           ├── export.rs      ← Page export as PNG/JPEG
 │           ├── links.rs       ← Link previews (geometry), openable-URI rules, launching
 │           ├── render_worker.rs ← Background page rendering (own Poppler document, own thread)
@@ -387,7 +388,7 @@ The Adobe/Okular workflow: keep a scanned signature and paste it.
 > **Not cryptographic signing.** This places a *picture* of a signature. It
 > is unrelated to Phase 6's digital-signature validation, and must never be
 > presented as if it were one.
-- [ ] **Signature library** — store scanned signature images (PNG with
+- [x] **Signature library** — done 2026-12-28, see the snapshot. Store scanned signature images (PNG with
       transparency) in the config dir, alongside recent files, bookmarks and
       OCR languages, with the same atomic-write policy.
 - [ ] **Place a stamp** — pick one from the library, then click or drag on
@@ -495,7 +496,8 @@ steps 3–5 (free-text boxes; select and delete annotations; move / re-edit
 text boxes and recolour markup) done 2026-11-16 — **Phase 10 is complete.
 Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
-**Phase 12 (signature stamps) is next**, then
+**Phase 12 (signature stamps) is in progress**
+(library done, placing a stamp is next), then
 Phase 13 (text box typography: font choice, bold/italic, resize handles),
 then Phase 14 (advanced search) and Phase 15 (custom markup colours).** None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
@@ -2241,6 +2243,23 @@ result still is not ASCII (Greek, Cyrillic: accents stay significant).
 UI: an "Aa ▾" popup left of the search field, `primary` while any option is
 on; a toggle re-runs the search at once. Corpus `accents.pdf` pins every
 option. Confirmed working by the user.
+**Signature library** (2026-12-28 — Phase 12, first item).
+`app/src/signature_stamps.rs`: `SignatureStamps` is a *directory* of PNGs,
+`<config>/openpdfreader/signature-stamps/<name>.png`, with no index file; the
+name is the file stem and is unique. `add(source)` takes a PNG or JPEG,
+applies its EXIF orientation (phone photos), re-encodes RGBA8 PNG and writes
+temp + rename; a taken name gets " (2)", nothing is overwritten. Directory
+0700 / files 0600 on unix. `AppState` owns it (sixth argument of `new`), outside
+undo. `load_picture` / `has_transparency` are public: placing a stamp must read
+files through `load_picture`. UI: Tools ▸ "Signature stamps…" (works with no
+document) opens `ui/stamp_library.slint`: previews on white, a warning on
+opaque pictures, two-click removal. The panel says a picture is not a digital
+signature. `rename` refuses an empty, unusable or taken name (the row keeps what
+was typed). Every control that vanishes hands the focus to the window first, or
+Escape would stop closing the panel. **Out of scope by user decision
+(2026-12-28): removing a scan's background** — stamps are expected to be
+transparent PNGs already. Panel, clicks and keys checked with simulated window
+events; confirmed working by the user.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming

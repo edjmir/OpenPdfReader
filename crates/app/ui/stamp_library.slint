@@ -1,0 +1,212 @@
+// The signature library: a modal listing the scanned signatures the user
+// keeps. Pictures only — the *digital* signatures of a document are the
+// separate "Signatures" panel in app.slint.
+
+import { Button, LineEdit, ScrollView } from "std-widgets.slint";
+
+// One stored signature picture, prepared by Rust.
+export struct StampRow {
+    name: string,
+    detail: string,    // pixel size
+    warning: string,   // e.g. "no transparency"; empty when fine
+    preview: image,
+}
+
+component StampEntry inherits Rectangle {
+    in property <StampRow> stamp;
+    callback remove();
+    callback rename(string);
+    // The focused control is about to vanish: the window takes the keyboard
+    // back, so that Escape keeps closing the panel.
+    callback focus-released();
+    // 0 idle, 1 confirming the removal (it deletes the stored copy for good,
+    // so it takes two clicks), 2 renaming.
+    property <int> mode: 0;
+
+    function back-to-idle() {
+        root.focus-released();
+        root.mode = 0;
+    }
+
+    height: 92px;
+    background: #383838;
+    border-radius: 6px;
+
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 12px;
+
+        // On white, the way it will look on a page.
+        Rectangle {
+            width: 150px;
+            background: white;
+            border-radius: 4px;
+            clip: true;
+            Image {
+                width: parent.width - 8px;
+                height: parent.height - 8px;
+                source: root.stamp.preview;
+                image-fit: contain;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            if root.mode == 2: name-input := LineEdit {
+                text: root.stamp.name;
+                init => {
+                    self.focus();
+                    self.select-all();
+                }
+                accepted(text) => { root.rename(text); }
+                key-pressed(event) => {
+                    // Only leaves the renaming, not the panel.
+                    if (event.text == Key.Escape) {
+                        root.back-to-idle();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            if root.mode != 2: Text {
+                text: root.stamp.name;
+                color: #f0f0f0;
+                font-size: 13px;
+                overflow: elide;
+            }
+            Text {
+                text: root.stamp.detail;
+                color: #a8a8a8;
+                font-size: 11px;
+                overflow: elide;
+            }
+            if root.stamp.warning != "": Text {
+                text: root.stamp.warning;
+                color: #ffb300;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            if root.mode == 0: Button {
+                text: "Rename";
+                clicked => { root.mode = 2; }
+            }
+            if root.mode == 0: Button {
+                text: "Remove";
+                clicked => {
+                    root.focus-released();
+                    root.mode = 1;
+                }
+            }
+            if root.mode == 1: Button {
+                text: "Delete it";
+                primary: true;
+                clicked => { root.remove(); }
+            }
+            if root.mode == 1: Button {
+                text: "Keep";
+                clicked => { root.back-to-idle(); }
+            }
+            if root.mode == 2: Text {
+                text: "Enter to save\nEsc to cancel";
+                color: #a8a8a8;
+                font-size: 11px;
+            }
+        }
+    }
+}
+
+export component StampLibrary inherits Rectangle {
+    in property <[StampRow]> stamps: [];
+    // Outcome of the last action, or why it failed.
+    in property <string> message;
+    callback add-clicked();
+    callback remove-clicked(string);
+    // The stamp's current name, then the new one.
+    callback rename-submitted(string, string);
+    callback focus-released();
+    callback closed();
+
+    background: #000000aa;
+
+    // Swallows clicks meant for the document behind.
+    TouchArea {}
+
+    Rectangle {
+        width: min(560px, root.width - 40px);
+        height: min(480px, root.height - 40px);
+        background: #2f2f2f;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: #555555;
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            Text {
+                text: "Signature stamps";
+                color: #f0f0f0;
+                font-size: 15px;
+            }
+
+            Text {
+                text: "Pictures of your signature, stored only on this computer. A picture is not a digital signature: it does not prove who signed.";
+                color: #a8a8a8;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            if root.stamps.length == 0: Text {
+                text: "No signatures yet. Add a PNG with a transparent background for the best result.";
+                color: #d0d0d0;
+                font-size: 13px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                vertical-stretch: 1;
+            }
+
+            if root.stamps.length > 0: ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    padding-right: 14px;
+                    for stamp in root.stamps: StampEntry {
+                        stamp: stamp;
+                        remove => { root.remove-clicked(stamp.name); }
+                        rename(name) => { root.rename-submitted(stamp.name, name); }
+                        focus-released => { root.focus-released(); }
+                    }
+                }
+            }
+
+            if root.message != "": Text {
+                text: root.message;
+                color: #d0d0d0;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: "Add signature…";
+                    clicked => { root.add-clicked(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: "Close";
+                    clicked => { root.closed(); }
+                }
+            }
+        }
+    }
+}

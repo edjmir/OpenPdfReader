@@ -24,6 +24,9 @@ pub enum AppError {
     #[error("Could not export image to {}: {reason}", path.display())]
     Export { path: PathBuf, reason: String },
 
+    #[error("Could not update the signature stamps: {reason}")]
+    SignatureStamp { reason: String },
+
     #[error("Could not print: {reason}")]
     Print { reason: String },
 }

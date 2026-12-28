@@ -15,6 +15,7 @@ use crate::bookmarks::Bookmarks;
 use crate::error::AppError;
 use crate::markup_settings::MarkupSettings;
 use crate::search_settings::SearchSettings;
+use crate::signature_stamps::SignatureStamps;
 use crate::ocr_languages::OcrLanguages;
 use crate::recent::RecentFiles;
 
@@ -648,6 +649,8 @@ pub struct AppState {
     markup_settings: MarkupSettings,
     /// Persisted match options, applied by every search.
     search_settings: SearchSettings,
+    /// The user's library of scanned signatures, on disk.
+    signature_stamps: SignatureStamps,
     /// Cleared when the document changes or on Escape/click.
     selection: Option<Selection>,
     /// Highlights made this session, not yet written to a file ("Save As…"
@@ -736,6 +739,7 @@ impl AppState {
         ocr_languages: OcrLanguages,
         markup_settings: MarkupSettings,
         search_settings: SearchSettings,
+        signature_stamps: SignatureStamps,
     ) -> Self {
         Self {
             recent,
@@ -743,6 +747,7 @@ impl AppState {
             ocr_languages,
             markup_settings,
             search_settings,
+            signature_stamps,
             ..Self::default()
         }
     }
@@ -772,6 +777,15 @@ impl AppState {
         if let Err(error) = self.markup_settings.set_color_index(kind, index) {
             eprintln!("could not persist the markup settings: {error}");
         }
+    }
+
+    /// The library of scanned signatures (app-level, not a document edit).
+    pub fn signature_stamps(&self) -> &SignatureStamps {
+        &self.signature_stamps
+    }
+
+    pub fn signature_stamps_mut(&mut self) -> &mut SignatureStamps {
+        &mut self.signature_stamps
     }
 
     /// The match options searches run with.

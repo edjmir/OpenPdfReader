@@ -19,6 +19,8 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Search options (the "Aa" button beside the search field): match case, whole
   words, and ignore accents ("pagina" also finds "página"). Remembered
   between sessions.
+- Signature stamps (Tools menu): a library for pictures of your signature
+  (add, rename, remove), stored only on your computer. Placing them on a page is the next step.
 
 ### Changed
 - Search from the keyboard: in the search field, Enter or Down goes to the
