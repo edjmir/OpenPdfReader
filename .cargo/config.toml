@@ -5,4 +5,4 @@
 # on systems where clang is fully installed. The durable fix is adding the
 # `clang` package to the system dependencies (see CLAUDE.md).
 [env]
-BINDGEN_EXTRA_CLANG_ARGS = "-I/usr/lib/clang/22/include"
+BINDGEN_EXTRA_CLANG_ARGS = "-I/usr/lib/clang/23/include"
