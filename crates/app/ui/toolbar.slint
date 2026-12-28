@@ -84,6 +84,10 @@ export component ToolBar inherits Rectangle {
     in property <int> zoom-percent;
     // Search feedback composed by Rust ("3 / 17", "No matches", "" idle).
     in property <string> search-status;
+    // How a search matches; set by the options popup.
+    in-out property <bool> search-match-case;
+    in-out property <bool> search-whole-words;
+    in-out property <bool> search-ignore-accents;
     // Whether an active search has results to step through.
     in property <bool> search-active;
     // Whether the current page is bookmarked (drives the star button).
@@ -186,6 +190,7 @@ export component ToolBar inherits Rectangle {
     callback organizer-extract-clicked();
     callback organizer-select-all-clicked();
     callback search-submitted(string);
+    callback search-options-changed();
     callback search-cleared();
     callback search-previous-clicked();
     callback search-next-clicked();
@@ -209,8 +214,20 @@ export component ToolBar inherits Rectangle {
                 root.search-previous-clicked();
             }
         } else {
-            root.submitted-query = search-input.text;
-            root.search-submitted(search-input.text);
+            root.run-search();
+        }
+    }
+
+    function run-search() {
+        root.submitted-query = search-input.text;
+        root.search-submitted(search-input.text);
+    }
+
+    // A changed option means other matches: search again right away.
+    function search-option-toggled() {
+        root.search-options-changed();
+        if (search-input.text != "") {
+            root.run-search();
         }
     }
 
@@ -300,6 +317,57 @@ export component ToolBar inherits Rectangle {
 
             // Pushes the search cluster to the far right.
             Rectangle { horizontal-stretch: 1; }
+
+            // Match options. Lit while any is on, since they hide or add
+            // matches without another sign on screen.
+            Rectangle {
+                width: search-options-button.preferred-width;
+                search-options-button := Button {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "Aa ▾";
+                    accessible-label: "Search options";
+                    enabled: root.page-count > 0;
+                    primary: root.search-match-case || root.search-whole-words
+                        || root.search-ignore-accents;
+                    clicked => {
+                        // Closing the popup returns the focus to whoever had
+                        // it: the field, so Enter goes on stepping.
+                        search-input.focus();
+                        search-options-popup.show();
+                    }
+                }
+                search-options-popup := PopupWindow {
+                    x: 0;
+                    y: parent.height + 4px;
+                    close-policy: PopupClosePolicy.close-on-click-outside;
+                    Rectangle {
+                        background: #383838;
+                        border-width: 1px;
+                        border-color: #555555;
+                        border-radius: 4px;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            CheckBox {
+                                text: "Match case";
+                                checked <=> root.search-match-case;
+                                toggled => { root.search-option-toggled(); }
+                            }
+                            CheckBox {
+                                text: "Whole words";
+                                checked <=> root.search-whole-words;
+                                toggled => { root.search-option-toggled(); }
+                            }
+                            CheckBox {
+                                text: "Ignore accents";
+                                checked <=> root.search-ignore-accents;
+                                toggled => { root.search-option-toggled(); }
+                            }
+                        }
+                    }
+                }
+            }
 
             search-input := LineEdit {
                 width: 170px;

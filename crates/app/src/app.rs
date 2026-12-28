@@ -14,6 +14,7 @@ use pdf_render::PopplerDocument;
 use crate::bookmarks::Bookmarks;
 use crate::error::AppError;
 use crate::markup_settings::MarkupSettings;
+use crate::search_settings::SearchSettings;
 use crate::ocr_languages::OcrLanguages;
 use crate::recent::RecentFiles;
 
@@ -645,6 +646,8 @@ pub struct AppState {
     /// tool setting like [`Tool`] itself: kept across documents and outside
     /// the undo history.
     markup_settings: MarkupSettings,
+    /// Persisted match options, applied by every search.
+    search_settings: SearchSettings,
     /// Cleared when the document changes or on Escape/click.
     selection: Option<Selection>,
     /// Highlights made this session, not yet written to a file ("Save As…"
@@ -732,12 +735,14 @@ impl AppState {
         bookmarks: Bookmarks,
         ocr_languages: OcrLanguages,
         markup_settings: MarkupSettings,
+        search_settings: SearchSettings,
     ) -> Self {
         Self {
             recent,
             bookmarks,
             ocr_languages,
             markup_settings,
+            search_settings,
             ..Self::default()
         }
     }
@@ -766,6 +771,19 @@ impl AppState {
     pub fn set_markup_color_index(&mut self, kind: MarkupKind, index: usize) {
         if let Err(error) = self.markup_settings.set_color_index(kind, index) {
             eprintln!("could not persist the markup settings: {error}");
+        }
+    }
+
+    /// The match options searches run with.
+    pub fn search_options(&self) -> pdf_core::SearchOptions {
+        self.search_settings.options()
+    }
+
+    /// Changes the match options of the *next* search (the caller re-runs
+    /// the current one); a failed persist is logged, never blocking.
+    pub fn set_search_options(&mut self, options: pdf_core::SearchOptions) {
+        if let Err(error) = self.search_settings.set_options(options) {
+            eprintln!("could not persist the search settings: {error}");
         }
     }
 
@@ -2101,8 +2119,8 @@ impl AppState {
             .collect()
     }
 
-    /// Searches the whole document (case-insensitive), replacing any previous
-    /// search. Returns the number of hits (see [`MAX_SEARCH_HITS`]). The
+    /// Searches the whole document under [`Self::search_options`], replacing
+    /// any previous search. Returns the number of hits (see [`MAX_SEARCH_HITS`]). The
     /// current hit starts at the first match on or after the current page.
     pub fn run_search(&mut self, query: &str) -> Result<usize, AppError> {
         self.search = None;
@@ -2113,13 +2131,14 @@ impl AppState {
             return Ok(0);
         }
 
+        let options = self.search_options();
         let mut hits = Vec::new();
         let mut capped = false;
         // Walked in *display order* so next/previous follow what is on
         // screen; `hit.page` stays an original index (engine space).
         'pages: for position in 0..document.page_count() {
             let page = self.original_page(position);
-            for rect in document.find_text(page, query)? {
+            for rect in document.find_text(page, query, options)? {
                 hits.push(SearchHit { page, rect });
                 if hits.len() == MAX_SEARCH_HITS {
                     capped = true;
@@ -2401,8 +2420,13 @@ impl Document {
     }
 
     /// Case-insensitive occurrences of `query` on page `index`.
-    pub fn find_text(&self, index: usize, query: &str) -> Result<Vec<PageRect>, AppError> {
-        Ok(self.pdf.find_text(index, query)?)
+    pub fn find_text(
+        &self,
+        index: usize,
+        query: &str,
+        options: pdf_core::SearchOptions,
+    ) -> Result<Vec<PageRect>, AppError> {
+        Ok(self.pdf.find_text_with(index, query, options)?)
     }
 
     /// Text + covering rectangles of a glyph selection between two points.
@@ -3456,6 +3480,20 @@ mod tests {
         assert_eq!(state.run_search("world").unwrap(), 2);
         // First hit at/after page 1 is the page-1 hit.
         assert_eq!(state.current_hit_index(), Some(1));
+    }
+
+    #[test]
+    fn a_search_runs_with_the_chosen_match_options() {
+        let mut state = AppState::default();
+        state.set_document(Document::open(&corpus_text()).unwrap());
+
+        // "Hello world" / "hello again".
+        assert_eq!(state.run_search("hello").unwrap(), 2);
+        state.set_search_options(pdf_core::SearchOptions {
+            match_case: true,
+            ..Default::default()
+        });
+        assert_eq!(state.run_search("hello").unwrap(), 1);
     }
 
     #[test]

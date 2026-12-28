@@ -4077,6 +4077,7 @@ dependencies = [
  "glib",
  "pdf-core",
  "poppler-rs",
+ "unicode-normalization",
 ]
 
 [[package]]

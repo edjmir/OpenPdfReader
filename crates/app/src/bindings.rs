@@ -1326,6 +1326,22 @@ fn refresh_recent_files(window: &AppWindow, state: &SharedAppState) {
 }
 
 fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
+    let options = state.borrow().search_options();
+    window.set_search_match_case(options.match_case);
+    window.set_search_whole_words(options.whole_words);
+    window.set_search_ignore_accents(options.ignore_accents);
+
+    let weak = window.as_weak();
+    let state_options = state.clone();
+    window.on_search_options_changed(move || {
+        let Some(window) = weak.upgrade() else { return };
+        state_options.borrow_mut().set_search_options(pdf_core::SearchOptions {
+            match_case: window.get_search_match_case(),
+            whole_words: window.get_search_whole_words(),
+            ignore_accents: window.get_search_ignore_accents(),
+        });
+    });
+
     let weak = window.as_weak();
     let state_run = state.clone();
     let cache_run = cache.clone();

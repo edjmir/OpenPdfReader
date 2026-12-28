@@ -20,8 +20,8 @@ printing.
 
 - **Read**: continuous scroll, thumbnails, table of contents, two-page spread,
   fit-to-width/page, presentation mode, bookmarks, recent files.
-- **Search & select**: full-text search with highlighting; text selection and
-  copy.
+- **Search & select**: full-text search with highlighting, optionally by case,
+  whole words or ignoring accents; text selection and copy.
 - **Links**: follow internal and web links; hover a link to preview where it
   leads (a citation, a glossary entry, a slide) without losing your place, and
   go Back with Alt+Left.

@@ -14,4 +14,5 @@ pdf-core = { path = "../pdf-core" }  # the traits this crate implements
 poppler-rs = { version = "0.26", features = ["v23_8"] }  # safe bindings to poppler-glib, the rendering engine
 cairo-rs = "0.22"    # poppler renders into cairo surfaces (version matches poppler-rs)
 glib = "0.22"        # path→URI conversion + GLib error handling (version matches poppler-rs)
+unicode-normalization = "0.1.25"  # strips accents from a search query (Poppler only ignores diacritics for ASCII queries); already in the lock
 gio = "0.22"         # gio::Cancellable::NONE for poppler's signature validation (matches glib)

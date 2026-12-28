@@ -41,6 +41,10 @@ export component AppWindow inherits Window {
     // Search overlays and toolbar feedback, provided by Rust.
     in property <[SearchHighlight]> search-highlights: [];
     in property <string> search-status;
+    // Match options: Rust seeds them, the toolbar's checkboxes set them.
+    in-out property <bool> search-match-case;
+    in-out property <bool> search-whole-words;
+    in-out property <bool> search-ignore-accents;
     in property <bool> search-active;
     // Recently opened files for the start screen.
     in property <[RecentEntry]> recent-files: [];
@@ -331,6 +335,8 @@ export component AppWindow inherits Window {
     callback rotate-counter-clockwise-requested();
     // Search intents (query from the toolbar's search field).
     callback search-submitted(string);
+    // The match options below changed (Rust reads and persists them).
+    callback search-options-changed();
     callback search-cleared();
     callback search-next-requested();
     callback search-previous-requested();
@@ -859,6 +865,9 @@ export component AppWindow inherits Window {
                 can-go-back: root.can-go-back;
                 back-clicked => { root.go-back-requested(); }
                 search-status: root.search-status;
+                search-match-case <=> root.search-match-case;
+                search-whole-words <=> root.search-whole-words;
+                search-ignore-accents <=> root.search-ignore-accents;
                 search-active: root.search-active;
                 bookmarked: root.current-bookmarked;
                 current-image-only: root.current-image-only;
@@ -914,6 +923,7 @@ export component AppWindow inherits Window {
                 organizer-delete-clicked => { root.organizer-delete-requested(); }
                 organizer-extract-clicked => { root.organizer-extract-requested(); }
                 organizer-select-all-clicked => { root.organizer-select-all-requested(); }
+                search-options-changed => { root.search-options-changed(); }
                 search-submitted(text) => { root.search-submitted(text); }
                 search-cleared => { root.search-cleared(); }
                 search-previous-clicked => { root.search-previous-requested(); }

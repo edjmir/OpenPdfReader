@@ -122,7 +122,7 @@ OpenPdfReader/
 │           ├── main.rs        ← Entry point, app init
 │           ├── app.rs         ← App state, top-level logic
 │           ├── bindings.rs    ← Slint ↔ Rust data bridge
-│           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs  ← Config-dir persistence
+│           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs / search_settings.rs  ← Config-dir persistence
 │           ├── export.rs      ← Page export as PNG/JPEG
 │           ├── links.rs       ← Link previews (geometry), openable-URI rules, launching
 │           ├── render_worker.rs ← Background page rendering (own Poppler document, own thread)
@@ -181,6 +181,7 @@ lopdf = "0.44"               # Pure-Rust PDF object model, for write path (verif
 ttf-parser = "0.25.1"        # pdf-write only: reads system fonts (char→glyph, advances for /W, OS/2 embedding permission, TrueType-outline gate). Pinned to what subsetter parses with, so both agree on a font
 subsetter = { version = "0.2.6", default-features = false }  # pdf-write only: subsets the embedded substitute font to the glyphs drawn (Typst's crate, same job: PDF export). default-features off ⇒ its sole dep is rustc-hash, already in the lock — net cost is subsetter itself
 image = "0.25"               # PNG/JPEG codecs (default-features off, png+jpeg only): encoding for page export in `app`, decoding for image replacement in `pdf-write`
+unicode-normalization = "0.1.25"  # pdf-render only: strips accents from a search query; already in the lock (net cost zero)
 leptess = "0.14"             # Tesseract + Leptonica OCR bindings (MIT; verified 0.14.0, 2026-07-19)
 # qpdf                       # encryption via the qpdf *CLI* (subprocess, not a crate) — see two-engine note
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "print"] }  # app only, and only on cfg(unix): the system print dialog via org.freedesktop.portal.Print. default-features off drops its tokio default; "async-io" reuses the zbus stack Slint already links and the per-portal "print" feature compiles one interface — **net cost in the lock is ashpd itself and nothing else**
@@ -377,14 +378,9 @@ and losing your place. Done 2026-11-16 — see the snapshot below.
       the desktop's handler (http, https, mailto only).
 - [x] **Back / Forward** (Alt+←/→) through the places links took you from.
 
-### Next up — Search match options (before Phase 12)
-Pulled forward from Phase 14 by the user on 2026-12-28.
-- [ ] **Match options** — match case, whole words, ignore accents ("pagina"
-      finds "página"). Poppler already does all three and poppler-rs 0.26
-      binds it: `Page::find_text_with_options` + `FindFlags`. Needs a
-      `SearchOptions` type in `pdf-core`, an options popup beside the search
-      field, and `search-step` (toolbar.slint) to treat a changed option as a
-      new search. The choice persists in the config dir.
+### Search match options (complete)
+Pulled forward from Phase 14 by the user; done 2026-12-28.
+- [x] **Match options** — match case, whole words, ignore accents.
 
 ### Phase 12 — Signature stamps
 The Adobe/Okular workflow: keep a scanned signature and paste it.
@@ -446,9 +442,8 @@ text boxes have always been base-14 Helvetica.)
 
 ### Phase 14 — Advanced search
 Asked for by the user on 2026-12-28; the scope below is a proposal, to be
-confirmed when the phase starts. The match options were pulled forward: see
-"Next up" before Phase 12. Today a search is always case-insensitive
-and literal (`Page::find_text`), over the whole document, on the UI thread.
+confirmed when the phase starts. The match options were pulled forward
+and are done (see above). Today a search is literal, over the whole document, on the UI thread.
 - [ ] **Results list** — a sidebar tab with every hit, its page number and
       surrounding text; click jumps to it.
 - [ ] **Search range** — whole document / current page / a page range.
@@ -499,8 +494,8 @@ redo, shortcut overhaul — see its snapshot at the end of this section);
 steps 3–5 (free-text boxes; select and delete annotations; move / re-edit
 text boxes and recolour markup) done 2026-11-16 — **Phase 10 is complete.
 Phase 11 (hyperlinks with destination previews) was then done the same
-week at the user's request; **the search match options are next**
-("Next up" in the roadmap), then Phase 12 (signature stamps), then
+week at the user's request; the search match options followed on 2026-12-28.
+**Phase 12 (signature stamps) is next**, then
 Phase 13 (text box typography: font choice, bold/italic, resize handles),
 then Phase 14 (advanced search) and Phase 15 (custom markup colours).** None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
@@ -2233,6 +2228,19 @@ Down = next, Shift+Enter / Up = previous while the field still holds
 `submitted-query` and there are results; otherwise it runs the search. ▲/▼
 hand the focus back to the field, and Ctrl+F selects the old query.
 Confirmed working by the user.
+**Search match options** (2026-12-28). `pdf_core::SearchOptions {match_case,
+whole_words, ignore_accents}` (all off = the old search);
+`PdfDocument::find_text_with(index, query, options)` is the trait method and
+`find_text` a default-options shorthand. The engine uses Poppler's
+`find_text_with_options`. **Poppler ignores its diacritics flag when the query
+is not ASCII**, so `pdf-render/text.rs::without_accents` strips the query's
+accents first (NFD minus combining marks), and leaves it as typed when the
+result still is not ASCII (Greek, Cyrillic: accents stay significant).
+`app/src/search_settings.rs` persists them at
+`<config>/openpdfreader/search-settings`; fifth argument of `AppState::new`.
+UI: an "Aa ▾" popup left of the search field, `primary` while any option is
+on; a toggle re-runs the search at once. Corpus `accents.pdf` pins every
+option. Confirmed working by the user.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming

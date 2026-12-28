@@ -1,6 +1,9 @@
 //! Text search, selection and text-layer detection on Poppler pages.
 
-use pdf_core::PageRect;
+use std::borrow::Cow;
+
+use pdf_core::{PageRect, SearchOptions};
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 /// Whether the page carries at least one raster image but no extractable
 /// text — the OCR-candidate signal (see `PdfDocument::is_image_only`).
@@ -58,12 +61,33 @@ pub fn select_on_page(
     (text, rects)
 }
 
-/// Case-insensitive search for `query` on `page`, converting Poppler's
+/// `query` without its accents, when that leaves plain ASCII. Poppler
+/// silently drops its ignore-diacritics option for a non-ASCII query, so
+/// "página" would never find "pagina"; other scripts are left as typed.
+fn without_accents(query: &str) -> Cow<'_, str> {
+    let folded: String = query.nfd().filter(|&c| !is_combining_mark(c)).collect();
+    if folded.is_ascii() {
+        Cow::Owned(folded)
+    } else {
+        Cow::Borrowed(query)
+    }
+}
+
+/// Searches for `query` on `page` under `options`, converting Poppler's
 /// PDF-style rectangles (origin bottom-left) into top-left-origin
 /// [`PageRect`]s as promised by the `pdf-core` trait.
-pub fn find_on_page(page: &poppler::Page, query: &str) -> Vec<PageRect> {
+pub fn find_on_page(page: &poppler::Page, query: &str, options: SearchOptions) -> Vec<PageRect> {
+    let mut flags = poppler::FindFlags::DEFAULT;
+    flags.set(poppler::FindFlags::CASE_SENSITIVE, options.match_case);
+    flags.set(poppler::FindFlags::WHOLE_WORDS_ONLY, options.whole_words);
+    flags.set(poppler::FindFlags::IGNORE_DIACRITICS, options.ignore_accents);
+    let query = if options.ignore_accents {
+        without_accents(query)
+    } else {
+        Cow::Borrowed(query)
+    };
     let (_, page_height) = page.size();
-    page.find_text(query)
+    page.find_text_with_options(&query, flags)
         .iter()
         .map(|rect| {
             let (x1, y1, x2, y2) = (rect.x1(), rect.y1(), rect.x2(), rect.y2());

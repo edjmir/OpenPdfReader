@@ -1,7 +1,7 @@
 //! Renders the minimal corpus PDF and checks dimensions and pixel content.
 //! Headless: cairo image surfaces need no display server.
 
-use pdf_core::{PdfDocument, Rotation};
+use pdf_core::{PdfDocument, Rotation, SearchOptions};
 use pdf_render::PopplerDocument;
 use std::path::Path;
 
@@ -129,6 +129,31 @@ fn find_text_is_case_insensitive_with_top_left_rects() {
 
     // No match → empty, not an error.
     assert!(document.find_text(1, "hello").unwrap().is_empty());
+}
+
+#[test]
+fn search_options_narrow_and_widen_the_matches() {
+    // Lines: "Página pagina" / "paginado PAGINA".
+    let document = PopplerDocument::open(&corpus("accents.pdf")).unwrap();
+    let count = |query: &str, match_case, whole_words, ignore_accents| {
+        let options = SearchOptions {
+            match_case,
+            whole_words,
+            ignore_accents,
+        };
+        document.find_text_with(0, query, options).unwrap().len()
+    };
+
+    assert_eq!(count("pagina", false, false, false), 3, "default");
+    assert_eq!(document.find_text(0, "pagina").unwrap().len(), 3);
+    assert_eq!(count("pagina", true, false, false), 2, "match case");
+    assert_eq!(count("pagina", false, true, false), 2, "whole words");
+    assert_eq!(count("pagina", true, true, false), 1, "case + words");
+    assert_eq!(count("pagina", false, false, true), 4, "ignore accents");
+    // An accented query finds the unaccented words too, and only then.
+    assert_eq!(count("página", false, false, true), 4);
+    assert_eq!(count("página", false, false, false), 1);
+    assert_eq!(count("Página", true, true, true), 1, "all three");
 }
 
 #[test]

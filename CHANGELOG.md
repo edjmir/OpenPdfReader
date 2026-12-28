@@ -16,6 +16,9 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   document say so.
 - Back and Forward (Alt+Left / Alt+Right, and a Back button) return to where
   a link was followed from.
+- Search options (the "Aa" button beside the search field): match case, whole
+  words, and ignore accents ("pagina" also finds "página"). Remembered
+  between sessions.
 
 ### Changed
 - Search from the keyboard: in the search field, Enter or Down goes to the

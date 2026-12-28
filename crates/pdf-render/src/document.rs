@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use pdf_core::{OutlineEntry, PageRect, PdfDocument, PdfError, RenderedPage, Rotation};
+use pdf_core::{OutlineEntry, PageRect, PdfDocument, PdfError, RenderedPage, Rotation, SearchOptions};
 
 use pdf_core::SignatureField;
 
@@ -76,12 +76,17 @@ impl PdfDocument for PopplerDocument {
         renderer::rasterize(&page, index, scale, rotation)
     }
 
-    fn find_text(&self, index: usize, query: &str) -> Result<Vec<PageRect>, PdfError> {
+    fn find_text_with(
+        &self,
+        index: usize,
+        query: &str,
+        options: SearchOptions,
+    ) -> Result<Vec<PageRect>, PdfError> {
         let page = i32::try_from(index)
             .ok()
             .and_then(|i| self.inner.page(i))
             .ok_or(PdfError::PageOutOfBounds(index))?;
-        Ok(text::find_on_page(&page, query))
+        Ok(text::find_on_page(&page, query, options))
     }
 
     fn is_image_only(&self, index: usize) -> Result<bool, PdfError> {

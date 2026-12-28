@@ -24,6 +24,19 @@ pub enum PdfError {
     Render { index: usize, reason: String },
 }
 
+/// How a text search decides what matches. All off = the default search:
+/// any case, anywhere in a word, accents significant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SearchOptions {
+    /// Upper and lower case are different letters.
+    pub match_case: bool,
+    /// Only matches that are not part of a longer word.
+    pub whole_words: bool,
+    /// "pagina" and "página" match each other. Only for queries that are
+    /// plain Latin letters once their accents are removed.
+    pub ignore_accents: bool,
+}
+
 /// An axis-aligned rectangle on a page, in PDF points, with the origin at
 /// the **top-left** corner (engines converting from PDF's bottom-left origin
 /// do the flip themselves).
@@ -551,9 +564,19 @@ pub trait PdfDocument {
         rotation: Rotation,
     ) -> Result<RenderedPage, PdfError>;
 
-    /// Finds all case-insensitive occurrences of `query` on page `index`,
+    /// Finds all occurrences of `query` on page `index` under `options`,
     /// in reading order, as top-left-origin rectangles in points.
-    fn find_text(&self, index: usize, query: &str) -> Result<Vec<PageRect>, PdfError>;
+    fn find_text_with(
+        &self,
+        index: usize,
+        query: &str,
+        options: SearchOptions,
+    ) -> Result<Vec<PageRect>, PdfError>;
+
+    /// [`Self::find_text_with`] the default options (case-insensitive).
+    fn find_text(&self, index: usize, query: &str) -> Result<Vec<PageRect>, PdfError> {
+        self.find_text_with(index, query, SearchOptions::default())
+    }
 
     /// Whether page `index` is an OCR candidate: it carries at least one
     /// raster image but no extractable text. A blank or vector-only page

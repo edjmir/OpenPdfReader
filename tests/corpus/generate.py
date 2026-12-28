@@ -9,6 +9,8 @@ corpus files are collected separately; these are the minimal known-good ones.
                    400x200) so tests can tell pages apart by size alone
 - text.pdf         two 200x100pt pages with Helvetica text for search tests:
                    page 1 "Hello world" / "hello again", page 2 "world peace"
+- accents.pdf      one page, "Página pagina" / "paginado PAGINA" — pins the
+                   search options (case, whole words, accents)
 - split_text.pdf   one 200x100pt page whose line "Hola mundo cruel" is split
                    across three text operators (Td-spaces + a kerned TJ) —
                    pins whitespace-insensitive, multi-operator text editing
@@ -133,6 +135,23 @@ def text_pages() -> bytes:
         stream_obj(stream1),
         stream_obj(stream2),
         font,
+    ])
+
+
+def accents() -> bytes:
+    """Four spellings of one word, for the search match options."""
+    stream = (
+        "BT /F1 12 Tf 20 60 Td (P\u00e1gina pagina) Tj "
+        "0 -20 Td (paginado PAGINA) Tj ET\n"
+    ).encode("latin-1")
+    return build_pdf([
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        stream_obj(stream),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        b"/Encoding /WinAnsiEncoding >>",
     ])
 
 
@@ -702,6 +721,7 @@ def main() -> None:
         ("minimal.pdf", minimal()),
         ("three-pages.pdf", three_pages()),
         ("text.pdf", text_pages()),
+        ("accents.pdf", accents()),
         ("split_text.pdf", split_text()),
         ("multistream.pdf", multistream()),
         ("quote_ops.pdf", quote_ops()),
