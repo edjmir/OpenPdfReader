@@ -314,6 +314,8 @@ struct ViewCache {
     grid_jobs: RenderTracker,
     layout: PageLayout,
     scale: f64,
+    /// Screen pixels per logical one, as the layout was made for.
+    pixel_ratio: f64,
     rendered: HashSet<usize>,
     slots: Rc<VecModel<PageSlot>>,
     // Thumbnail column (zoom-independent; rebuilt only on document change).
@@ -401,6 +403,7 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         grid_jobs: RenderTracker::default(),
         layout: PageLayout::default(),
         scale: 1.0,
+        pixel_ratio: 1.0,
         rendered: HashSet::new(),
         slots,
         thumb_layout: PageLayout::default(),
@@ -6059,7 +6062,9 @@ fn wire_scrolling(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             if state_ref.document().is_none() {
                 return;
             }
-            if matches!(state_ref.zoom_mode(), ZoomMode::Manual(_)) {
+            if cache.borrow().pixel_ratio != f64::from(window.window().scale_factor()) {
+                true // on another monitor: its pixels are of another size
+            } else if matches!(state_ref.zoom_mode(), ZoomMode::Manual(_)) {
                 false // manual zoom is viewport-independent
             } else {
                 let on_screen = cache.borrow().scale;
@@ -6129,11 +6134,13 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
         };
 
         // Display order: the canvas previews the pending page order live.
+        let pixel_ratio = f64::from(window.window().scale_factor());
         let layout = PageLayout::compute(
             &state_ref.display_page_sizes(),
             scale,
             PAGE_SPACING,
             state_ref.spread_mode(),
+            pixel_ratio,
         );
         let mut cache_ref = cache.borrow_mut();
         let cache_ref = &mut *cache_ref;
@@ -6161,6 +6168,7 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
 
         cache_ref.layout = layout;
         cache_ref.scale = scale;
+        cache_ref.pixel_ratio = pixel_ratio;
         cache_ref.slots.set_vec(slots);
 
         window.set_document_name(document.file_name().into());

@@ -323,6 +323,9 @@ export component PageCanvas inherits Rectangle {
 
     callback scrolled();
     callback resized();
+    pure function on-pixel(position: length) -> length {
+        return round(position / 1phx) * 1phx;
+    }
 
     background: Theme.canvas;
     changed width => { root.resized(); }
@@ -343,13 +346,22 @@ export component PageCanvas inherits Rectangle {
 
         // Horizontal centering of the whole content block; every page and
         // overlay below adds this single offset to its content coordinates.
-        property <length> content-offset: (self.viewport-width - root.content-width) / 2;
+        // On a whole pixel of the screen, like the pages themselves (see
+        // PageLayout::compute), so that their pictures are never resampled.
+        property <length> content-offset:
+            root.on-pixel(root.absolute-position.x + (self.viewport-width - root.content-width) / 2)
+            - root.absolute-position.x;
+        // What the scroll position lacks to be on a whole pixel. It is not
+        // rounded itself: slow scrolling moves it by less than a pixel.
+        property <length> scroll-correction:
+            root.on-pixel(root.absolute-position.y + self.viewport-y)
+            - root.absolute-position.y - self.viewport-y;
 
         // Pages at their PageLayout placements: white placeholders of the
         // exact page size; the rendered image covers each once available.
         for slot in root.slots: Rectangle {
             x: flick.content-offset + slot.x;
-            y: slot.y;
+            y: slot.y + flick.scroll-correction;
             width: slot.width;
             height: slot.height;
             background: Theme.page;

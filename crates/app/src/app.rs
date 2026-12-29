@@ -233,15 +233,24 @@ impl PageLayout {
     /// Rows hold one page ([`SpreadMode::Single`]) or up to two
     /// ([`SpreadMode::Dual`]); rows center horizontally in the content
     /// block, pages center vertically within their row.
+    ///
+    /// Every page starts and ends on a whole pixel of the screen, which has
+    /// `pixel_ratio` of them per logical one. Its size is rounded up like the
+    /// rasterizer rounds it: a picture of the page that is a fraction of a
+    /// pixel off is resampled, and its letters come out uneven.
     pub fn compute(
         page_sizes: &[(f64, f64)],
         scale: f64,
         spacing: f64,
         spread: SpreadMode,
+        pixel_ratio: f64,
     ) -> Self {
+        let device_scale = scale * pixel_ratio;
+        let side = |points: f64| (points * device_scale).ceil() / pixel_ratio;
+        let snapped = |position: f64| (position * pixel_ratio).round() / pixel_ratio;
         let scaled: Vec<(f64, f64)> = page_sizes
             .iter()
-            .map(|&(width, height)| (width * scale, height * scale))
+            .map(|&(width, height)| (side(width), side(height)))
             .collect();
 
         let mut rows: Vec<std::ops::Range<usize>> = Vec::new();
@@ -281,8 +290,8 @@ impl PageLayout {
             for index in row.clone() {
                 let (width, height) = scaled[index];
                 placements[index] = PagePlacement {
-                    x,
-                    y: y + (row_height - height) / 2.0,
+                    x: snapped(x),
+                    y: snapped(y + (row_height - height) / 2.0),
                     width,
                     height,
                 };
@@ -3426,6 +3435,7 @@ mod tests {
             1.0,
             10.0,
             SpreadMode::Single,
+            1.0,
         )
     }
 
@@ -3446,6 +3456,7 @@ mod tests {
             2.0,
             10.0,
             SpreadMode::Single,
+            1.0,
         );
         assert_eq!(layout.offset_of(1), 10.0 + 200.0 + 10.0);
     }
@@ -3469,6 +3480,7 @@ mod tests {
             1.0,
             10.0,
             SpreadMode::Dual,
+            1.0,
         )
     }
 
@@ -4718,5 +4730,25 @@ mod tests {
         // The 400pt page has no partner any more.
         let scale = state.effective_scale((800.0, 800.0)).unwrap().unwrap();
         assert!((scale - 2.0).abs() < 1e-9, "{scale}");
+    }
+
+    #[test]
+    fn pages_lie_on_whole_screen_pixels() {
+        for pixel_ratio in [1.0, 1.25, 1.5, 2.0] {
+            let scale = 0.933;
+            let sizes = [(612.0, 792.0), (595.28, 841.89), (400.0, 300.5)];
+            for spread in [SpreadMode::Single, SpreadMode::Dual] {
+                let layout = PageLayout::compute(&sizes, scale, 10.0, spread, pixel_ratio);
+                for (placement, size) in layout.placements().iter().zip(sizes) {
+                    for side in [placement.x, placement.y, placement.width, placement.height] {
+                        let pixels = side * pixel_ratio;
+                        assert!((pixels - pixels.round()).abs() < 1e-6, "{placement:?} at {pixel_ratio}");
+                    }
+                    // What the rasterizer makes of the page at that scale.
+                    let raster = (size.0 * (scale * pixel_ratio)).ceil();
+                    assert!((placement.width * pixel_ratio - raster).abs() < 1e-6);
+                }
+            }
+        }
     }
 }
