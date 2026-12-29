@@ -216,6 +216,36 @@ export component PreferencesDialog inherits Dialog {
     }
 }
 
+// Before the page order and the deleted pages are brought back.
+export component ResetPagesDialog inherits Dialog {
+    callback closed();
+    callback confirmed();
+
+    icon: Icons.list-restart;
+    title: @tr("Reset page order and pages?");
+
+    VerticalLayout {
+        spacing: 20px;
+        DialogText {
+            text: @tr("The original order and the deleted pages will be restored. Rotations will not change.");
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            PushButton {
+                text: @tr("Cancel");
+                init => { self.focus(); }
+                clicked => { root.closed(); }
+            }
+            PushButton {
+                text: @tr("Reset");
+                primary: true;
+                clicked => { root.confirmed(); }
+            }
+        }
+    }
+}
+
 // Where the selected pages go, by number: the same as dragging them.
 export component MovePagesDialog inherits Dialog {
     in property <int> count;
