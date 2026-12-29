@@ -19,13 +19,13 @@ use std::path::Path;
 use pdf_core::{Rotation, TextLook, TextRun};
 
 use crate::app::{
-    fit_in_view, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout,
+    fit_in_view, is_text_box_click, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout,
     PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, MAX_SEARCH_HITS,
     ORGANIZER_CELL_WIDTH, PAGE_SPACING, raster_scale, scale_for_width,
 };
 use crate::error::AppError;
 use crate::export;
-use crate::interface_settings::{InterfaceSettings, ThemeChoice};
+use crate::interface_settings::{InterfaceSettings, SidePanel, ThemeChoice};
 use crate::markup_settings::{color_name, palette, LINE_PALETTE, MARKUP_KINDS};
 use crate::signature_stamps;
 use crate::text_draft::{word_around, TextDraft};
@@ -40,6 +40,22 @@ use crate::{
     PaletteColor, ResizeHandle,
 };
 
+/// What the app has to say. A notice goes away by itself; an error stays until
+/// it is closed, and should say what to do.
+trait Notices {
+    fn notify(&self, text: impl Into<slint::SharedString>);
+    fn notify_error(&self, text: impl Into<slint::SharedString>);
+}
+
+impl Notices for AppWindow {
+    fn notify(&self, text: impl Into<slint::SharedString>) {
+        self.invoke_show_notice(text.into());
+    }
+    fn notify_error(&self, text: impl Into<slint::SharedString>) {
+        self.invoke_show_error(text.into());
+    }
+}
+
 /// Shared application state. UI-thread only (Poppler objects are
 /// thread-affine), hence `Rc<RefCell>` rather than anything `Send`.
 pub type SharedAppState = Rc<RefCell<AppState>>;
@@ -52,8 +68,11 @@ const RENDER_MARGIN: usize = 2;
 const THUMB_RENDER_MARGIN: usize = 8;
 
 /// Thumbnail width in logical pixels; each page gets its own scale so all
-/// thumbnails share this width. Must fit the sidebar width in `app.slint`.
-const THUMBNAIL_WIDTH: f64 = 120.0;
+/// thumbnails share this width. Must fit the narrowest side panel (`app.slint`).
+const THUMBNAIL_WIDTH: f64 = 140.0;
+
+/// Room under a thumbnail for its number.
+const THUMBNAIL_LABEL: f64 = 26.0;
 
 /// Relative scale change below which a resize does not trigger re-rendering
 /// (avoids redundant Poppler work during continuous window resizing).
@@ -226,6 +245,8 @@ struct TextBoxDrag {
     /// Press and current pointer, in that page's view space (points).
     start: (f64, f64),
     end: (f64, f64),
+    /// The press finished another box.
+    closing: bool,
 }
 
 /// The text box being typed into, before it becomes a pending edit.
@@ -353,6 +374,8 @@ struct ViewCache {
     thumb_drag: Option<(usize, usize)>,
     // Running batch-OCR job, if any (None = idle; dropping it cancels).
     batch_ocr: Option<BatchOcr>,
+    /// Documents whose scanned pages have been announced.
+    ocr_offered: HashSet<std::path::PathBuf>,
     // Organizer grid (mirrors the thumbnail column: lazy-rendered cells,
     // display order). Rebuilt on entering the mode and on page-set edits.
     grid_layout: GridLayout,
@@ -427,6 +450,7 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         link_forward: Vec::new(),
         thumb_drag: None,
         batch_ocr: None,
+        ocr_offered: HashSet::new(),
         preview_images: std::collections::HashMap::new(),
         hidden_annotations: HashSet::new(),
         grid_layout: GridLayout::default(),
@@ -448,6 +472,11 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         let titles: Vec<String> = rows.iter().map(|row| row.title.into()).collect();
         next_with_letter(&titles, from, &letter)
     });
+    window.global::<MenuKeys>().on_next_name_with_letter(|names, from, letter| {
+        let names: Vec<String> = names.iter().map(Into::into).collect();
+        next_with_letter(&names, from, &letter)
+    });
+    wire_properties(window, state.clone());
     wire_open_dialog(window, state.clone(), cache.clone());
     wire_navigation(window, state.clone(), cache.clone());
     wire_zoom(window, state.clone(), cache.clone());
@@ -554,9 +583,9 @@ fn wire_recent_files(window: &AppWindow, state: SharedAppState, cache: SharedVie
     // Hover 📌 on a recent row: pin it to the top of the list / unpin.
     let weak = window.as_weak();
     window.on_recent_pin_toggled(move |index| {
-        let Some(window) = weak.upgrade() else { return };
+        let Some(window) = weak.upgrade() else { return index };
         if index < 0 {
-            return;
+            return index;
         }
         let Some(path) = state
             .borrow()
@@ -564,10 +593,12 @@ fn wire_recent_files(window: &AppWindow, state: SharedAppState, cache: SharedVie
             .get(index as usize)
             .map(|entry| entry.path.clone())
         else {
-            return;
+            return index;
         };
         state.borrow_mut().toggle_recent_pin(&path);
         refresh_recent_files(&window, &state);
+        let moved = state.borrow().recent_files().iter().position(|entry| entry.path == path);
+        moved.and_then(|position| i32::try_from(position).ok()).unwrap_or(-1)
     });
 }
 
@@ -580,7 +611,9 @@ fn open_document_at(window: &AppWindow, state: &SharedAppState, cache: &SharedVi
         Err(AppError::Pdf(pdf_core::PdfError::PasswordRequired)) => {
             prompt_for_password(window, state, path, false);
         }
-        Err(error) => window.set_status_text(error.to_string().into()),
+        Err(error) => window.notify_error(format!(
+            "{error}. Check that the file is still there and that it is a PDF."
+        )),
     }
 }
 
@@ -609,7 +642,7 @@ fn open_document_with_password(
         Err(error) => {
             window.set_password_prompt(false);
             state.borrow_mut().set_password_pending(None);
-            window.set_status_text(error.to_string().into());
+            window.notify_error(format!("Could not open the document: {error}"));
         }
     }
 }
@@ -681,7 +714,6 @@ fn install_document(
     state.borrow_mut().set_document(document);
     window.set_scroll_y(0.0);
     window.set_thumbs_scroll_y(0.0);
-    window.set_sidebar_tab(0);
     refresh_view(window, state, cache);
     refresh_thumbnails(window, state, cache);
     refresh_outline(window, state);
@@ -689,6 +721,10 @@ fn install_document(
     refresh_recent_files(window, state);
     refresh_batch_ui(window, state, cache);
     refresh_signatures(window, state);
+    window.notify("");
+    window.notify_error("");
+    window.invoke_offer_back("".into());
+    offer_ocr(window, state, cache);
 
     // List the form fields (positions + values) once, so the in-canvas
     // widgets can be built; overlay geometry is rebuilt with the view.
@@ -732,6 +768,25 @@ fn install_document(
     refresh_annotation_selection(window, state, cache);
 }
 
+/// Tells, once per document, that some pages are pictures of text.
+fn offer_ocr(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let state_ref = state.borrow();
+    let offer = match state_ref.document() {
+        Some(document) if document.image_only_count() > 0 => {
+            cache.borrow_mut().ocr_offered.insert(document.path().to_path_buf()).then(|| {
+                match document.image_only_count() {
+                    1 => "1 page is a scanned image: its text cannot be searched or selected.".to_owned(),
+                    count => format!(
+                        "{count} pages are scanned images: their text cannot be searched or selected."
+                    ),
+                }
+            })
+        }
+        _ => None,
+    };
+    window.set_ocr_notice(offer.unwrap_or_default().into());
+}
+
 /// Brings the rendering documents in line with the pending deletions: an
 /// annotation marked for removal is hidden (in this thread's document and
 /// the render thread's), one whose removal was undone is shown again, and
@@ -743,8 +798,14 @@ fn sync_hidden_annotations(state: &SharedAppState, cache: &SharedViewCache) -> b
     let Some(document) = state_ref.document() else {
         return false;
     };
-    let wanted: HashSet<pdf_core::AnnotationId> =
+    let mut wanted: HashSet<pdf_core::AnnotationId> =
         state_ref.pending_deleted_annotations().iter().copied().collect();
+    // The box being typed again stands in for the one in the file.
+    if let Some(TextBoxDraft { replaces: Some(AnnotationTarget::Existing(id)), .. }) =
+        &cache.borrow().text_box_editing
+    {
+        wanted.insert(*id);
+    }
     let mut cache_ref = cache.borrow_mut();
     let cache_ref = &mut *cache_ref;
     if wanted == cache_ref.hidden_annotations {
@@ -805,9 +866,6 @@ fn pick_annotation_at(window: &AppWindow, state: &SharedAppState, cache: &Shared
     };
     if changed {
         refresh_annotation_selection(window, state, cache);
-        if state.borrow().selected_annotation().is_some() {
-            window.set_status_text("Annotation selected — press Delete to remove it".into());
-        }
     }
 }
 
@@ -868,6 +926,10 @@ fn refresh_annotation_selection(window: &AppWindow, state: &SharedAppState, cach
         Some(pdf_core::AnnotationKind::Stamp) => (0, Vec::new(), -1),
         None => (0, Vec::new(), -1),
     };
+    if let Some(pdf_core::AnnotationKind::Markup(markup_kind)) = kind {
+        let index = MARKUP_KINDS.iter().position(|&known| known == markup_kind).unwrap_or(0);
+        window.set_annotation_markup_kind(i32::try_from(index).unwrap_or(0));
+    }
     window.set_annotation_kind(kind_index);
     window.set_annotation_palette(palette_model(&swatches));
     window.set_annotation_color_index(color_index);
@@ -882,6 +944,7 @@ fn refresh_annotation_selection(window: &AppWindow, state: &SharedAppState, cach
         .collect();
     window.set_resize_handles(ModelRc::from(Rc::new(VecModel::from(resize_handles))));
     window.set_annotation_selected(!rects.is_empty());
+    window.set_annotation_bounds(bounds_of(&rects));
     window.set_annotation_selection(ModelRc::from(Rc::new(VecModel::from(rects))));
     drop(state_ref);
     drop(cache_ref);
@@ -941,8 +1004,8 @@ fn text_box_move_pressed(window: &AppWindow, state: &SharedAppState, cache: &Sha
             })
     };
     if armed.is_none() {
-        window.set_status_text(
-            "This text box uses a font or characters that cannot be written on this computer: it can be deleted, not moved or edited".into(),
+        window.notify(
+            "This text box uses a font or characters that cannot be written on this computer: it can be deleted, not moved or edited",
         );
     }
     cache.borrow_mut().text_box_move = armed;
@@ -1128,8 +1191,8 @@ fn reedit_selected_text_box(window: &AppWindow, state: &SharedAppState, cache: &
         }
         let Some(free_text) = state_ref.free_text_of(target) else {
             drop(state_ref);
-            window.set_status_text(
-                "This text box uses a font or characters that cannot be written on this computer: it can be deleted, not moved or edited".into(),
+            window.notify(
+                "This text box uses a font or characters that cannot be written on this computer: it can be deleted, not moved or edited",
             );
             return;
         };
@@ -1157,9 +1220,9 @@ fn reedit_selected_text_box(window: &AppWindow, state: &SharedAppState, cache: &
     cache.borrow_mut().text_box_move = None;
     state.borrow_mut().clear_annotation_selection();
     refresh_annotation_selection(window, state, cache);
-    // Rebuilds the overlay without the box being edited and places the
-    // typing box over it.
-    rebuild_free_text_overlay(window, state, cache);
+    // Hides the box being edited, wherever it is, and places the typing box
+    // over it.
+    refresh_view(window, state, cache);
 }
 
 /// Rebuilds the signatures panel model + toolbar indicator from the open
@@ -1527,6 +1590,7 @@ fn stamp_pressed(window: &AppWindow, state: &SharedAppState, cache: &SharedViewC
             position,
             start: point,
             end: point,
+            closing: false,
         });
         cache_ref.text_box_move = grabbed;
     }
@@ -1557,7 +1621,7 @@ fn stamp_released(window: &AppWindow, state: &SharedAppState, cache: &SharedView
     rebuild_stamp_overlay(window, state, cache);
     refresh_annotation_selection(window, state, cache);
     refresh_edit_state(window, state);
-    window.set_status_text("Signature placed — drag it to move it, Delete removes it".into());
+    window.notify("Signature placed — drag it to move it, Delete removes it");
 }
 
 /// The stamp the current drag would place.
@@ -1880,7 +1944,7 @@ fn wire_password(window: &AppWindow, state: SharedAppState, cache: SharedViewCac
         });
         state.borrow_mut().set_password_pending(None);
         if let Some(name) = name {
-            window.set_status_text(format!("Opening {name} was cancelled").into());
+            window.notify(format!("Opening {name} was cancelled"));
         }
     });
 }
@@ -1934,10 +1998,10 @@ fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
                 if count > 0 {
                     scroll_to_current_hit(&window, &state_run, &cache_run);
                 } else if !query.is_empty() {
-                    window.set_search_status("0 hits".into());
+                    window.set_search_status("No matches".into());
                 }
             }
-            Err(error) => window.set_status_text(error.to_string().into()),
+            Err(error) => window.notify_error(format!("Could not search: {error}")),
         }
     });
 
@@ -2019,6 +2083,22 @@ fn wire_navigation(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         }
     });
 
+    let weak = window.as_weak();
+    let state_typed = state.clone();
+    let cache_typed = cache.clone();
+    window.on_page_entered(move |text| {
+        let Some(window) = weak.upgrade() else { return };
+        let count = state_typed.borrow().page_count();
+        match typed_page(&text, count) {
+            Some(page) => {
+                state_typed.borrow_mut().set_current_page(page);
+                page_changed(&window, &state_typed, &cache_typed);
+            }
+            None if count == 1 => window.notify("This document has only one page."),
+            None => window.notify(format!("There is no page “{}”. Type a number from 1 to {count}.", text.trim())),
+        }
+    });
+
     // Home / End: the first and last page of the pending view.
     for last in [false, true] {
         let weak = window.as_weak();
@@ -2049,6 +2129,11 @@ fn wire_navigation(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             window.on_first_page_requested(jump);
         }
     }
+}
+
+/// The page asked for in the page field, 0-based, when there is such a page.
+fn typed_page(text: &str, page_count: usize) -> Option<usize> {
+    text.trim().parse::<usize>().ok().filter(|page| (1..=page_count).contains(page)).map(|page| page - 1)
 }
 
 /// After prev/next: presenting shows the new page directly; otherwise the
@@ -2143,6 +2228,16 @@ fn wire_zoom(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
         };
         window.set_scroll_y(-target as f32);
         render_visible(&window, &state_wheel, &cache_wheel);
+    });
+
+    let weak = window.as_weak();
+    let state_to = state.clone();
+    let cache_to = cache.clone();
+    window.on_zoom_to_requested(move |percent| {
+        let Some(window) = weak.upgrade() else { return };
+        state_to.borrow_mut().set_zoom_mode(ZoomMode::Manual(f64::from(percent) / 100.0));
+        refresh_view(&window, &state_to, &cache_to);
+        scroll_to_current_page(&window, &state_to, &cache_to);
     });
 
     let weak = window.as_weak();
@@ -2331,7 +2426,7 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             organizer_page_set_changed(&window, &state, &cache);
         }
         refresh_form_widgets(&window, &state, &cache);
-        window.set_status_text("Undid the last edit".into());
+        window.notify("Undid the last edit");
         window.invoke_focus_document();
     });
 }
@@ -2350,7 +2445,7 @@ fn wire_redo(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
             organizer_page_set_changed(&window, &state, &cache);
         }
         refresh_form_widgets(&window, &state, &cache);
-        window.set_status_text("Redid the last undone edit".into());
+        window.notify("Redid the last undone edit");
         window.invoke_focus_document();
     });
 }
@@ -2573,9 +2668,10 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         // A press anywhere on the page finishes the box being typed. (The
         // typing box also commits when it loses the focus, but that
         // notification arrives after this press has been handled.)
+        let typing = cache_start.borrow().text_box_editing.is_some();
         commit_text_box(&window, &state_start, &cache_start);
         if state_start.borrow().tool() == Tool::TextBox {
-            text_box_pressed(&window, &state_start, &cache_start, x, y);
+            text_box_pressed(&window, &state_start, &cache_start, x, y, typing);
             return;
         }
         // The handles of what is selected come before anything under them.
@@ -2723,7 +2819,7 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         };
         let (page, start, end) = mapped;
         if let Err(error) = state_drag.borrow_mut().update_selection(page, start, end) {
-            window.set_status_text(error.to_string().into());
+            window.notify_error(error.to_string());
             return;
         }
         rebuild_selection_overlay(&window, &state_drag, &cache_drag);
@@ -2739,9 +2835,9 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             None => return,
         };
         match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text)) {
-            Ok(()) => window.set_status_text("Copied selection to clipboard".into()),
+            Ok(()) => window.notify("Copied selection to clipboard"),
             Err(error) => {
-                window.set_status_text(format!("Could not copy: {error}").into());
+                window.notify_error(format!("Could not copy: {error}"));
             }
         }
     });
@@ -2833,16 +2929,24 @@ fn text_box_point(
     Some((position, original, point))
 }
 
-/// Text-box tool, press: finish the box being typed (if any) and start
-/// dragging out a new one on the page under the pointer.
-fn text_box_pressed(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, x: f64, y: f64) {
-    commit_text_box(window, state, cache);
+/// Text-box tool, press: start dragging out a new box on the page under the
+/// pointer. `closing`: the press has just finished another box, so only a
+/// drag, not a click, makes a new one.
+fn text_box_pressed(
+    window: &AppWindow,
+    state: &SharedAppState,
+    cache: &SharedViewCache,
+    x: f64,
+    y: f64,
+    closing: bool,
+) {
     let pressed = text_box_point(window, &state.borrow(), &cache.borrow(), None, x, y);
     cache.borrow_mut().text_box_drag = pressed.map(|(position, page, point)| TextBoxDrag {
         page,
         position,
         start: point,
         end: point,
+        closing,
     });
 }
 
@@ -2881,6 +2985,9 @@ fn text_box_released(window: &AppWindow, state: &SharedAppState, cache: &SharedV
     let Some(drag) = cache.borrow_mut().text_box_drag.take() else {
         return;
     };
+    if drag.closing && is_text_box_click(drag.start, drag.end) {
+        return;
+    }
     let draft = {
         let state_ref = state.borrow();
         let Some(page_size) = state_ref
@@ -3113,11 +3220,10 @@ fn commit_text_box(window: &AppWindow, state: &SharedAppState, cache: &SharedVie
     // hidden natively as well as drawn as a pending one.
     refresh_view(window, state, cache);
     if let Some((font, characters)) = lacking.first() {
-        window.set_status_text(
+        window.notify(
             format!(
                 "{font} cannot draw “{characters}”: replaced with \"?\" — choose another font for it"
-            )
-            .into(),
+            ),
         );
     }
 }
@@ -3293,20 +3399,83 @@ fn palette_model(colors: &[pdf_core::Rgb]) -> ModelRc<PaletteColor> {
 }
 
 /// Applies the saved theme and wires View ▸ Theme.
-pub fn wire_theme(window: &AppWindow, mut settings: InterfaceSettings) {
+pub fn wire_interface(window: &AppWindow, settings: InterfaceSettings) {
     show_theme(window, settings.theme());
+    let panel = settings.panel();
+    window.set_panel_shown(panel.shown);
+    window.set_panel_width(panel.width as f32);
+    window.set_sidebar_tab(panel.tab as i32);
+
+    let settings = Rc::new(RefCell::new(settings));
     let weak = window.as_weak();
+    let settings_theme = settings.clone();
     window.on_theme_selected(move |index| {
         let Some(window) = weak.upgrade() else { return };
         let chosen = usize::try_from(index)
             .ok()
             .and_then(|index| ThemeChoice::ALL.get(index).copied())
             .unwrap_or_default();
-        if let Err(error) = settings.set_theme(chosen) {
+        if let Err(error) = settings_theme.borrow_mut().set_theme(chosen) {
             eprintln!("could not save the interface settings: {error}");
         }
         show_theme(&window, chosen);
     });
+
+    let weak = window.as_weak();
+    window.on_panel_changed(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let panel = SidePanel {
+            shown: window.get_panel_shown(),
+            width: window.get_panel_width().round() as u32,
+            tab: u32::try_from(window.get_sidebar_tab()).unwrap_or(0),
+        };
+        if let Err(error) = settings.borrow_mut().set_panel(panel) {
+            eprintln!("could not save the interface settings: {error}");
+        }
+    });
+}
+
+/// File ▸ Properties, and About's version.
+fn wire_properties(window: &AppWindow, state: SharedAppState) {
+    window.set_app_version(env!("CARGO_PKG_VERSION").into());
+    let weak = window.as_weak();
+    let state_show = state.clone();
+    window.on_properties_requested(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let state_ref = state_show.borrow();
+        let Some(document) = state_ref.document() else { return };
+        let folder = document.path().parent().unwrap_or(document.path());
+        window.set_properties_folder(folder.display().to_string().into());
+        window.set_properties_size(
+            std::fs::metadata(document.path())
+                .map_or_else(|_| "Unknown: the file is not there any more".to_owned(), |file| file_size(file.len()))
+                .into(),
+        );
+        window.set_properties_message("".into());
+        window.set_info_dialog(1);
+    });
+
+    let weak = window.as_weak();
+    window.on_open_folder_requested(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let state_ref = state.borrow();
+        let Some(folder) = state_ref.document().and_then(|document| document.path().parent()) else {
+            return;
+        };
+        if let Err(error) = crate::links::open_folder(folder) {
+            window.set_properties_message(format!("Could not open the folder: {error}").into());
+        }
+    });
+}
+
+/// A file's size the way people read it.
+fn file_size(bytes: u64) -> String {
+    let kilobytes = bytes as f64 / 1000.0;
+    if kilobytes < 1000.0 {
+        format!("{kilobytes:.1} kB")
+    } else {
+        format!("{:.1} MB", kilobytes / 1000.0)
+    }
 }
 
 fn show_theme(window: &AppWindow, theme: ThemeChoice) {
@@ -3340,7 +3509,7 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             return;
         }
         refresh_view(&window, &state_delete, &cache_delete);
-        window.set_status_text("Annotation removed (Ctrl+Z brings it back)".into());
+        window.notify("Annotation removed (Ctrl+Z brings it back)");
     });
 
     // Pointer moved over the page with the Select tool: tell the canvas
@@ -3440,6 +3609,31 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         let Some(color) = color else { return };
         if state_color.borrow_mut().recolor_selected_markup(color) {
             refresh_view(&window, &state_color, &cache_color);
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_kind = state.clone();
+    let cache_kind = cache.clone();
+    window.on_annotation_markup_kind_selected(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        let Some(&kind) = usize::try_from(index).ok().and_then(|index| MARKUP_KINDS.get(index)) else {
+            return;
+        };
+        if state_kind.borrow_mut().change_selected_markup_kind(kind) {
+            refresh_view(&window, &state_kind, &cache_kind);
+        }
+    });
+
+    // Right click: with nothing selected, the annotation there is.
+    let weak = window.as_weak();
+    let state_pick = state.clone();
+    let cache_pick = cache.clone();
+    window.on_context_pick(move |x, y| {
+        let Some(window) = weak.upgrade() else { return };
+        clear_link_hover(&window, &cache_pick);
+        if state_pick.borrow().selection().is_none() && state_pick.borrow().tool() == Tool::SelectText {
+            pick_annotation_at(&window, &state_pick, &cache_pick, f64::from(x), f64::from(y));
         }
     });
 
@@ -3552,7 +3746,7 @@ fn restyle_text_box(
     }
     refresh_text_box_settings(window, state, cache);
     if let Ok(Some(message)) | Err(message) = outcome {
-        window.set_status_text(message.into());
+        window.notify(message);
     }
 }
 
@@ -3724,6 +3918,22 @@ fn text_span(anchor: usize, cursor: usize) -> TextSpan {
     TextSpan { anchor: layout_offset(anchor), cursor: layout_offset(cursor) }
 }
 
+/// The rectangle around all of them.
+fn bounds_of(rects: &[SelectionRect]) -> SelectionRect {
+    let Some((first, rest)) = rects.split_first() else {
+        return SelectionRect::default();
+    };
+    rest.iter().fold(first.clone(), |all, rect| {
+        let (x, y) = (all.x.min(rect.x), all.y.min(rect.y));
+        SelectionRect {
+            x,
+            y,
+            width: (all.x + all.width).max(rect.x + rect.width) - x,
+            height: (all.y + all.height).max(rect.y + rect.height) - y,
+        }
+    })
+}
+
 /// Recomputes the selection overlay model at the current scale.
 fn rebuild_selection_overlay(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     let state_ref = state.borrow();
@@ -3761,6 +3971,7 @@ fn rebuild_selection_overlay(window: &AppWindow, state: &SharedAppState, cache: 
         _ => Vec::new(),
     };
     // Drives the toolbar's "Highlight" enablement.
+    window.set_selection_bounds(bounds_of(&rects));
     window.set_selection_active(!rects.is_empty());
     window.set_selection_rects(ModelRc::from(Rc::new(VecModel::from(rects))));
 }
@@ -3983,9 +4194,11 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                 state_save.borrow_mut().set_current_page(position);
                 scroll_to_current_page(&window, &state_save, &cache_save);
                 update_current_page_indicator(&window, &state_save, &cache_save);
-                window.set_status_text(format!("Saved to {}", source.display()).into());
+                window.notify(format!("Saved to {}", source.display()));
             }
-            Err(error) => window.set_status_text(error.into()),
+            Err(error) => window.notify_error(format!(
+                "Could not save: {error}. Your changes are still here: try Save As…, in another folder."
+            )),
         }
     });
 
@@ -4029,6 +4242,21 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         rebuild_selection_overlay(&window, &state_mark, &cache_mark);
         rebuild_pending_highlights(&window, &state_mark, &cache_mark);
         refresh_edit_state(&window, &state_mark);
+    });
+
+    let weak = window.as_weak();
+    let state_kind = state.clone();
+    let cache_kind = cache.clone();
+    window.on_mark_requested(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        let Some(&kind) = usize::try_from(index).ok().and_then(|index| MARKUP_KINDS.get(index)) else {
+            return;
+        };
+        if state_kind.borrow_mut().mark_current_selection(kind) {
+            rebuild_selection_overlay(&window, &state_kind, &cache_kind);
+            rebuild_pending_highlights(&window, &state_kind, &cache_kind);
+            refresh_edit_state(&window, &state_kind);
+        }
     });
 
     // Toolbar "Save As…" / Ctrl+Shift+S: write a copy with the pending edits
@@ -4138,11 +4366,11 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                     // Continue reading in the saved copy: both edits show
                     // natively there, and the pending state resets.
                     open_document_at(&window, &state, &cache, picked.path());
-                    window.set_status_text(
-                        format!("Saved {what} to {}", picked.path().display()).into(),
+                    window.notify(
+                        format!("Saved {what} to {}", picked.path().display()),
                     );
                 }
-                Err(error) => window.set_status_text(error.to_string().into()),
+                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4212,10 +4440,10 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                 })
             };
             match result {
-                Ok((width, height)) => window.set_status_text(
-                    format!("Saved the {width}x{height} image to {}", target.display()).into(),
+                Ok((width, height)) => window.notify(
+                    format!("Saved the {width}x{height} image to {}", target.display()),
                 ),
-                Err(error) => window.set_status_text(error.to_string().into()),
+                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4287,8 +4515,8 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             });
             refresh_edit_state(&window, &state);
             refresh_view(&window, &state, &cache);
-            window.set_status_text(
-                format!("{name} will replace the picture — Save writes it").into(),
+            window.notify(
+                format!("{name} will replace the picture — Save writes it"),
             );
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4486,14 +4714,13 @@ fn wire_print(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
         let job = async move {
             let outcome = crate::print::print(request).await;
             let Some(window) = weak.upgrade() else { return };
-            let status = match outcome {
+            match outcome {
                 Ok(crate::print::PrintOutcome::Sent { what }) => {
-                    format!("Sent {what} to the printer")
+                    window.notify(format!("Sent {what} to the printer"));
                 }
-                Ok(crate::print::PrintOutcome::Cancelled) => "Printing cancelled".to_owned(),
-                Err(error) => error.to_string(),
-            };
-            window.set_status_text(status.into());
+                Ok(crate::print::PrintOutcome::Cancelled) => {}
+                Err(error) => window.notify_error(error.to_string()),
+            }
         };
         if let Err(error) = slint::spawn_local(job) {
             eprintln!("failed to spawn print task: {error}");
@@ -4558,7 +4785,7 @@ fn wire_close(window: &AppWindow, state: SharedAppState) {
             Ok(_) => {
                 let _ = window.hide();
             }
-            Err(error) => window.set_status_text(format!("Not closed — {error}").into()),
+            Err(error) => window.notify_error(format!("Not closed, because the changes could not be saved: {error}. Try Save As…")),
         }
     });
 
@@ -4595,7 +4822,7 @@ fn wire_close(window: &AppWindow, state: SharedAppState) {
                 Ok(()) => {
                     let _ = window.hide();
                 }
-                Err(error) => window.set_status_text(error.to_string().into()),
+                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4651,10 +4878,10 @@ fn wire_extract(window: &AppWindow, state: SharedAppState) {
                 ..pdf_write::Edits::default()
             };
             match pdf_write::save_with_edits(&source, picked.path(), &edits) {
-                Ok(()) => window.set_status_text(
-                    format!("Extracted page {label} to {}", picked.path().display()).into(),
+                Ok(()) => window.notify(
+                    format!("Extracted page {label} to {}", picked.path().display()),
                 ),
-                Err(error) => window.set_status_text(error.to_string().into()),
+                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4798,10 +5025,10 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
                 return; // dialog cancelled, or window already closed
             };
             match pdf_write::save_encrypted(&source, picked.path(), &edits, &encryption) {
-                Ok(()) => window.set_status_text(
-                    format!("Saved protected copy to {}", picked.path().display()).into(),
+                Ok(()) => window.notify(
+                    format!("Saved protected copy to {}", picked.path().display()),
                 ),
-                Err(error) => window.set_status_text(error.to_string().into()),
+                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4811,120 +5038,27 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
 }
 
 fn wire_ocr(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
-    // Toolbar "OCR" (shown on image-only pages): rasterize the current
-    // page, recognize it, and stage the text layer for "Save As…".
-    // Synchronous on the UI thread (~a second at 300 dpi) — "OCR all"
-    // below is the asynchronous path.
+    // The page in view, or every page still lacking a text layer.
     let weak = window.as_weak();
-    let state_recognize = state.clone();
-    let cache_recognize = cache.clone();
+    let state_page = state.clone();
+    let cache_page = cache.clone();
     window.on_ocr_requested(move || {
         let Some(window) = weak.upgrade() else { return };
-        if cache_recognize.borrow().batch_ocr.is_some() {
-            return; // the running batch will cover this page
-        }
-        let scale = OCR_DPI / 72.0;
-        let rendered = {
-            let state_ref = state_recognize.borrow();
-            let Some(document) = state_ref.document() else { return };
-            let original = state_ref.original_page(state_ref.current_page());
-            if !document.is_image_only(original) || state_ref.has_ocr_text_for(original) {
-                return;
-            }
-            // Page space, no view rotation: the layer must use the same
-            // coordinates as the page's own content.
-            match document.render_page(original, scale, Rotation::R0) {
-                Ok(page) => (original, page, state_ref.ocr_languages().spec()),
-                Err(error) => {
-                    window.set_status_text(error.to_string().into());
-                    return;
-                }
-            }
+        let page = {
+            let state_ref = state_page.borrow();
+            let current = state_ref.original_page(state_ref.current_page());
+            state_ref.ocr_candidates().into_iter().filter(|&page| page == current).collect()
         };
-        let (original, page, spec) = rendered;
-
-        let words = match pdf_ocr::recognize(&page, scale, &spec) {
-            // A selected pack may be broken or gone; plain English beats
-            // failing outright.
-            Err(pdf_ocr::OcrError::Init { .. }) if spec != "eng" => {
-                pdf_ocr::recognize(&page, scale, "eng")
-            }
-            result => result,
-        };
-        match words {
-            Ok(words) if words.is_empty() => {
-                window.set_status_text("OCR found no readable text on this page".into());
-            }
-            Ok(words) => {
-                let count = words.len();
-                state_recognize.borrow_mut().add_ocr_text(pdf_core::PageText {
-                    page: original,
-                    words,
-                });
-                window.set_current_ocr_done(true);
-                refresh_batch_ui(&window, &state_recognize, &cache_recognize);
-                window.set_status_text(
-                    format!(
-                        "Recognized {count} word(s) — Save As… writes the searchable copy"
-                    )
-                    .into(),
-                );
-            }
-            Err(error) => window.set_status_text(error.to_string().into()),
-        }
+        start_ocr(&window, &state_page, &cache_page, page);
     });
 
-    // Toolbar "OCR all": recognize every page still lacking a text
-    // layer. See [`BatchOcr`] for the threading model; between pages the
-    // UI stays live (modulo the per-page rasterization hitch).
     let weak = window.as_weak();
     let state_batch = state.clone();
     let cache_batch = cache.clone();
     window.on_ocr_batch_requested(move || {
         let Some(window) = weak.upgrade() else { return };
-        if cache_batch.borrow().batch_ocr.is_some() {
-            return; // one batch at a time
-        }
-        let (candidates, spec) = {
-            let state_ref = state_batch.borrow();
-            (state_ref.ocr_candidates(), state_ref.ocr_languages().spec())
-        };
-        if candidates.is_empty() {
-            return;
-        }
-        let (sender, receiver) = mpsc::channel();
-        let mut batch = BatchOcr {
-            total: candidates.len(),
-            queue: candidates.into(),
-            done: 0,
-            words: 0,
-            skipped: 0,
-            spec,
-            sender,
-            receiver,
-            poll: Timer::default(),
-        };
-        // The cache owns the timer (through the batch), so the poll
-        // closure holds it weakly — same no-cycle rule as the debounce
-        // timers.
-        let poll_window = window.as_weak();
-        let poll_state = state_batch.clone();
-        let poll_cache = Rc::downgrade(&cache_batch);
-        batch
-            .poll
-            .start(TimerMode::Repeated, BATCH_OCR_POLL, move || {
-                let (Some(window), Some(cache)) = (poll_window.upgrade(), poll_cache.upgrade())
-                else {
-                    return;
-                };
-                poll_batch_results(&window, &poll_state, &cache);
-            });
-        window.set_status_text(
-            format!("Running OCR on {} page(s)…", batch.total).into(),
-        );
-        dispatch_next_batch_page(&state_batch, &mut batch);
-        cache_batch.borrow_mut().batch_ocr = Some(batch);
-        refresh_batch_ui(&window, &state_batch, &cache_batch);
+        let candidates = state_batch.borrow().ocr_candidates();
+        start_ocr(&window, &state_batch, &cache_batch, candidates);
     });
 
     // Toolbar "Cancel" while a batch runs: drop the job. Pages already
@@ -4938,8 +5072,8 @@ fn wire_ocr(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
         if cache_cancel.borrow_mut().batch_ocr.take().is_none() {
             return;
         }
-        window.set_status_text(
-            "OCR cancelled — pages already recognized stay staged for Save As…".into(),
+        window.notify(
+            "Recognition cancelled. The pages already recognized are kept.",
         );
         refresh_batch_ui(&window, &state_cancel, &cache_cancel);
     });
@@ -4952,6 +5086,40 @@ fn wire_ocr(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
         state.borrow_mut().toggle_ocr_language(&code);
         refresh_ocr_languages(&window, &state);
     });
+}
+
+/// Starts recognizing those pages, unless a recognition is under way. See
+/// [`BatchOcr`] for the threading model; between pages the UI stays live
+/// (modulo the per-page rasterization hitch).
+fn start_ocr(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, pages: Vec<usize>) {
+    if pages.is_empty() || cache.borrow().batch_ocr.is_some() {
+        return;
+    }
+    let (sender, receiver) = mpsc::channel();
+    let mut batch = BatchOcr {
+        total: pages.len(),
+        queue: pages.into(),
+        done: 0,
+        words: 0,
+        skipped: 0,
+        spec: state.borrow().ocr_languages().spec(),
+        sender,
+        receiver,
+        poll: Timer::default(),
+    };
+    // The cache owns the timer (through the batch), so the poll closure holds
+    // it weakly — same no-cycle rule as the debounce timers.
+    let poll_window = window.as_weak();
+    let poll_state = state.clone();
+    let poll_cache = Rc::downgrade(cache);
+    batch.poll.start(TimerMode::Repeated, BATCH_OCR_POLL, move || {
+        if let (Some(window), Some(cache)) = (poll_window.upgrade(), poll_cache.upgrade()) {
+            poll_batch_results(&window, &poll_state, &cache);
+        }
+    });
+    dispatch_next_batch_page(state, &mut batch);
+    cache.borrow_mut().batch_ocr = Some(batch);
+    refresh_batch_ui(window, state, cache);
 }
 
 /// Rasterizes the next queued page (UI thread — Poppler) and hands the
@@ -5042,21 +5210,16 @@ fn poll_batch_results(window: &AppWindow, state: &SharedAppState, cache: &Shared
     }
 
     let finished = batch.done >= batch.total;
-    let summary = format!(
-        "OCR finished: {} word(s) on {} page(s){}{}",
-        batch.words,
-        batch.total - batch.skipped,
-        if batch.skipped > 0 {
-            format!(", {} page(s) skipped", batch.skipped)
-        } else {
-            String::new()
-        },
-        if batch.words > 0 {
-            " — Save As… writes the searchable copy"
-        } else {
-            ""
-        },
-    );
+    let summary = match (batch.words, batch.total - batch.skipped) {
+        (0, _) => "No readable text was found.".to_owned(),
+        (words, pages) => format!(
+            "Recognized {words} word(s) on {pages} page(s){}. Save to keep them.",
+            match batch.skipped {
+                0 => String::new(),
+                skipped => format!("; {skipped} had no readable text"),
+            }
+        ),
+    };
     cache.borrow_mut().batch_ocr = (!finished).then_some(batch);
 
     // Staged layers changed: sync Save As…, the current page's OCR ✓ and
@@ -5064,7 +5227,7 @@ fn poll_batch_results(window: &AppWindow, state: &SharedAppState, cache: &Shared
     update_current_page_indicator(window, state, cache);
     refresh_batch_ui(window, state, cache);
     if finished {
-        window.set_status_text(summary.into());
+        window.notify(summary);
     }
 }
 
@@ -5077,7 +5240,11 @@ fn refresh_batch_ui(window: &AppWindow, state: &SharedAppState, cache: &SharedVi
         Some(batch) => {
             window.set_ocr_batch_running(true);
             window
-                .set_ocr_batch_progress(format!("{} / {}", batch.done, batch.total).into());
+                .set_ocr_batch_progress(
+                    format!("Recognizing text: page {} of {}", (batch.done + 1).min(batch.total), batch.total)
+                        .into(),
+                );
+            window.set_ocr_batch_fraction(batch.done as f32 / batch.total.max(1) as f32);
         }
         None => {
             window.set_ocr_batch_running(false);
@@ -5099,7 +5266,6 @@ fn refresh_ocr_languages(window: &AppWindow, state: &SharedAppState) {
             selected: languages.is_selected(code),
         })
         .collect();
-    window.set_ocr_language_spec(languages.spec().into());
     window.set_ocr_languages(ModelRc::from(Rc::new(VecModel::from(rows))));
 }
 
@@ -5185,15 +5351,14 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
                 Ok(()) => {
                     // Continue reading in the merged result.
                     open_document_at(&window, &state, &cache, target.path());
-                    window.set_status_text(
+                    window.notify(
                         format!(
                             "Merged {count} file(s) into {}",
                             target.path().display()
-                        )
-                        .into(),
+                        ),
                     );
                 }
-                Err(error) => window.set_status_text(error.to_string().into()),
+                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -5256,10 +5421,10 @@ fn wire_export(window: &AppWindow, state: SharedAppState) {
                     .and_then(|rendered| export::export_page(rendered, &target, format))
             };
             match result {
-                Ok(()) => window.set_status_text(
-                    format!("Exported page {label} to {}", target.display()).into(),
+                Ok(()) => window.notify(
+                    format!("Exported page {label} to {}", target.display()),
                 ),
-                Err(error) => window.set_status_text(error.to_string().into()),
+                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -5548,7 +5713,7 @@ fn update_presentation_page(window: &AppWindow, state: &SharedAppState) {
             );
             window.set_presentation_image(Image::from_rgba8(buffer));
         }
-        Err(error) => window.set_status_text(error.to_string().into()),
+        Err(error) => window.notify_error(format!("Could not draw this page: {error}")),
     }
 }
 
@@ -5714,8 +5879,8 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             return;
         }
         organizer_page_set_changed(&window, &state_delete, &cache_delete);
-        window.set_status_text(
-            format!("Removed {deleted} page(s) from the view — Save As… writes the result").into(),
+        window.notify(
+            format!("Removed {deleted} page(s) from the view. Save writes the result."),
         );
     });
 
@@ -5780,10 +5945,10 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState) {
                 ..pdf_write::Edits::default()
             };
             match pdf_write::save_with_edits(&source, picked.path(), &edits) {
-                Ok(()) => window.set_status_text(
-                    format!("Extracted {count} page(s) to {}", picked.path().display()).into(),
+                Ok(()) => window.notify(
+                    format!("Extracted {count} page(s) to {}", picked.path().display()),
                 ),
-                Err(error) => window.set_status_text(error.to_string().into()),
+                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -5989,7 +6154,7 @@ fn deliver_renders(window: &AppWindow, cache: &SharedViewCache) {
         let page = match result {
             Ok(page) => page,
             Err(error) => {
-                window.set_status_text(error.into());
+                window.notify_error(format!("Could not draw a page: {error}"));
                 continue;
             }
         };
@@ -6155,7 +6320,7 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
             Ok(Some(scale)) => scale,
             Ok(None) => return,
             Err(error) => {
-                window.set_status_text(error.to_string().into());
+                window.notify_error(error.to_string());
                 return;
             }
         };
@@ -6207,15 +6372,6 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
         window.set_can_undo(state_ref.can_undo());
         window.set_can_redo(state_ref.can_redo());
         window.set_has_unsaved_edits(state_ref.has_unsaved_edits());
-        // Scanned documents announce their OCR candidates up front.
-        let status = match document.image_only_count() {
-            0 => document.path().display().to_string(),
-            count => format!(
-                "{} — {count} page(s) without a text layer (OCR candidates)",
-                document.path().display()
-            ),
-        };
-        window.set_status_text(status.into());
     }
     // Pending annotation deletions (and their undo) show by hiding the
     // annotation natively; the affected pages are re-rendered below.
@@ -6429,12 +6585,12 @@ fn refresh_thumbnails(window: &AppWindow, state: &SharedAppState, cache: &Shared
         // Display order (like the canvas) with rotated sizes — sideways
         // rotations change the aspect ratio, so the column is rebuilt on
         // rotation and order changes too.
-        let slots: Vec<PageSlot> = state_ref
+        let mut slots: Vec<PageSlot> = state_ref
             .display_page_sizes()
             .iter()
             .enumerate()
             .map(|(index, &(width, height))| PageSlot {
-                // The sidebar lays thumbnails out itself; x/y are unused.
+                // The panel centres them; `y` follows below.
                 x: 0.0,
                 y: 0.0,
                 width: THUMBNAIL_WIDTH as f32,
@@ -6447,9 +6603,14 @@ fn refresh_thumbnails(window: &AppWindow, state: &SharedAppState, cache: &Shared
         // change (moves and deletions alike).
         window.set_reordered(state_ref.pages_edited());
         cache_ref.thumb_layout = PageLayout::from_heights(
-            slots.iter().map(|slot| slot.height as f64),
+            slots.iter().map(|slot| f64::from(slot.height) + THUMBNAIL_LABEL),
             PAGE_SPACING,
         );
+        for (index, slot) in slots.iter_mut().enumerate() {
+            // On a whole pixel, like the pages.
+            slot.y = ((cache_ref.thumb_layout.offset_of(index) * pixel_ratio).round() / pixel_ratio) as f32;
+        }
+        window.set_thumbnails_height(cache_ref.thumb_layout.total_height() as f32);
         cache_ref.thumbs.set_vec(slots);
     }
     render_visible_thumbnails(window, state, cache);
@@ -6811,18 +6972,18 @@ fn follow_link(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCac
         }
         pdf_core::LinkTarget::Uri(uri) => match crate::links::openable_uri(uri) {
             Ok(uri) => match crate::links::open_uri(uri) {
-                Ok(()) => window.set_status_text(format!("Opening {uri}").into()),
-                Err(error) => window.set_status_text(
-                    format!("Could not open {uri}: {error} (is a web browser set up?)").into(),
+                Ok(()) => window.notify(format!("Opening {uri}")),
+                Err(error) => window.notify_error(
+                    format!("Could not open {uri}: {error} (is a web browser set up?)"),
                 ),
             },
-            Err(reason) => window.set_status_text(format!("Not opening this link: {reason}").into()),
+            Err(reason) => window.notify(format!("Not opening this link: {reason}")),
         },
-        pdf_core::LinkTarget::Unresolved(name) => window.set_status_text(
-            format!("This link leads nowhere: its destination \"{name}\" is not in the document").into(),
+        pdf_core::LinkTarget::Unresolved(name) => window.notify(
+            format!("This link leads nowhere: its destination \"{name}\" is not in the document"),
         ),
         pdf_core::LinkTarget::Other => {
-            window.set_status_text("This link's action is not supported yet".into());
+            window.notify("This link's action is not supported yet");
         }
     }
 }
@@ -6842,7 +7003,7 @@ fn jump_to_link_destination(
         let (Some(document), Some(position)) = (state_ref.document(), state_ref.order_position(page)) else {
             drop(cache_ref);
             drop(state_ref);
-            window.set_status_text("That link leads to a page that has been deleted".into());
+            window.notify("That link leads to a page that has been deleted");
             return;
         };
         let Ok(page_size) = document.page_size(page) else { return };
@@ -6858,6 +7019,9 @@ fn jump_to_link_destination(
     };
 
     if let Some(here) = view_anchor(window, state, cache) {
+        if let Some(from) = state.borrow().order_position(here.page) {
+            window.invoke_offer_back(format!("Back to page {}", from + 1).into());
+        }
         let mut cache_ref = cache.borrow_mut();
         cache_ref.link_back.push(here);
         if cache_ref.link_back.len() > MAX_LINK_HISTORY {
@@ -6925,6 +7089,7 @@ fn scroll_view_to(window: &AppWindow, state: &SharedAppState, cache: &SharedView
 
 /// Alt+Left / Alt+Right: the previous / next place in the link history.
 fn step_link_history(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, forward: bool) {
+    window.invoke_offer_back("".into());
     loop {
         let entry = {
             let mut cache_ref = cache.borrow_mut();
@@ -6994,6 +7159,33 @@ mod tests {
 
     fn set(slots: &[usize]) -> HashSet<usize> {
         slots.iter().copied().collect()
+    }
+
+    #[test]
+    fn the_page_field_takes_only_pages_of_the_document() {
+        assert_eq!(typed_page(" 12 ", 40), Some(11));
+        assert_eq!(typed_page("1", 40), Some(0));
+        assert_eq!(typed_page("40", 40), Some(39));
+        for wrong in ["", "0", "41", "-1", "1.5", "two"] {
+            assert_eq!(typed_page(wrong, 40), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn file_sizes_are_readable() {
+        assert_eq!(file_size(512), "0.5 kB");
+        assert_eq!(file_size(12_040), "12.0 kB");
+        assert_eq!(file_size(20_500_000), "20.5 MB");
+    }
+
+    #[test]
+    fn the_bounds_hold_every_rectangle() {
+        let rect = |x, y, width, height| SelectionRect { x, y, width, height };
+        assert_eq!(bounds_of(&[]), SelectionRect::default());
+        assert_eq!(
+            bounds_of(&[rect(10.0, 20.0, 30.0, 5.0), rect(5.0, 30.0, 10.0, 8.0)]),
+            rect(5.0, 20.0, 35.0, 18.0),
+        );
     }
 
     #[test]

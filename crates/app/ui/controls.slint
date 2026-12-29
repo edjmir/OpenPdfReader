@@ -52,16 +52,16 @@ component Tip inherits Rectangle {
 }
 
 // Clicks, keyboard and focus of a button; the look is up to the user of it.
-component Pressable inherits Rectangle {
+export component Pressable inherits Rectangle {
     in property <bool> enabled: true;
-    // `false` for the controls of the box being typed, which closes when
-    // its input loses the focus. A click never takes the focus.
+    // Whether Tab stops here. A click never takes the focus.
     in property <bool> focusable: true;
     in property <length> ring-radius: Theme.radius;
     // Name and shortcut, shown when the pointer rests on it.
     in property <string> tip;
     out property <bool> has-hover: touch.has-hover;
     out property <bool> pressed: touch.pressed;
+    out property <bool> has-focus: focus.has-focus;
     callback clicked();
 
     accessible-role: button;
@@ -242,28 +242,75 @@ export component ActiveColorName inherits Text {
     vertical-alignment: center;
 }
 
-// A tab of the side panel.
+// A tab of the side panel: its name, or an icon when the names do not fit.
 export component Tab inherits Pressable {
     in property <image> icon;
+    in property <string> text;
+    in property <bool> as-icon: false;
     in property <bool> active: false;
 
     accessible-role: tab;
-    accessible-label: root.tip;
+    accessible-label: root.text;
     accessible-item-selected: root.active;
 
+    tip: root.as-icon ? root.text : "";
     height: Theme.control-size;
+    min-width: root.as-icon ? Theme.control-size : name.preferred-width + 8px;
     horizontal-stretch: 1;
     border-radius: Theme.radius;
     background: root.has-hover ? Theme.hover : transparent;
 
-    Icon {
+    if root.as-icon: Icon {
         source: root.icon;
         tint: root.active ? Theme.text : Theme.text-secondary;
+    }
+    name := Text {
+        visible: !root.as-icon;
+        text: root.text;
+        color: root.active ? Theme.text : Theme.text-secondary;
+        font-size: Theme.tab-text-size;
+        font-weight: root.active ? Theme.strong : 400;
+        accessible-role: none;
     }
     if root.active: Rectangle {
         y: parent.height - 2px;
         height: 2px;
         background: Theme.accent;
+    }
+}
+
+// One of several, with its text.
+export component RadioRow inherits Pressable {
+    in property <string> text;
+    in property <bool> active;
+
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    min-height: 26px;
+    vertical-stretch: 0;
+
+    HorizontalLayout {
+        spacing: 12px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            horizontal-stretch: 0;
+            border-radius: 9px;
+            border-width: root.active ? 5px : 1px;
+            border-color: root.active ? Theme.accent : Theme.control-border;
+            background: root.active ? Theme.on-accent : (root.has-hover ? Theme.hover : Theme.field);
+        }
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
     }
 }
 

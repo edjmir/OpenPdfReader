@@ -151,6 +151,19 @@ pub fn openable_uri(uri: &str) -> Result<&str, String> {
 /// [`openable_uri`] — in particular it starts with a letter, so it can never
 /// be read as an option by the program it is passed to.
 pub fn open_uri(uri: &str) -> std::io::Result<()> {
+    open_with_desktop(uri.as_ref())
+}
+
+/// Shows a folder in the file manager. Only for folders the app itself
+/// knows: a document has no say in this.
+pub fn open_folder(folder: &std::path::Path) -> std::io::Result<()> {
+    if !folder.is_dir() {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    }
+    open_with_desktop(folder.as_os_str())
+}
+
+fn open_with_desktop(what: &std::ffi::OsStr) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     let mut command = std::process::Command::new("open");
     #[cfg(windows)]
@@ -162,7 +175,7 @@ pub fn open_uri(uri: &str) -> std::io::Result<()> {
     #[cfg(not(any(target_os = "macos", windows)))]
     let mut command = std::process::Command::new("xdg-open");
 
-    let mut child = command.arg(uri).spawn()?;
+    let mut child = command.arg(what).spawn()?;
     // Reap it when it exits (the opener hands off and returns at once), so
     // it does not linger as a zombie for the life of the app.
     std::thread::spawn(move || {

@@ -1,0 +1,164 @@
+// Search, floating over the top right of the document while it is in use.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { CheckBox, Field, PopupFrame, ToolButton } from "controls.slint";
+
+export component SearchBar inherits Rectangle {
+    // What Rust says of the search ("3 / 17", "No matches", "" idle).
+    in property <string> status;
+    // Whether there are results to step through.
+    in property <bool> active;
+    in-out property <bool> match-case;
+    in-out property <bool> whole-words;
+    in-out property <bool> ignore-accents;
+    out property <bool> has-focus: input.has-focus;
+
+    callback submitted(string);
+    callback options-changed();
+    callback cleared();
+    callback previous();
+    callback next();
+    callback closed();
+
+    // Whatever was searched before is selected, so typing replaces it.
+    public function take-focus() {
+        input.take-focus();
+        input.select-all();
+    }
+
+    // The query behind the results: while the field still holds it, Enter
+    // and the arrows step through the hits instead of searching again.
+    property <string> submitted-query;
+
+    function step(forward: bool) {
+        if (root.active && input.text == root.submitted-query) {
+            if (forward) { root.next(); } else { root.previous(); }
+        } else {
+            root.run();
+        }
+    }
+    function run() {
+        root.submitted-query = input.text;
+        root.submitted(input.text);
+    }
+    // A changed option means other matches: search again right away.
+    function option-toggled() {
+        root.options-changed();
+        if (input.text != "") { root.run(); }
+    }
+    // Searches again what the field holds, when the bar is opened again.
+    public function resume() {
+        if (input.text != "" && !root.active) { root.run(); }
+    }
+
+    width: 480px;
+    height: 44px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.control-border;
+    border-radius: Theme.popup-radius;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: Theme.shadow;
+    accessible-role: groupbox;
+    accessible-label: "Search";
+
+    TouchArea { scroll-event(event) => { return accept; } }
+
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 4px;
+
+        input := Field {
+            horizontal-stretch: 1;
+            placeholder: "Search";
+            // Enter and Down step forwards, Shift+Enter and Up backwards.
+            key-pressed(event) => {
+                if (event.text == Key.Return) {
+                    root.step(!event.modifiers.shift);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.step(true);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.step(false);
+                    return accept;
+                }
+                return reject;
+            }
+            edited(text) => {
+                if (text == "") { root.cleared(); }
+            }
+        }
+        Text {
+            text: root.status;
+            color: Theme.text;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            min-width: 76px;
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
+        }
+        ToolButton {
+            icon: Icons.chevron-up;
+            tip: "Previous match (Shift+F3)";
+            enabled: root.active;
+            clicked => { root.previous(); }
+        }
+        ToolButton {
+            icon: Icons.chevron-down;
+            tip: "Next match (F3)";
+            enabled: root.active;
+            clicked => { root.next(); }
+        }
+        Rectangle {
+            width: options-button.preferred-width;
+            horizontal-stretch: 0;
+            options-button := ToolButton {
+                width: parent.width;
+                icon: Icons.case-sensitive;
+                tip: "Search options";
+                opens-list: true;
+                toggle: true;
+                active: root.match-case || root.whole-words || root.ignore-accents;
+                clicked => { options.show(); }
+            }
+            options := PopupWindow {
+                x: 0;
+                y: parent.height + 4px;
+                close-policy: PopupClosePolicy.close-on-click-outside;
+                PopupFrame {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        CheckBox {
+                            text: "Match case";
+                            checked <=> root.match-case;
+                            toggled => { root.option-toggled(); }
+                        }
+                        CheckBox {
+                            text: "Whole words";
+                            checked <=> root.whole-words;
+                            toggled => { root.option-toggled(); }
+                        }
+                        CheckBox {
+                            text: "Ignore accents";
+                            checked <=> root.ignore-accents;
+                            toggled => { root.option-toggled(); }
+                        }
+                    }
+                }
+            }
+        }
+        ToolButton {
+            icon: Icons.x;
+            tip: "Close search (Esc)";
+            clicked => { root.closed(); }
+        }
+    }
+}

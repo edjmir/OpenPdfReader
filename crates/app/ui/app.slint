@@ -1,14 +1,18 @@
-// Root UI component: toolbar on top, thumbnail sidebar + continuously
-// scrolling page canvas in the middle, status bar at the bottom. Logic (file
-// dialog, lazy rendering, zoom/layout math) lives in Rust; this file only
-// declares structure, style and the callbacks Rust wires up.
+// Root UI component: menu and main bar on top; below, the tools, the side
+// panel and the page canvas, with the options of the tool over the top of it.
+// Logic (file dialog, lazy rendering, zoom/layout math) lives in Rust; this
+// file only declares structure, style and the callbacks Rust wires up.
 
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CheckBox, Dialog, DialogText, Field, Icon, PaletteColor, PushButton } from "controls.slint";
-import { ToolBar, OcrLanguage } from "toolbar.slint";
-import { StatusBar } from "statusbar.slint";
+import { MainBar } from "main_bar.slint";
+import { ToolRail } from "tool_rail.slint";
+import { OptionsBar } from "options_bar.slint";
+import { SearchBar } from "search_bar.slint";
+import { Notice, TaskStrip } from "notices.slint";
+import { AboutDialog, OcrLanguage, PreferencesDialog, PropertiesDialog, ShortcutsDialog } from "dialogs.slint";
 import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, FormWidget } from "canvas.slint";
 import { Sidebar, OutlineRow } from "sidebar.slint";
 import { OrganizerGrid, GridCell } from "organizer.slint";
@@ -29,11 +33,32 @@ export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, Ma
 export component AppWindow inherits Window {
     // File name of the currently open document; empty when none is open.
     in property <string> document-name;
-    in property <string> status-text: "No document open";
+    // What the app has to say. A notice goes away by itself; an error stays
+    // until it is closed.
+    out property <string> notice;
+    out property <string> error-notice;
+    public function show-notice(text: string) {
+        root.notice = text;
+        notice-timer.running = false;
+        notice-timer.running = text != "";
+    }
+    public function show-error(text: string) {
+        root.error-notice = text;
+    }
+    // Offers to recognize the text of a scanned document; once per document.
+    in-out property <string> ocr-notice;
+    // "Back to page 3", after following a link; goes away by itself.
+    out property <string> back-label;
+    public function offer-back(label: string) {
+        root.back-label = label;
+        back-timer.running = false;
+        back-timer.running = label != "";
+    }
     // All pages at the current scale; images filled in lazily by Rust.
     in property <[PageSlot]> page-slots: [];
     // Thumbnails (fixed width, per-page height); images filled in lazily.
     in property <[PageSlot]> thumbnails: [];
+    in property <length> thumbnails-height;
     // Content-block size from Rust's PageLayout (drives panning/scrolling).
     in property <length> content-width;
     in property <length> content-height;
@@ -67,11 +92,11 @@ export component AppWindow inherits Window {
     in property <bool> current-ocr-done;
     // Installed Tesseract packs and the spec OCR will use ("spa+eng").
     in property <[OcrLanguage]> ocr-languages: [];
-    in property <string> ocr-language-spec;
-    // Batch OCR: candidate availability, running state, progress label.
+    // Recognition under way: how far, in words and from 0 to 1.
     in property <bool> has-ocr-candidates;
     in property <bool> ocr-batch-running;
     in property <string> ocr-batch-progress;
+    in property <float> ocr-batch-fraction;
     // Pending (unsaved) highlight overlays, and whether a text selection
     // exists (enables the selection-driven actions).
     in property <[MarkupRect]> pending-highlight-rects: [];
@@ -119,8 +144,11 @@ export component AppWindow inherits Window {
     // Hands the keyboard back to the document. Rust calls it after actions
     // that destroy the control that had focus (the contextual toolbar row
     // swaps its buttons) — with no focused element, plain keys go nowhere.
+    // A text box being typed keeps it.
     public function focus-document() {
-        key-handler.focus();
+        if (!root.textbox-editing) {
+            key-handler.focus();
+        }
     }
     // The theme in use: 0 the system's, 1 light, 2 dark.
     in property <int> theme: 0;
@@ -200,17 +228,23 @@ export component AppWindow inherits Window {
     in property <int> organizer-selection-count;
     // Grid scroll position; lives here so it survives leaving the mode.
     in-out property <length> grid-scroll-y;
-    // Sidebar tab (0 = pages, 1 = contents, 2 = bookmarks); reset on open.
+    // The side panel: tab (0 = pages, 1 = contents, 2 = bookmarks), whether
+    // it is shown, and its width. Rust remembers them between sessions.
     in-out property <int> sidebar-tab <=> sidebar.active-tab;
+    in-out property <bool> panel-shown: true;
+    in-out property <length> panel-width: 240px;
+    callback panel-changed();
+    changed sidebar-tab => { root.panel-changed(); }
+    changed panel-shown => { root.panel-changed(); }
 
     // Geometry read by Rust to compute fit scales and visible pages/thumbs.
     out property <length> canvas-width: canvas.width;
-    out property <length> canvas-height: canvas.height;
-    out property <length> sidebar-height: sidebar.height;
+    out property <length> canvas-height: canvas.visible-height;
+    out property <length> sidebar-height: sidebar.list-height;
     // Content-area size — the organizer grid fills it (the grid itself
     // is conditional, so Rust reads the always-present wrapper).
     out property <length> organizer-width: content-area.width;
-    out property <length> organizer-height: content-area.height;
+    out property <length> organizer-height: content-area.height - content-area.options-height;
     // Scroll positions (Flickable semantics: 0 at top, negative scrolled down).
     in-out property <length> scroll-y <=> canvas.scroll-y;
     in-out property <length> thumbs-scroll-y <=> sidebar.scroll-y;
@@ -225,6 +259,10 @@ export component AppWindow inherits Window {
     callback zoom-wheel-requested(int, length, length);
     callback fit-page-requested();
     callback fit-width-requested();
+    // Percent.
+    callback zoom-to-requested(int);
+    // What was typed in the page field.
+    callback page-entered(string);
     // Fired on canvas resize so fit modes can re-render at the new size, and
     // when the window goes to a screen of another scale.
     callback canvas-resized();
@@ -247,6 +285,13 @@ export component AppWindow inherits Window {
     callback bookmark-page-removed(int);
     // Highlight the selection; save a copy with the pending highlights.
     callback highlight-requested();
+    // Marks the selected text: 0 highlight, 1 underline, 2 strikethrough.
+    callback mark-requested(int);
+    // The selected text or annotation as a whole (content coordinates).
+    in property <SelectionRect> selection-bounds;
+    in property <SelectionRect> annotation-bounds;
+    // A right click on the page: selects the annotation there, if any.
+    callback context-pick(length, length);
     // Pointer feedback (see `PageCanvas`): what the pointer is over, and
     // the colours the tool badge shows. `hovered` asks Rust what is there.
     in property <int> hover-kind: 0;
@@ -280,6 +325,8 @@ export component AppWindow inherits Window {
     // palette to recolour markup with, and the re-edit request (toolbar
     // button or a double click on the page).
     in property <int> annotation-kind: 0;
+    in property <int> annotation-markup-kind: 0;
+    callback annotation-markup-kind-selected(int);
     in property <[PaletteColor]> annotation-palette: [];
     in property <int> annotation-color-index: -1;
     callback annotation-color-selected(int);
@@ -385,7 +432,8 @@ export component AppWindow inherits Window {
     // Fired with the 0-based index of the clicked recent file.
     callback recent-file-clicked(int);
     // Pin/unpin the recent file at the given index.
-    callback recent-pin-toggled(int);
+    // Returns where the row is now.
+    callback recent-pin-toggled(int) -> int;
     // Keyboard scroll: +1 = one step down, -1 = one step up.
     callback scroll-step-requested(int);
     // Text selection drag (viewport coordinates) and copy. `selection-
@@ -403,6 +451,15 @@ export component AppWindow inherits Window {
     callback encrypt-requested();
     callback encrypt-submitted();
     callback encrypt-cancelled();
+    // 0 none, 1 properties, 2 keyboard shortcuts, 3 about, 4 preferences.
+    in-out property <int> info-dialog: 0;
+    in property <string> properties-folder;
+    in property <string> properties-size;
+    in-out property <string> properties-message;
+    in property <string> app-version;
+    // Fills in the properties and shows them.
+    callback properties-requested();
+    callback open-folder-requested();
     // Signatures panel: open it, close it.
     callback signatures-requested();
     callback signatures-closed();
@@ -438,11 +495,14 @@ export component AppWindow inherits Window {
 
     title: root.document-name == ""
         ? "OpenPdfReader"
-        : root.document-name + " — OpenPdfReader";
+        : (root.has-unsaved-edits ? "● " : "") + root.document-name + " — OpenPdfReader";
     // Shows behind the menu bar, which draws none of its own.
     background: Theme.chrome;
     preferred-width: 1024px;
     preferred-height: 768px;
+    // Narrower, the bars would not hold their controls.
+    min-width: 900px;
+    min-height: 480px;
     forward-focus: key-handler;
 
     // True while any modal owns the keyboard. Every menu entry is disabled
@@ -450,12 +510,26 @@ export component AppWindow inherits Window {
     // by `enabled`) — otherwise Ctrl+O would fire behind the password prompt.
     property <bool> modal-open: root.password-prompt || root.encrypt-prompt
         || root.image-prompt || root.edit-text-prompt
-        || root.signatures-prompt || root.stamps-prompt || root.close-prompt;
+        || root.signatures-prompt || root.stamps-prompt || root.close-prompt
+        || root.info-dialog != 0;
     // Menu entries that need a document, plus the modal guard.
     property <bool> menu-ready: root.page-count > 0 && !root.modal-open;
     // A text field has the keyboard focus right now.
-    property <bool> text-focused: toolbar.search-focused || root.form-text-focused
-        || root.textbox-editing;
+    property <bool> text-focused: search-bar.has-focus || main-bar.page-focused
+        || root.form-text-focused || root.textbox-editing;
+    // The keyboard went somewhere that ends the typing of a text box. The
+    // text controls, the menu and the font list do not.
+    property <bool> typing-over: search-bar.has-focus || main-bar.page-focused
+        || root.form-text-focused || root.modal-open || root.organizer || root.presentation;
+    changed typing-over => { if (self.typing-over) { root.textbox-commit(); } }
+    // However the box ended (saving, a menu command), the keyboard is the
+    // document's again, unless another field has it.
+    changed textbox-editing => {
+        root.refresh-save-ready();
+        if (!self.textbox-editing && !self.typing-over) {
+            key-handler.focus();
+        }
+    }
     // True while the user is typing in a text field. Shortcuts a text field
     // also uses (undo, redo, copy, letters) are menu entries gated on this:
     // disabled, the menu bar lets the key through to the field.
@@ -468,7 +542,7 @@ export component AppWindow inherits Window {
     property <bool> text-editing: false;
     property <bool> search-had-focus: false;
     changed text-focused => {
-        if (toolbar.search-focused) {
+        if (search-bar.has-focus) {
             root.search-had-focus = true;
         }
         if (self.text-focused) {
@@ -486,7 +560,6 @@ export component AppWindow inherits Window {
     // is what finishes it, too late to enable the entry (see above).
     property <bool> save-ready: false;
     changed has-unsaved-edits => { root.refresh-save-ready(); }
-    changed textbox-editing => { root.refresh-save-ready(); }
     function refresh-save-ready() {
         if (root.save-ready != (root.has-unsaved-edits || root.textbox-editing)) {
             root.save-ready = root.has-unsaved-edits || root.textbox-editing;
@@ -499,6 +572,16 @@ export component AppWindow inherits Window {
     // shortcut goes: the menu entry stays clickable while a field has the focus.
     property <bool> tool-keys: root.document-keys && !root.presentation
         && !root.organizer && !root.font-picker-open;
+    notice-timer := Timer {
+        interval: 6s;
+        running: false;
+        triggered => { self.running = false; root.notice = ""; }
+    }
+    back-timer := Timer {
+        interval: 15s;
+        running: false;
+        triggered => { self.running = false; root.back-label = ""; }
+    }
     // "F" was pressed: the next key says what to fit (P page, W width).
     property <bool> fit-armed: false;
     Timer {
@@ -563,6 +646,7 @@ export component AppWindow inherits Window {
             { },
             { id: "protect", title: "Protect…", disabled: !root.menu-ready },
             { id: "signatures", title: "Digital signatures…", disabled: !root.menu-ready || !root.has-signatures },
+            { id: "properties", title: "Properties…", disabled: !root.menu-ready },
             { },
             { id: "quit", title: "Quit", shortcut: @keys(Control + "q"), disabled: root.modal-open },
         ] },
@@ -583,17 +667,23 @@ export component AppWindow inherits Window {
             { id: "find", title: "Find…", shortcut: @keys(Control + "f"), disabled: !root.menu-ready },
             { id: "find-next", title: "Find next", shortcut: @keys(F3), disabled: !root.menu-ready || !root.search-active },
             { id: "find-previous", title: "Find previous", shortcut: @keys(Shift + F3), disabled: !root.menu-ready || !root.search-active },
+            { },
+            { id: "preferences", title: "Preferences…", shortcut: @keys(Control + ","), disabled: root.modal-open },
         ] },
         { title: "View", letter: @keys(Alt + "v"), submenu: 1, rows: [
             { id: "zoom-in", title: "Zoom in", shortcut: @keys(Control + Shift? + "+"), shortcut-text: "Ctrl++", disabled: !root.menu-ready },
             { id: "zoom-out", title: "Zoom out", shortcut: @keys(Control + "-"), disabled: !root.menu-ready },
             // Acrobat's numbering.
+            { id: "zoom-100", title: "Actual size", shortcut: @keys(Control + "1"), disabled: !root.menu-ready },
             { id: "fit-page", title: "Fit page (F, P)", shortcut: @keys(Control + "0"), disabled: !root.menu-ready },
             { id: "fit-width", title: "Fit width (F, W)", shortcut: @keys(Control + "2"), disabled: !root.menu-ready },
             { },
+            { id: "panel", title: "Side panel", kind: 1, checked: root.panel-shown, shortcut: @keys(F9), disabled: !root.menu-ready || root.organizer },
             { id: "spread", title: "Two-page spread", kind: 1, checked: root.dual-mode, disabled: !root.menu-ready },
             { id: "present", title: "Presentation", shortcut: @keys(F5), disabled: !root.menu-ready },
             { },
+            { id: "first-page", title: "First page", shortcut-text: "Home", disabled: !root.menu-ready || root.organizer },
+            { id: "last-page", title: "Last page", shortcut-text: "End", disabled: !root.menu-ready || root.organizer },
             // Through the places links were followed from.
             { id: "back", title: "Back", shortcut: @keys(Alt + LeftArrow), shortcut-text: "Alt+←", disabled: !root.menu-ready || !root.can-go-back },
             { id: "forward", title: "Forward", shortcut: @keys(Alt + RightArrow), shortcut-text: "Alt+→", disabled: !root.menu-ready || !root.can-go-forward },
@@ -613,7 +703,7 @@ export component AppWindow inherits Window {
             { },
             { id: "reset-pages", title: "Reset page order and pages", disabled: !root.menu-ready || !root.reordered },
         ] },
-        { title: "Tools", letter: @keys(Alt + "t"), rows: [
+        { title: "Tools", letter: @keys(Alt + "t"), submenu: 2, rows: [
             // Single letters: they switch off wherever no tool can be used.
             { id: "tool-select", title: "Select", kind: 2, checked: root.tool == 0, shortcut: @keys("v"), quiet: !root.tool-keys, disabled: !root.menu-ready },
             { },
@@ -626,8 +716,12 @@ export component AppWindow inherits Window {
             { id: "tool-stamp", title: "Stamp", kind: 2, checked: root.tool == 4, shortcut: @keys("s"), quiet: !root.tool-keys, disabled: !root.menu-ready },
             { id: "stamps", title: "Manage stamps…", disabled: root.modal-open },
             { },
-            { id: "ocr-page", title: "Recognize text on this page (OCR)", disabled: !root.menu-ready || !root.current-image-only || root.current-ocr-done || root.ocr-batch-running },
-            { id: "ocr-all", title: "Recognize text on all pages (OCR)", disabled: !root.menu-ready || !root.has-ocr-candidates || root.ocr-batch-running },
+            { id: "ocr", title: "Recognize text (OCR)", submenu: 2 },
+        ] },
+        { title: "Help", letter: @keys(Alt + "h"), rows: [
+            { id: "shortcuts", title: "Keyboard shortcuts", shortcut: @keys(Control + Shift? + "?"), shortcut-text: "Ctrl+?", disabled: root.modal-open },
+            { },
+            { id: "about", title: "About OpenPdfReader", disabled: root.modal-open },
         ] },
     ];
     property <[[MenuRow]]> submenus: [
@@ -636,12 +730,104 @@ export component AppWindow inherits Window {
             { id: "theme-light", title: "Light", kind: 2, checked: root.theme == 1 },
             { id: "theme-dark", title: "Dark", kind: 2, checked: root.theme == 2 },
         ],
+        // What cannot be chosen says why.
+        [
+            { id: "ocr-page", title: root.current-ocr-done ? "This page (already recognized)"
+                : root.page-count > 0 && !root.current-image-only ? "This page (it is not a scanned image)" : "This page",
+                disabled: !root.menu-ready || !root.current-image-only || root.current-ocr-done || root.ocr-batch-running },
+            { id: "ocr-all", title: root.page-count > 0 && !root.has-ocr-candidates ? "All pages (none left to recognize)" : "All pages",
+                disabled: !root.menu-ready || !root.has-ocr-candidates || root.ocr-batch-running },
+            { },
+            { id: "preferences", title: "Languages…", disabled: root.modal-open },
+        ],
     ];
+    // The lists that open in place: 0 zoom, 1 selected text, 2 an annotation,
+    // 3 the page, 4 a thumbnail.
+    property <int> list: 0;
+    property <bool> list-by-key: false;
+    property <[[MenuRow]]> lists: [
+        [
+            { id: "fit-page", title: "Fit page", shortcut-text: "Ctrl+0" },
+            { id: "fit-width", title: "Fit width", shortcut-text: "Ctrl+2" },
+            { id: "zoom-100", title: "Actual size", shortcut-text: "Ctrl+1" },
+            { },
+            { id: "zoom-50", title: "50 %" },
+            { id: "zoom-75", title: "75 %" },
+            { id: "zoom-100", title: "100 %" },
+            { id: "zoom-125", title: "125 %" },
+            { id: "zoom-150", title: "150 %" },
+            { id: "zoom-200", title: "200 %" },
+            { id: "zoom-400", title: "400 %" },
+        ],
+        [
+            { id: "copy", title: "Copy", shortcut-text: "Ctrl+C" },
+            { },
+            { id: "highlight-selection", title: "Highlight", shortcut-text: "Ctrl+H" },
+            { id: "underline-selection", title: "Underline" },
+            { id: "strike-selection", title: "Strikethrough" },
+            { },
+            { id: "edit-text", title: "Edit text…", shortcut-text: "Ctrl+T" },
+        ],
+        [
+            { id: "edit-annotation", title: "Edit text", disabled: root.annotation-kind != 2 },
+            { id: "delete-annotation", title: "Delete annotation", shortcut-text: "Delete" },
+        ],
+        [
+            { id: "back", title: "Back", shortcut-text: "Alt+←", disabled: !root.can-go-back },
+            { },
+            { id: "fit-page", title: "Fit page", shortcut-text: "Ctrl+0" },
+            { id: "fit-width", title: "Fit width", shortcut-text: "Ctrl+2" },
+            { },
+            { id: "rotate-left", title: "Rotate left", shortcut-text: "Ctrl+←" },
+            { id: "rotate-right", title: "Rotate right", shortcut-text: "Ctrl+→" },
+            { id: "bookmark", title: root.current-bookmarked ? "Remove bookmark" : "Bookmark this page", shortcut-text: "Ctrl+D" },
+            { },
+            { id: "properties", title: "Properties…" },
+        ],
+        [
+            { id: "rotate-left", title: "Rotate left", shortcut-text: "Ctrl+←" },
+            { id: "rotate-right", title: "Rotate right", shortcut-text: "Ctrl+→" },
+            { id: "bookmark", title: root.current-bookmarked ? "Remove bookmark" : "Bookmark this page", shortcut-text: "Ctrl+D" },
+            { },
+            { id: "extract", title: "Extract as PDF…" },
+            { id: "delete-page", title: "Delete page", shortcut-text: "Delete", disabled: root.page-count < 2 },
+        ],
+    ];
+    function show-list(which: int, name: string, x: length, y: length, by-key: bool) {
+        root.list = which;
+        root.list-by-key = by-key;
+        app-menu.show-list(name, x, y, by-key ? 0 : -1);
+    }
+    // Bold / italic / underline. Not menu entries: they belong to the text
+    // controls, wherever the keyboard is while those are shown.
+    function style-key(event: KeyEvent) -> EventResult {
+        if (event.modifiers.control && (event.text.to-lowercase() == "b"
+                || event.text.to-lowercase() == "i" || event.text.to-lowercase() == "u")) {
+            root.textbox-style-toggled(event.text.to-lowercase() == "b" ? 0
+                : event.text.to-lowercase() == "i" ? 1 : 2);
+            return accept;
+        }
+        return reject;
+    }
+    function close-info() {
+        root.info-dialog = 0;
+        key-handler.focus();
+    }
     // Whether there is a page to act on: while organizing, the selected ones.
     property <bool> pages-at-hand: !root.organizer || root.organizer-selection-count > 0;
 
     // What each entry does, by id. Buttons and lists use the same ids.
     function run(id: string) {
+        // The box being typed has its own history; most of the rest ends it.
+        if (root.textbox-editing) {
+            if (id == "undo") { canvas.undo-typing(); return; }
+            if (id == "redo") { canvas.redo-typing(); return; }
+            if (id == "copy") { canvas.copy-typing(); return; }
+            if (id != "zoom-in" && id != "zoom-out" && id != "previous-page" && id != "next-page"
+                && id != "panel" && id != "theme-system" && id != "theme-light" && id != "theme-dark") {
+                root.textbox-commit();
+            }
+        }
         if (id == "open") { root.open-file-requested(); }
         else if (id == "save") { root.save-requested(); }
         else if (id == "save-as") { root.save-as-requested(); }
@@ -659,7 +845,33 @@ export component AppWindow inherits Window {
         else if (id == "replace-image") { root.image-replace-requested(); }
         else if (id == "save-image") { root.image-save-requested(); }
         else if (id == "delete-annotation") { root.annotation-delete-requested(); }
-        else if (id == "find") { toolbar.focus-search(); }
+        else if (id == "underline-selection") { root.mark-requested(1); }
+        else if (id == "strike-selection") { root.mark-requested(2); }
+        else if (id == "edit-annotation") { root.annotation-edit-requested(); }
+        else if (id == "properties") { root.properties-requested(); }
+        else if (id == "preferences") { root.info-dialog = 4; }
+        else if (id == "shortcuts") { root.info-dialog = 2; }
+        else if (id == "about") { root.info-dialog = 3; }
+        else if (id == "find") {
+            if (root.organizer) { root.organizer-toggle-requested(); }
+            root.search-open = true;
+            search-bar.take-focus();
+            search-bar.resume();
+        }
+        else if (id == "close-search") { root.close-search(); }
+        else if (id == "first-page") { root.first-page-requested(); }
+        else if (id == "last-page") { root.last-page-requested(); }
+        else if (id == "previous-page") { root.previous-page-requested(); }
+        else if (id == "next-page") { root.next-page-requested(); }
+        else if (id == "panel") { root.panel-shown = !root.panel-shown; }
+        else if (id == "zoom-50") { root.zoom-to-requested(50); }
+        else if (id == "zoom-75") { root.zoom-to-requested(75); }
+        else if (id == "zoom-100") { root.zoom-to-requested(100); }
+        else if (id == "zoom-125") { root.zoom-to-requested(125); }
+        else if (id == "zoom-150") { root.zoom-to-requested(150); }
+        else if (id == "zoom-200") { root.zoom-to-requested(200); }
+        else if (id == "zoom-400") { root.zoom-to-requested(400); }
+        else if (id == "select-all-pages") { root.organizer-select-all-requested(); }
         else if (id == "find-next") { root.search-next-requested(); }
         else if (id == "find-previous") { root.search-previous-requested(); }
         else if (id == "zoom-in") { root.zoom-in-requested(); }
@@ -696,6 +908,28 @@ export component AppWindow inherits Window {
         else if (id == "ocr-all") { root.ocr-batch-requested(); }
     }
 
+    property <bool> search-open: false;
+    function close-search() {
+        root.search-open = false;
+        root.search-had-focus = false;
+        root.search-cleared();
+        key-handler.focus();
+    }
+    // Gives the keyboard back to whatever had it before a menu or a list.
+    function return-focus() {
+        if (root.textbox-editing) {
+            canvas.focus-typing();
+        } else if (root.search-had-focus && root.search-open) {
+            search-bar.take-focus();
+        } else if (root.list-by-key) {
+            root.list-by-key = false;
+            main-bar.focus-zoom();
+        } else {
+            key-handler.focus();
+        }
+    }
+    changed font-picker-open => { if (!self.font-picker-open) { root.return-focus(); } }
+
     // The native menu of macOS and Windows. Hidden, as elsewhere, it still
     // provides the shortcuts, which work wherever the focus is: they come
     // before the focused element, so a key that a text field uses must be
@@ -719,9 +953,10 @@ export component AppWindow inherits Window {
                 activated => { root.run(row.id); }
             }
             if menu.submenu > 0: Menu {
-                title: "Theme";
+                title: menu.submenu == 1 ? "Theme" : "Recognize text (OCR)";
                 for row in root.submenus[menu.submenu - 1]: MenuItem {
-                    title: row.title;
+                    title: row.id == "" ? "\u{e001}⸺" : row.title;
+                    enabled: !row.disabled;
                     icon: row.checked ? Icons.check : @image-url("");
                     activated => { root.run(row.id); }
                 }
@@ -751,6 +986,7 @@ export component AppWindow inherits Window {
         changed has-focus => {
             if (self.has-focus) {
                 root.search-had-focus = false;
+                root.textbox-commit();
                 root.leave-text();
             }
         }
@@ -787,6 +1023,13 @@ export component AppWindow inherits Window {
                 }
                 return reject;
             }
+            if (root.info-dialog != 0) {
+                if (event.text == Key.Escape) {
+                    root.close-info();
+                    return accept;
+                }
+                return reject;
+            }
             if (root.signatures-prompt) {
                 if (event.text == Key.Escape) {
                     root.signatures-closed();
@@ -806,9 +1049,23 @@ export component AppWindow inherits Window {
                 }
                 return accept;
             }
-            if (root.font-picker-open && event.text == Key.Escape) {
-                root.font-picker-open = false;
-                return accept;
+            // From the text controls. Everything else a key could do here
+            // would be done to the document: Delete would take the page.
+            if (root.textbox-editing) {
+                if (event.text == Key.Escape) {
+                    self.focus();
+                    root.escape-pressed();
+                    return accept;
+                }
+                if (event.modifiers.control && event.text.to-lowercase() == "z") {
+                    if (event.modifiers.shift) { canvas.redo-typing(); } else { canvas.undo-typing(); }
+                    return accept;
+                }
+                if (event.modifiers.control && event.text.to-lowercase() == "y") {
+                    canvas.redo-typing();
+                    return accept;
+                }
+                return root.style-key(event);
             }
             root.leave-text();
             if (!event.modifiers.control && !event.modifiers.alt
@@ -899,13 +1156,11 @@ export component AppWindow inherits Window {
                 root.redo-requested();
                 return accept;
             }
-            // Bold / italic / underline. Not menu entries: a click on one would end the
-            // typing before it could apply. The typing box passes them on.
-            if (event.modifiers.control && toolbar.text-controls
-                    && (event.text.to-lowercase() == "b" || event.text.to-lowercase() == "i"
-                        || event.text.to-lowercase() == "u")) {
-                root.textbox-style-toggled(event.text.to-lowercase() == "b" ? 0
-                    : event.text.to-lowercase() == "i" ? 1 : 2);
+            if (event.modifiers.control && event.text.to-lowercase() == "g" && root.search-active) {
+                if (event.modifiers.shift) { root.search-previous-requested(); } else { root.search-next-requested(); }
+                return accept;
+            }
+            if (options-bar.text-controls && root.style-key(event) == EventResult.accept) {
                 return accept;
             }
             if (event.text == Key.F8) {
@@ -931,7 +1186,11 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.Escape) {
-                self.focus(); // back to the document (e.g. out of search)
+                if (root.search-open) {
+                    root.close-search();
+                    return accept;
+                }
+                self.focus(); // back to the document
                 root.escape-pressed();
                 return accept;
             }
@@ -940,216 +1199,193 @@ export component AppWindow inherits Window {
 
         VerticalLayout {
             padding-top: app-menu.bar-height;
-            toolbar := ToolBar {
+
+            main-bar := MainBar {
                 current-page: root.current-page;
                 page-count: root.page-count;
                 zoom-percent: root.zoom-percent;
-                open-clicked => { root.open-file-requested(); }
-                previous-clicked => { root.previous-page-requested(); }
-                next-clicked => { root.next-page-requested(); }
-                zoom-in-clicked => { root.zoom-in-requested(); }
-                zoom-out-clicked => { root.zoom-out-requested(); }
-                fit-page-clicked => { root.fit-page-requested(); }
-                fit-width-clicked => { root.fit-width-requested(); }
-                can-go-back: root.can-go-back;
-                back-clicked => { root.go-back-requested(); }
-                search-status: root.search-status;
-                search-match-case <=> root.search-match-case;
-                search-whole-words <=> root.search-whole-words;
-                search-ignore-accents <=> root.search-ignore-accents;
-                search-active: root.search-active;
                 bookmarked: root.current-bookmarked;
-                current-image-only: root.current-image-only;
-                current-ocr-done: root.current-ocr-done;
-                ocr-languages: root.ocr-languages;
-                ocr-language-spec: root.ocr-language-spec;
-                has-ocr-candidates: root.has-ocr-candidates;
-                ocr-batch-running: root.ocr-batch-running;
-                ocr-batch-progress: root.ocr-batch-progress;
-                ocr-clicked => { root.ocr-requested(); }
-                ocr-language-toggled(code) => { root.ocr-language-toggled(code); }
-                ocr-batch-clicked => { root.ocr-batch-requested(); }
-                ocr-batch-cancel-clicked => { root.ocr-batch-cancel-requested(); }
-                bookmark-clicked => { root.bookmark-toggle-requested(); }
-                tool: root.tool;
-                tool-selected(which) => { root.tool-selected(which); }
-                selection-active: root.selection-active;
-                reordered: root.reordered;
-                highlight-clicked => { root.highlight-requested(); }
-                markup-kind: root.markup-kind;
-                markup-kind-selected(kind) => { root.markup-kind-selected(kind); }
-                annotation-selected: root.annotation-selected;
-                annotation-delete-clicked => { root.annotation-delete-requested(); }
-                annotation-kind: root.annotation-kind;
-                active-stamp-name: root.active-stamp-name;
-                stamp-library-clicked => { root.stamps-requested(); }
-                stamp-resize-clicked(steps) => { root.stamp-resize-requested(steps); }
-                annotation-palette: root.annotation-palette;
-                annotation-color-index: root.annotation-color-index;
-                annotation-color-selected(index) => { root.annotation-color-selected(index); }
-                annotation-edit-clicked => { root.annotation-edit-requested(); }
-                textbox-size-label: root.textbox-size-label;
-                textbox-font-label: root.textbox-font-label;
-                textbox-bold: root.textbox-bold-active;
-                textbox-italic: root.textbox-italic-active;
-                textbox-underline: root.textbox-underline-active;
-                textbox-style-toggled(which) => { root.textbox-style-toggled(which); }
-                font-picker-requested(x, y) => {
-                    root.font-picker-x = x;
-                    root.font-picker-y = y;
-                    root.font-picker-requested();
-                }
-                textbox-editing: root.textbox-editing;
-                textbox-palette: root.textbox-palette;
-                textbox-color-index: root.textbox-color-index;
-                textbox-size-step(steps) => { root.textbox-size-step(steps); }
-                textbox-color-selected(index) => { root.textbox-color-selected(index); }
-                markup-palette: root.markup-palette;
-                markup-color-index: root.markup-color-index;
-                markup-color-selected(index) => { root.markup-color-selected(index); }
-                edit-text-clicked => { root.edit-text-requested(); }
-                reset-pages-clicked => { root.reset-pages-requested(); }
-                can-undo: root.can-undo;
-                can-redo: root.can-redo;
-                redo-clicked => { root.redo-requested(); }
-                image-selected: root.image-selected;
-                replace-image-clicked => { root.image-replace-requested(); }
-                save-image-clicked => { root.image-save-requested(); }
-                undo-clicked => { root.undo-requested(); }
-                rotate-clockwise-clicked => { root.rotate-clockwise-requested(); }
-                rotate-counter-clockwise-clicked => { root.rotate-counter-clockwise-requested(); }
-                present-clicked => { root.presentation-toggle-requested(); }
+                can-undo: root.can-undo || root.textbox-editing;
+                can-redo: root.can-redo || root.textbox-editing;
+                panel-shown: root.panel-shown;
+                searching: root.search-open;
                 organizer: root.organizer;
-                organizer-selection-count: root.organizer-selection-count;
-                organizer-clicked => { root.organizer-toggle-requested(); }
-                organizer-delete-clicked => { root.organizer-delete-requested(); }
-                organizer-extract-clicked => { root.organizer-extract-requested(); }
-                organizer-select-all-clicked => { root.organizer-select-all-requested(); }
-                search-options-changed => { root.search-options-changed(); }
-                search-submitted(text) => { root.search-submitted(text); }
-                search-cleared => { root.search-cleared(); }
-                search-previous-clicked => { root.search-previous-requested(); }
-                search-next-clicked => { root.search-next-requested(); }
+                command(id) => { root.run(id); }
+                page-entered(text) => { root.page-entered(text); }
+                leave => { key-handler.focus(); }
+                zoom-list-requested(x, y, by-key) => { root.show-list(0, "Zoom", x, y, by-key); }
             }
 
-            // Content area: the reading view (sidebar + canvas), with the
-            // organizer grid overlaid on top when active. A wrapper so
-            // Rust can read the area's size for the grid layout.
+            // Everything under the main bar. Rust reads its size for the
+            // organizer's grid.
             content-area := Rectangle {
+                property <length> options-height: 40px;
+                property <length> rail-space: root.page-count > 0 ? 92px : 0px;
+                property <bool> panel-visible: root.page-count > 0 && root.panel-shown;
+                property <length> panel-space: self.panel-visible ? root.panel-width : 0px;
+                property <bool> options-shown: root.page-count > 0
+                    && (root.organizer || root.tool != 0 || root.annotation-selected || root.textbox-editing);
+                // Over the document, or over the side panel too when the
+                // document alone is too narrow for it.
+                property <bool> options-over-panel: self.panel-visible
+                    && self.width - self.rail-space - self.panel-space < 840px;
+
                 // Drives the window's initial size (the Window's own
                 // preferred size is overridden by the layout's).
                 preferred-width: 1024px;
                 preferred-height: 720px;
+                clip: true;
 
-                HorizontalLayout {
-                    sidebar := Sidebar {
-                        // Collapsed until a document is open.
-                        width: root.page-count > 0 ? 160px : 0px;
-                        thumbnails: root.thumbnails;
-                        current-page: root.current-page;
-                        dragged-thumb: root.dragged-thumb;
-                        drop-indicator-y: root.drop-indicator-y;
-                        outline: root.outline;
-                        bookmarks: root.bookmarks;
-                        page-clicked(index) => { root.thumbnail-clicked(index); }
-                        page-deleted(index) => { root.thumbnail-delete-requested(index); }
-                        reorder-started(index) => { root.thumbnail-reorder-started(index); }
-                        reorder-moved(y) => { root.thumbnail-reorder-moved(y); }
-                        reorder-dropped => { root.thumbnail-reorder-dropped(); }
-                        outline-clicked(index) => { root.outline-entry-clicked(index); }
-                        bookmark-clicked(page) => { root.bookmark-page-clicked(page); }
-                        bookmark-removed(page) => { root.bookmark-page-removed(page); }
-                        scrolled => { root.thumbnails-scrolled(); }
+                sidebar := Sidebar {
+                    x: content-area.rail-space;
+                    width: root.panel-width;
+                    height: 100%;
+                    visible: content-area.panel-visible;
+                    inset: content-area.options-shown && content-area.options-over-panel ? content-area.options-height : 0px;
+                    thumbnails: root.thumbnails;
+                    thumbnails-height: root.thumbnails-height;
+                    current-page: root.current-page;
+                    dragged-thumb: root.dragged-thumb;
+                    drop-indicator-y: root.drop-indicator-y;
+                    outline: root.outline;
+                    bookmarks: root.bookmarks;
+                    page-clicked(index) => { root.textbox-commit(); root.thumbnail-clicked(index); }
+                    page-deleted(index) => { root.textbox-commit(); root.thumbnail-delete-requested(index); }
+                    page-menu(index, x, y) => { root.show-list(4, "Page", x, y, false); }
+                    reorder-started(index) => { root.textbox-commit(); root.thumbnail-reorder-started(index); }
+                    reorder-moved(y) => { root.thumbnail-reorder-moved(y); }
+                    reorder-dropped => { root.thumbnail-reorder-dropped(); }
+                    outline-clicked(index) => { root.textbox-commit(); root.outline-entry-clicked(index); }
+                    bookmark-clicked(page) => { root.textbox-commit(); root.bookmark-page-clicked(page); }
+                    bookmark-removed(page) => { root.bookmark-page-removed(page); }
+                    scrolled => { root.thumbnails-scrolled(); }
+                }
+
+                canvas := PageCanvas {
+                    x: content-area.rail-space + content-area.panel-space;
+                    width: parent.width - self.x;
+                    height: 100%;
+                    inset: content-area.options-height;
+                    selection-bounds: root.selection-bounds;
+                    annotation-bounds: root.annotation-bounds;
+                    command(id) => { root.run(id); }
+                    context-requested(x, y, window-x, window-y) => {
+                        key-handler.focus();
+                        root.textbox-commit();
+                        root.context-pick(x, y);
+                        root.show-list(root.selection-active ? 1 : (root.annotation-selected ? 2 : 3),
+                            "Page", window-x, window-y, false);
                     }
+                    textbox-leave => { options-bar.focus-request += 1; }
+                    slots: root.page-slots;
+                    content-width: root.content-width;
+                    content-height: root.content-height;
+                    empty: root.page-count == 0;
+                    highlights: root.search-highlights;
+                    form-text-focused <=> root.form-text-focused;
+                    hover-kind: root.hover-kind;
+                    markup-kind: root.markup-kind;
+                    markup-color: root.markup-color;
+                    text-tool-color: root.text-tool-color;
+                    hovered(x, y) => { root.canvas-hovered(x, y); }
+                    hover-left => { root.canvas-hover-left(); }
+                    pointer-moved => { root.leave-text(); }
+                    link-hover-rects: root.link-hover-rects;
+                    link-preview-visible: root.link-preview-visible;
+                    link-preview-has-image: root.link-preview-has-image;
+                    link-preview-image: root.link-preview-image;
+                    link-preview-width: root.link-preview-width;
+                    link-preview-height: root.link-preview-height;
+                    link-preview-x: root.link-preview-x;
+                    link-preview-y: root.link-preview-y;
+                    link-preview-caption: root.link-preview-caption;
+                    annotation-selection: root.annotation-selection;
+                    resize-handles: root.resize-handles;
+                    free-texts: root.free-texts;
+                    placed-stamps: root.placed-stamps;
+                    stamp-draft: root.stamp-draft;
+                    active-stamp-image: root.active-stamp-image;
+                    active-stamp-width: root.active-stamp-width;
+                    active-stamp-height: root.active-stamp-height;
+                    textbox-outline: root.textbox-outline;
+                    textbox-editing: root.textbox-editing;
+                    textbox-x: root.textbox-x;
+                    textbox-y: root.textbox-y;
+                    textbox-width: root.textbox-width;
+                    textbox-height: root.textbox-height;
+                    textbox-pieces: root.textbox-pieces;
+                    textbox-underlines: root.textbox-underlines;
+                    textbox-selection: root.textbox-selection;
+                    textbox-caret-x: root.textbox-caret-x;
+                    textbox-caret-y: root.textbox-caret-y;
+                    textbox-caret-height: root.textbox-caret-height;
+                    textbox-font-size: root.textbox-font-size;
+                    textbox-padding: root.textbox-padding;
+                    textbox-text <=> root.textbox-text;
+                    textbox-synced(text, anchor, cursor) => { root.textbox-synced(text, anchor, cursor); }
+                    textbox-composing(text) => { root.textbox-composing(text); }
+                    textbox-history(redo) => { return root.textbox-history(redo); }
+                    textbox-caret-key(key) => { return root.textbox-caret-key(key); }
+                    textbox-offset-at(x, y) => { return root.textbox-offset-at(x, y); }
+                    textbox-word-at(x, y) => { return root.textbox-word-at(x, y); }
+                    selection: root.selection-rects;
+                    pending-highlights: root.pending-highlight-rects;
+                    text-edits: root.text-edit-rects;
+                    image-selection: root.image-selection-rects;
+                    image-previews: root.image-previews;
+                    form-widgets: root.form-widgets;
+                    recent: root.recent-files;
+                    recent-clicked(index) => { root.recent-file-clicked(index); }
+                    recent-pin-toggled(index) => { return root.recent-pin-toggled(index); }
+                    selection-started(x, y) => {
+                        // Clicking the page (outside any field) drops
+                        // focus from a form widget back to the document.
+                        key-handler.focus();
+                        root.selection-started(x, y);
+                    }
+                    selection-updated(x, y) => { root.selection-updated(x, y); }
+                    selection-finished => { root.selection-finished(); }
+                    selection-double-clicked => { root.annotation-edit-requested(); }
+                    tool: root.tool;
+                    zoom-wheel(direction, x, y) => { root.zoom-wheel-requested(direction, x, y); }
+                    form-text-edited(name, value) => { root.form-text-edited(name, value); }
+                    form-checkbox-toggled(name, on) => { root.form-checkbox-toggled(name, on); }
+                    form-choice-selected(name, value) => { root.form-choice-selected(name, value); }
+                    form-radio-selected(name, on-state) => { root.form-radio-selected(name, on-state); }
+                    form-committed(name) => { root.form-committed(name); }
+                    scrolled => { root.scrolled(); }
+                    resized => { root.canvas-resized(); }
+                }
 
-                    canvas := PageCanvas {
-                        slots: root.page-slots;
-                        content-width: root.content-width;
-                        content-height: root.content-height;
-                        empty: root.page-count == 0;
-                        highlights: root.search-highlights;
-                        form-text-focused <=> root.form-text-focused;
-                        hover-kind: root.hover-kind;
-                        markup-kind: root.markup-kind;
-                        markup-color: root.markup-color;
-                        text-tool-color: root.text-tool-color;
-                        hovered(x, y) => { root.canvas-hovered(x, y); }
-                        hover-left => { root.canvas-hover-left(); }
-                        pointer-moved => { root.leave-text(); }
-                        link-hover-rects: root.link-hover-rects;
-                        link-preview-visible: root.link-preview-visible;
-                        link-preview-has-image: root.link-preview-has-image;
-                        link-preview-image: root.link-preview-image;
-                        link-preview-width: root.link-preview-width;
-                        link-preview-height: root.link-preview-height;
-                        link-preview-x: root.link-preview-x;
-                        link-preview-y: root.link-preview-y;
-                        link-preview-caption: root.link-preview-caption;
-                        annotation-selection: root.annotation-selection;
-                        resize-handles: root.resize-handles;
-                        free-texts: root.free-texts;
-                        placed-stamps: root.placed-stamps;
-                        stamp-draft: root.stamp-draft;
-                        active-stamp-image: root.active-stamp-image;
-                        active-stamp-width: root.active-stamp-width;
-                        active-stamp-height: root.active-stamp-height;
-                        textbox-outline: root.textbox-outline;
-                        textbox-editing: root.textbox-editing;
-                        textbox-x: root.textbox-x;
-                        textbox-y: root.textbox-y;
-                        textbox-width: root.textbox-width;
-                        textbox-height: root.textbox-height;
-                        textbox-pieces: root.textbox-pieces;
-                        textbox-underlines: root.textbox-underlines;
-                        textbox-selection: root.textbox-selection;
-                        textbox-caret-x: root.textbox-caret-x;
-                        textbox-caret-y: root.textbox-caret-y;
-                        textbox-caret-height: root.textbox-caret-height;
-                        textbox-font-size: root.textbox-font-size;
-                        textbox-padding: root.textbox-padding;
-                        textbox-text <=> root.textbox-text;
-                        textbox-commit => { root.textbox-commit(); }
-                        textbox-synced(text, anchor, cursor) => { root.textbox-synced(text, anchor, cursor); }
-                        textbox-composing(text) => { root.textbox-composing(text); }
-                        textbox-history(redo) => { return root.textbox-history(redo); }
-                        textbox-caret-key(key) => { return root.textbox-caret-key(key); }
-                        textbox-offset-at(x, y) => { return root.textbox-offset-at(x, y); }
-                        textbox-word-at(x, y) => { return root.textbox-word-at(x, y); }
-                        selection: root.selection-rects;
-                        pending-highlights: root.pending-highlight-rects;
-                        text-edits: root.text-edit-rects;
-                        image-selection: root.image-selection-rects;
-                        image-previews: root.image-previews;
-                        form-widgets: root.form-widgets;
-                        recent: root.recent-files;
-                        recent-clicked(index) => { root.recent-file-clicked(index); }
-                        recent-pin-toggled(index) => { root.recent-pin-toggled(index); }
-                        selection-started(x, y) => {
-                            // Clicking the page (outside any field) drops
-                            // focus from a form widget back to the document.
-                            key-handler.focus();
-                            root.selection-started(x, y);
+                // The edge of the panel: drag it to resize.
+                if content-area.panel-visible: edge := Rectangle {
+                    x: content-area.rail-space + content-area.panel-space - 4px;
+                    width: 8px;
+                    background: edge-touch.has-hover || edge-touch.pressed ? Theme.accent.with-alpha(0.4) : transparent;
+                    edge-touch := TouchArea {
+                        mouse-cursor: ew-resize;
+                        moved => {
+                            root.panel-width = clamp(round((edge.x + self.mouse-x - content-area.rail-space) / 1px) * 1px, 180px, 400px);
                         }
-                        selection-updated(x, y) => { root.selection-updated(x, y); }
-                        selection-finished => { root.selection-finished(); }
-                        selection-double-clicked => { root.annotation-edit-requested(); }
-                        tool: root.tool;
-                        zoom-wheel(direction, x, y) => { root.zoom-wheel-requested(direction, x, y); }
-                        form-text-edited(name, value) => { root.form-text-edited(name, value); }
-                        form-checkbox-toggled(name, on) => { root.form-checkbox-toggled(name, on); }
-                        form-choice-selected(name, value) => { root.form-choice-selected(name, value); }
-                        form-radio-selected(name, on-state) => { root.form-radio-selected(name, on-state); }
-                        form-committed(name) => { root.form-committed(name); }
-                        scrolled => { root.scrolled(); }
-                        resized => { root.canvas-resized(); }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.up) { root.panel-changed(); }
+                        }
                     }
+                }
+
+                if root.page-count > 0: ToolRail {
+                    x: 0px;
+                    height: 100%;
+                    tool: root.tool;
+                    tool-selected(which) => { root.tool-selected(which); }
                 }
 
                 // Organizer overlay: a multi-select thumbnail grid that
                 // covers the reading view while active.
                 if root.organizer: OrganizerGrid {
+                    y: content-area.options-height;
                     width: 100%;
-                    height: 100%;
+                    height: parent.height - self.y;
                     cells: root.grid-slots;
                     content-width: root.grid-content-width;
                     content-height: root.grid-content-height;
@@ -1165,10 +1401,137 @@ export component AppWindow inherits Window {
                     reorder-dropped => { root.grid-reorder-dropped(); }
                     scrolled => { root.grid-scrolled(); }
                 }
-            }
 
-            StatusBar {
-                text: root.status-text;
+                options-bar := OptionsBar {
+                    x: root.organizer ? 0px
+                        : content-area.rail-space + (content-area.options-over-panel ? 0px : content-area.panel-space);
+                    y: 0px;
+                    width: parent.width - self.x;
+                    height: content-area.options-height;
+                    visible: content-area.options-shown;
+                    tool: root.tool;
+                    organizer: root.organizer;
+                    markup-kind: root.markup-kind;
+                    markup-palette: root.markup-palette;
+                    markup-color-index: root.markup-color-index;
+                    markup-kind-selected(kind) => { root.markup-kind-selected(kind); }
+                    markup-color-selected(index) => { root.markup-color-selected(index); }
+                    annotation-selected: root.annotation-selected;
+                    annotation-kind: root.annotation-kind;
+                    annotation-markup-kind: root.annotation-markup-kind;
+                    annotation-palette: root.annotation-palette;
+                    annotation-color-index: root.annotation-color-index;
+                    annotation-color-selected(index) => { root.annotation-color-selected(index); }
+                    annotation-markup-kind-selected(kind) => { root.annotation-markup-kind-selected(kind); }
+                    textbox-editing: root.textbox-editing;
+                    textbox-size-label: root.textbox-size-label;
+                    textbox-font-label: root.textbox-font-label;
+                    textbox-bold: root.textbox-bold-active;
+                    textbox-italic: root.textbox-italic-active;
+                    textbox-underline: root.textbox-underline-active;
+                    textbox-palette: root.textbox-palette;
+                    textbox-color-index: root.textbox-color-index;
+                    textbox-size-step(steps) => { root.textbox-size-step(steps); }
+                    textbox-style-toggled(which) => { root.textbox-style-toggled(which); }
+                    textbox-color-selected(index) => { root.textbox-color-selected(index); }
+                    font-picker-requested(x, y) => {
+                        root.font-picker-x = x;
+                        root.font-picker-y = y;
+                        root.font-picker-requested();
+                    }
+                    back-to-typing => { canvas.focus-typing(); }
+                    image-selected: root.image-selected;
+                    active-stamp-name: root.active-stamp-name;
+                    active-stamp-image: root.active-stamp-image;
+                    stamp-resize-clicked(steps) => { root.stamp-resize-requested(steps); }
+                    selected-pages: root.organizer-selection-count;
+                    reordered: root.reordered;
+                    command(id) => { root.run(id); }
+                }
+
+                search-bar := SearchBar {
+                    x: max(canvas.x + 8px, parent.width - self.width - 20px);
+                    y: (content-area.options-shown ? content-area.options-height : 0px) + 8px;
+                    visible: root.search-open && !root.organizer;
+                    status: root.search-status;
+                    active: root.search-active;
+                    match-case <=> root.search-match-case;
+                    whole-words <=> root.search-whole-words;
+                    ignore-accents <=> root.search-ignore-accents;
+                    submitted(text) => { root.search-submitted(text); }
+                    options-changed => { root.search-options-changed(); }
+                    cleared => { root.search-cleared(); }
+                    previous => { root.search-previous-requested(); }
+                    next => { root.search-next-requested(); }
+                    closed => { root.close-search(); }
+                }
+
+                // What the app has to say: at the bottom, or at the top when
+                // what is selected would be covered.
+                notices := VerticalLayout {
+                    property <bool> at-top: canvas.bottom-taken && !root.organizer;
+                    property <length> room: self.width - 32px;
+                    x: root.organizer ? 0px : canvas.x;
+                    width: parent.width - self.x;
+                    y: self.at-top
+                        ? content-area.options-height + 8px + (root.search-open ? 52px : 0px)
+                        : parent.height - self.height - 12px - (root.ocr-batch-running ? 40px : 0px);
+                    height: self.preferred-height;
+                    spacing: 8px;
+
+                    if root.back-label != "" && root.can-go-back && !root.organizer: HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            background: Theme.panel;
+                            border-radius: Theme.radius;
+                            drop-shadow-blur: 12px;
+                            drop-shadow-offset-y: 3px;
+                            drop-shadow-color: Theme.shadow;
+                            HorizontalLayout {
+                                PushButton {
+                                    text: root.back-label;
+                                    tip: "Alt+←";
+                                    clicked => { root.run("back"); }
+                                }
+                            }
+                        }
+                    }
+                    if root.ocr-notice != "" && !root.ocr-batch-running: HorizontalLayout {
+                        alignment: center;
+                        Notice {
+                            text: root.ocr-notice;
+                            width-limit: notices.room;
+                            action: "Recognize text";
+                            action-clicked => { root.ocr-notice = ""; root.run("ocr-all"); }
+                            closed => { root.ocr-notice = ""; }
+                        }
+                    }
+                    if root.notice != "": HorizontalLayout {
+                        alignment: center;
+                        Notice {
+                            text: root.notice;
+                            width-limit: min(720px, notices.room);
+                            closed => { root.show-notice(""); }
+                        }
+                    }
+                    if root.error-notice != "": HorizontalLayout {
+                        alignment: center;
+                        Notice {
+                            text: root.error-notice;
+                            error: true;
+                            width-limit: min(720px, notices.room);
+                            closed => { root.error-notice = ""; }
+                        }
+                    }
+                }
+
+                if root.ocr-batch-running: TaskStrip {
+                    y: parent.height - self.height;
+                    width: 100%;
+                    text: root.ocr-batch-progress;
+                    progress: root.ocr-batch-fraction;
+                    cancelled => { root.ocr-batch-cancel-requested(); }
+                }
             }
         }
 
@@ -1178,14 +1541,8 @@ export component AppWindow inherits Window {
             bar-shown: !root.native-menu;
             menus: root.menus;
             submenus: root.submenus;
-            // Back to whatever had the keyboard.
-            closed => {
-                if (root.search-had-focus) {
-                    toolbar.focus-search();
-                } else {
-                    key-handler.focus();
-                }
-            }
+            list-rows: root.lists[root.list];
+            closed => { root.return-focus(); }
             activated(id) => { root.run(id); }
         }
 
@@ -1497,6 +1854,31 @@ export component AppWindow inherits Window {
             rename-submitted(name, new-name) => { root.stamp-renamed(name, new-name); }
             focus-released => { root.focus-document(); }
             closed => { root.stamps-closed(); }
+        }
+
+        if root.info-dialog == 1: PropertiesDialog {
+            name: root.document-name;
+            folder: root.properties-folder;
+            size: root.properties-size;
+            page-count: root.page-count;
+            message: root.properties-message;
+            open-folder => { root.open-folder-requested(); }
+            closed => { root.close-info(); }
+        }
+        if root.info-dialog == 2: ShortcutsDialog {
+            menus: root.menus;
+            closed => { root.close-info(); }
+        }
+        if root.info-dialog == 3: AboutDialog {
+            version: root.app-version;
+            closed => { root.close-info(); }
+        }
+        if root.info-dialog == 4: PreferencesDialog {
+            theme: root.theme;
+            languages: root.ocr-languages;
+            theme-selected(index) => { root.theme-selected(index); }
+            language-toggled(code) => { root.ocr-language-toggled(code); }
+            closed => { root.close-info(); }
         }
 
         // Unsaved-changes prompt on close: compact, with all four choices.

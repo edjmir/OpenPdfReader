@@ -113,6 +113,12 @@ pub const DEFAULT_TEXT_BOX_WIDTH: f64 = 200.0;
 /// box gets the default size instead of a sliver nobody can type in.
 const MIN_TEXT_BOX_DRAG: f64 = 12.0;
 
+/// Whether a press and release with the Text tool, in points, is a click and
+/// not the drawing of a box.
+pub fn is_text_box_click(start: (f64, f64), end: (f64, f64)) -> bool {
+    (end.0 - start.0).abs() < MIN_TEXT_BOX_DRAG || (end.1 - start.1).abs() < MIN_TEXT_BOX_DRAG
+}
+
 /// The box the text-box tool makes for a press at `start` and a release at
 /// `end`, both in the page's **view** space (points, top-left origin, the
 /// page as currently displayed, `view_size` large). A real drag gives that
@@ -125,13 +131,12 @@ pub fn text_box_view_rect(
     view_size: (f64, f64),
     min_height: f64,
 ) -> PageRect {
-    let (dragged_width, dragged_height) = ((end.0 - start.0).abs(), (end.1 - start.1).abs());
-    let (x, y, width, height) =
-        if dragged_width < MIN_TEXT_BOX_DRAG || dragged_height < MIN_TEXT_BOX_DRAG {
-            (start.0, start.1, DEFAULT_TEXT_BOX_WIDTH, min_height)
-        } else {
-            (start.0.min(end.0), start.1.min(end.1), dragged_width, dragged_height)
-        };
+    let (x, y, width, height) = if is_text_box_click(start, end) {
+        (start.0, start.1, DEFAULT_TEXT_BOX_WIDTH, min_height)
+    } else {
+        let (width, height) = ((end.0 - start.0).abs(), (end.1 - start.1).abs());
+        (start.0.min(end.0), start.1.min(end.1), width, height)
+    };
     fit_in_view(
         PageRect {
             x,
@@ -2108,6 +2113,30 @@ impl AppState {
         true
     }
 
+    /// Makes the selected text markup of another kind (one undo step). It
+    /// keeps its colour when the new kind offers it, else takes the one that
+    /// kind is set to. Returns `false` when nothing changed.
+    pub fn change_selected_markup_kind(&mut self, kind: MarkupKind) -> bool {
+        let Some(target) = self.selected_annotation else {
+            return false;
+        };
+        match self.annotation_kind(target) {
+            Some(pdf_core::AnnotationKind::Markup(current)) if current != kind => {}
+            _ => return false,
+        }
+        self.push_undo();
+        let Some(AnnotationTarget::PendingMarkup(index)) = self.adopt(target) else {
+            return false;
+        };
+        let markup = &mut self.markups[index];
+        markup.kind = kind;
+        if !crate::markup_settings::palette(kind).contains(&markup.color) {
+            markup.color = self.markup_settings.color(kind);
+        }
+        self.selected_annotation = Some(AnnotationTarget::PendingMarkup(index));
+        true
+    }
+
     /// The colour of the selected pending markup, if that is what is
     /// selected (one already in the file has no known colour here).
     pub fn selected_markup_color(&self) -> Option<pdf_core::Rgb> {
@@ -2733,6 +2762,13 @@ mod tests {
     /// Organizer selection as an ascending Vec, for assertions.
     fn selected(state: &AppState) -> Vec<usize> {
         state.organizer_selection().iter().copied().collect()
+    }
+
+    #[test]
+    fn a_small_movement_with_the_text_tool_is_a_click() {
+        assert!(is_text_box_click((50.0, 50.0), (50.0, 50.0)));
+        assert!(is_text_box_click((50.0, 50.0), (200.0, 52.0)));
+        assert!(!is_text_box_click((50.0, 50.0), (20.0, 90.0)));
     }
 
     #[test]
@@ -4544,6 +4580,29 @@ mod tests {
         assert!(!state.can_undo(), "a refused move is not an undo step");
         // It can still be deleted.
         assert!(state.delete_selected_annotation());
+    }
+
+    #[test]
+    fn a_mark_can_change_kind_and_keeps_a_colour_its_kind_offers() {
+        let (mut state, highlight, _) = state_with_existing_annotations();
+        assert!(!state.change_selected_markup_kind(MarkupKind::Underline), "nothing selected");
+
+        state.select_annotation_at(0, (50.0, 15.0));
+        assert!(!state.change_selected_markup_kind(MarkupKind::Highlight), "it is one already");
+        assert!(!state.can_undo());
+
+        assert!(state.change_selected_markup_kind(MarkupKind::Underline));
+        assert_eq!(state.pending_deleted_annotations(), [highlight]);
+        let underline = state.pending_markups()[0].clone();
+        assert_eq!(underline.kind, MarkupKind::Underline);
+        assert_eq!(underline.color, state.markup_settings().color(MarkupKind::Underline));
+        assert_eq!(state.selected_annotation(), Some(AnnotationTarget::PendingMarkup(0)));
+
+        // Both line kinds share a palette: the colour stays.
+        assert!(state.change_selected_markup_kind(MarkupKind::StrikeOut));
+        assert_eq!(state.pending_markups()[0].color, underline.color);
+        assert!(state.undo());
+        assert_eq!(state.pending_markups()[0].kind, MarkupKind::Underline);
     }
 
     #[test]

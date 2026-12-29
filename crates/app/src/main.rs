@@ -55,7 +55,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let initial_document = std::env::args_os()
         .nth(1)
         .map(|path| std::path::absolute(&path).unwrap_or_else(|_| path.into()));
-    bindings::wire_theme(&window, interface_settings::InterfaceSettings::load_default());
+    bindings::wire_interface(&window, interface_settings::InterfaceSettings::load_default());
     bindings::wire(&window, state, initial_document);
     window.run()
 }

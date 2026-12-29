@@ -1,4 +1,4 @@
-//! Persisted look of the interface: the theme.
+//! Persisted look of the interface: the theme and the side panel.
 //!
 //! Same storage policies as `search_settings.rs`: `<key>\t<value>` lines in a
 //! plain text file, written atomically (temp + rename); a failed write never
@@ -9,6 +9,29 @@ use std::io;
 use std::path::PathBuf;
 
 const THEME_KEY: &str = "theme";
+const PANEL_KEY: &str = "side-panel";
+const PANEL_WIDTH_KEY: &str = "side-panel-width";
+const PANEL_TAB_KEY: &str = "side-panel-tab";
+
+/// Narrowest and widest side panel, in logical pixels.
+const PANEL_WIDTHS: std::ops::RangeInclusive<u32> = 180..=400;
+/// In the order of the tabs.
+const PANEL_TABS: [&str; 3] = ["pages", "contents", "bookmarks"];
+
+/// The side panel as the user left it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidePanel {
+    pub shown: bool,
+    pub width: u32,
+    /// Position in [`PANEL_TABS`].
+    pub tab: u32,
+}
+
+impl Default for SidePanel {
+    fn default() -> Self {
+        Self { shown: true, width: 240, tab: 0 }
+    }
+}
 
 /// Which colours the interface uses. Documents look the same in all of them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -36,6 +59,7 @@ impl ThemeChoice {
 #[derive(Default)]
 pub struct InterfaceSettings {
     theme: ThemeChoice,
+    panel: SidePanel,
     /// `None` (tests): in-memory only.
     storage: Option<PathBuf>,
 }
@@ -53,19 +77,44 @@ impl InterfaceSettings {
     /// Loads from `storage`; a missing file, an unknown key or a malformed
     /// value leaves the default.
     pub fn load_from(storage: PathBuf) -> Self {
-        let theme = fs::read_to_string(&storage)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .filter(|&(key, _)| key == THEME_KEY)
-            .find_map(|(_, value)| {
-                ThemeChoice::ALL.into_iter().find(|theme| theme.name() == value.trim())
-            })
-            .unwrap_or_default();
-        Self {
-            theme,
-            storage: Some(storage),
+        let mut settings = Self { storage: Some(storage.clone()), ..Self::default() };
+        let text = fs::read_to_string(&storage).unwrap_or_default();
+        for (key, value) in text.lines().filter_map(|line| line.split_once('\t')) {
+            let value = value.trim();
+            match key {
+                THEME_KEY => {
+                    if let Some(theme) = ThemeChoice::ALL.into_iter().find(|theme| theme.name() == value) {
+                        settings.theme = theme;
+                    }
+                }
+                PANEL_KEY => settings.panel.shown = value != "hidden",
+                PANEL_WIDTH_KEY => {
+                    if let Some(width) = value.parse().ok().filter(|width| PANEL_WIDTHS.contains(width)) {
+                        settings.panel.width = width;
+                    }
+                }
+                PANEL_TAB_KEY => {
+                    if let Some(tab) = (0..).zip(PANEL_TABS).find_map(|(tab, name)| (name == value).then_some(tab)) {
+                        settings.panel.tab = tab;
+                    }
+                }
+                _ => {}
+            }
         }
+        settings
+    }
+
+    pub fn panel(&self) -> SidePanel {
+        self.panel
+    }
+
+    /// Remembers the side panel.
+    pub fn set_panel(&mut self, panel: SidePanel) -> io::Result<()> {
+        if panel == self.panel {
+            return Ok(());
+        }
+        self.panel = panel;
+        self.save()
     }
 
     pub fn theme(&self) -> ThemeChoice {
@@ -90,7 +139,16 @@ impl InterfaceSettings {
         }
         // Atomic replace: never leave half-written settings behind.
         let temp = storage.with_extension("tmp");
-        fs::write(&temp, format!("{THEME_KEY}\t{}\n", self.theme.name()))?;
+        let SidePanel { shown, width, tab } = self.panel;
+        let tab = PANEL_TABS.get(tab as usize).unwrap_or(&PANEL_TABS[0]);
+        fs::write(
+            &temp,
+            format!(
+                "{THEME_KEY}\t{}\n{PANEL_KEY}\t{}\n{PANEL_WIDTH_KEY}\t{width}\n{PANEL_TAB_KEY}\t{tab}\n",
+                self.theme.name(),
+                if shown { "shown" } else { "hidden" },
+            ),
+        )?;
         fs::rename(&temp, storage)
     }
 }
@@ -112,6 +170,23 @@ mod tests {
         settings.set_theme(ThemeChoice::Dark).unwrap();
         assert_eq!(InterfaceSettings::load_from(storage.clone()).theme(), ThemeChoice::Dark);
         assert!(!storage.with_extension("tmp").exists());
+        fs::remove_file(storage).unwrap();
+    }
+
+    #[test]
+    fn the_side_panel_stays_as_it_was_left() {
+        let storage = temp_storage("panel");
+        let _ = fs::remove_file(&storage);
+        let mut settings = InterfaceSettings::load_from(storage.clone());
+        assert_eq!(settings.panel(), SidePanel { shown: true, width: 240, tab: 0 });
+        let left = SidePanel { shown: false, width: 300, tab: 2 };
+        settings.set_panel(left).unwrap();
+        assert_eq!(InterfaceSettings::load_from(storage.clone()).panel(), left);
+
+        // A width that would not be reachable by dragging is not taken.
+        fs::write(&storage, "side-panel-width\t9000\nside-panel-tab\tcontents\n").unwrap();
+        let panel = InterfaceSettings::load_from(storage.clone()).panel();
+        assert_eq!(panel, SidePanel { shown: true, width: 240, tab: 1 });
         fs::remove_file(storage).unwrap();
     }
 

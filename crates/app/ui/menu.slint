@@ -44,6 +44,7 @@ export global MenuKeys {
     // The next row after `from`, going round, whose title starts with the
     // letter; -1 for none.
     pure callback next-with-letter([MenuRow], int, string) -> int;
+    pure callback next-name-with-letter([string], int, string) -> int;
 }
 
 component Glyph inherits Image {

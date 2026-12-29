@@ -1,6 +1,6 @@
-// Left sidebar: page thumbnails and, when the document has an outline, a
-// table-of-contents panel behind a small tab bar. Structure/style only —
-// thumbnail rendering and outline data live in Rust.
+// The side panel: page thumbnails, the document's contents and the bookmarks,
+// one tab each. Structure/style only — thumbnail rendering and outline data
+// live in Rust.
 
 import { ScrollView } from "std-widgets.slint";
 import { PageSlot } from "canvas.slint";
@@ -16,9 +16,19 @@ export struct OutlineRow {
     has-page: bool,
 }
 
+component EmptyText inherits Text {
+    x: 12px;
+    y: 14px;
+    color: Theme.text-secondary;
+    font-size: Theme.text-size;
+    wrap: word-wrap;
+}
+
 export component Sidebar inherits Rectangle {
-    // Thumbnails (fixed width, per-page height); images filled in lazily.
+    // Thumbnails (fixed width, per-page height), placed by Rust down the
+    // column; images filled in lazily.
     in property <[PageSlot]> thumbnails: [];
+    in property <length> thumbnails-height;
     // 1-based display position shown in the main view; 0 when none (the
     // canvas and this column share the pending page order).
     in property <int> current-page;
@@ -26,18 +36,23 @@ export component Sidebar inherits Rectangle {
     // and the insertion line's column y (< 0 hides it).
     in property <int> dragged-thumb: -1;
     in property <length> drop-indicator-y: -1px;
-    // Document outline; empty when the document has none (hides its tab).
+    // Document outline; empty when the document has none.
     in property <[OutlineRow]> outline: [];
     // Bookmarked pages of the open document (0-based, ascending).
     in property <[int]> bookmarks: [];
-    // 0 = thumbnails, 1 = contents, 2 = bookmarks; reset to 0 by Rust on open.
+    // 0 = thumbnails, 1 = contents, 2 = bookmarks.
     in-out property <int> active-tab: 0;
+    // What covers the top of the panel (the options bar).
+    in property <length> inset;
+    out property <length> list-height: content.height;
 
     in-out property <length> scroll-y <=> thumbs-flick.viewport-y;
 
     callback page-clicked(int);
     // Hover ✕ on a thumbnail: delete that slot from the pending view.
     callback page-deleted(int);
+    // A right click on a thumbnail (window coordinates).
+    callback page-menu(int, length, length);
     // Thumbnail reorder drag: slot picked up / pointer at column y / drop.
     callback reorder-started(int);
     callback reorder-moved(length);
@@ -48,161 +63,163 @@ export component Sidebar inherits Rectangle {
     callback bookmark-removed(int);
     callback scrolled();
 
-    property <bool> show-outline: root.active-tab == 1 && root.outline.length > 0;
-    property <bool> show-bookmarks: root.active-tab == 2;
     property <length> tabs-height: 40px;
+    // The three names, or three icons: never a mixture.
+    property <bool> as-icons: root.width < 228px;
+
+    pure function on-pixel(position: length) -> length {
+        return round(position / 1phx) * 1phx;
+    }
 
     background: Theme.panel;
     clip: true;
 
-    // Tab bar: Pages, Contents (only when an outline exists), Bookmarks.
-    Rectangle {
-        y: 0;
+    HorizontalLayout {
+        y: root.inset;
         height: root.tabs-height;
-        background: Theme.panel;
-
-        // All three as icons: their names do not fit side by side.
-        HorizontalLayout {
-            padding: 4px;
-            spacing: 4px;
-            Tab {
-                icon: Icons.files;
-                tip: "Pages";
-                active: !root.show-outline && !root.show-bookmarks;
-                clicked => { root.active-tab = 0; }
-            }
-            if root.outline.length > 0: Tab {
-                icon: Icons.list;
-                tip: "Contents";
-                active: root.show-outline;
-                clicked => { root.active-tab = 1; }
-            }
-            Tab {
-                icon: Icons.bookmark;
-                tip: "Bookmarks";
-                active: root.show-bookmarks;
-                clicked => { root.active-tab = 2; }
-            }
+        padding: 4px;
+        spacing: 4px;
+        Tab {
+            icon: Icons.files;
+            text: "Pages";
+            as-icon: root.as-icons;
+            active: root.active-tab == 0;
+            clicked => { root.active-tab = 0; }
+        }
+        Tab {
+            icon: Icons.list;
+            text: "Contents";
+            as-icon: root.as-icons;
+            active: root.active-tab == 1;
+            clicked => { root.active-tab = 1; }
+        }
+        Tab {
+            icon: Icons.bookmark;
+            text: "Bookmarks";
+            as-icon: root.as-icons;
+            active: root.active-tab == 2;
+            clicked => { root.active-tab = 2; }
         }
     }
 
     content := Rectangle {
-        y: root.tabs-height;
+        y: root.inset + root.tabs-height;
         width: 100%;
-        height: parent.height - root.tabs-height;
+        height: parent.height - self.y;
+        clip: true;
 
-        thumbs-flick := ScrollView {
-            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-            visible: !root.show-outline && !root.show-bookmarks;
-            // No drag-panning here: dragging a thumbnail *reorders* it
-            // (the wheel and the scrollbar still scroll).
+        thumbs-flick := Flickable {
+            width: parent.width;
+            height: parent.height;
+            visible: root.active-tab == 0;
+            // Dragging a thumbnail *reorders* it (the wheel and the
+            // scrollbar scroll).
+            interactive: false;
+            viewport-width: self.width;
+            viewport-height: max(self.height, root.thumbnails-height);
             changed viewport-y => { root.scrolled(); }
 
-            // Padding and spacing must match PAGE_SPACING in app.rs — the
-            // Rust thumbnail layout mirrors this geometry.
-            VerticalLayout {
-                padding: 10px;
-                spacing: 10px;
+            // See the reading canvas: pictures on whole pixels.
+            property <length> scroll-correction:
+                root.on-pixel(content.absolute-position.y + self.viewport-y)
+                - content.absolute-position.y - self.viewport-y;
 
-                for slot[index] in root.thumbnails: row := Rectangle {
-                    height: slot.height;
-                    // The picked-up page floats as a dimmed ghost until
-                    // dropped.
-                    opacity: index == root.dragged-thumb ? 0.4 : 1;
+            for slot[index] in root.thumbnails: row := Rectangle {
+                property <bool> current: index + 1 == root.current-page;
+                x: root.on-pixel(root.absolute-position.x + (root.width - slot.width) / 2) - root.absolute-position.x;
+                y: slot.y + thumbs-flick.scroll-correction;
+                width: slot.width;
+                height: slot.height;
+                background: Theme.page;
+                // The picked-up page floats as a dimmed ghost until
+                // dropped.
+                opacity: index == root.dragged-thumb ? 0.4 : 1;
 
-                    Rectangle {
-                        x: (parent.width - self.width) / 2;
-                        width: slot.width;
-                        height: slot.height;
-                        background: Theme.page;
+                Image {
+                    source: slot.image;
+                    width: 100%;
+                    height: 100%;
+                }
 
-                        Image {
-                            source: slot.image;
-                            width: 100%;
-                            height: 100%;
+                // Around the picture, not over it.
+                Rectangle {
+                    property <length> edge: row.current ? 4px : 1px;
+                    x: -self.edge;
+                    y: -self.edge;
+                    width: parent.width + 2 * self.edge;
+                    height: parent.height + 2 * self.edge;
+                    border-width: row.current ? 2px : 1px;
+                    border-radius: row.current ? 4px : 0px;
+                    border-color: row.current ? Theme.accent : Theme.divider;
+                }
+
+                Text {
+                    y: parent.height + 6px;
+                    width: 100%;
+                    text: index + 1;
+                    color: row.current ? Theme.text : Theme.text-secondary;
+                    font-size: Theme.small-text-size;
+                    font-weight: row.current ? Theme.strong : 400;
+                    horizontal-alignment: center;
+                }
+
+                // Click jumps to the page; dragging past a small
+                // threshold turns into a reorder instead (reported
+                // in column coordinates).
+                touch := TouchArea {
+                    property <length> press-y;
+                    property <bool> dragging: false;
+                    // An open hand says "this can be dragged"; it
+                    // closes while a page is being carried.
+                    mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.grab;
+
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down
+                            && event.button == PointerEventButton.left) {
+                            self.press-y = self.mouse-y;
+                            self.dragging = false;
                         }
-
-                        // Border overlay (drawn above the image): blue for
-                        // the current page, subtle outline otherwise.
-                        Rectangle {
-                            width: 100%;
-                            height: 100%;
-                            background: transparent;
-                            border-width: index + 1 == root.current-page ? 2px : 1px;
-                            border-color: index + 1 == root.current-page ? Theme.accent : Theme.divider;
+                        if (event.kind == PointerEventKind.down
+                            && event.button == PointerEventButton.right) {
+                            root.page-clicked(index);
+                            root.page-menu(index, self.absolute-position.x + self.mouse-x,
+                                self.absolute-position.y + self.mouse-y);
                         }
-
-                        // Page number badge, bottom-right.
-                        Rectangle {
-                            x: parent.width - self.width - 4px;
-                            y: parent.height - self.height - 4px;
-                            width: badge.preferred-width + 8px;
-                            height: badge.preferred-height + 4px;
-                            background: Theme.badge;
-                            border-radius: 3px;
-
-                            badge := Text {
-                                x: 4px;
-                                y: 2px;
-                                text: index + 1;
-                                color: Theme.on-badge;
-                                font-size: Theme.small-text-size;
+                        if (event.kind == PointerEventKind.up
+                            && event.button == PointerEventButton.left) {
+                            if (self.dragging) {
+                                root.reorder-dropped();
+                            } else {
+                                root.page-clicked(index);
                             }
-                        }
-
-                        // Click jumps to the page; dragging past a small
-                        // threshold turns into a reorder instead (reported
-                        // in column coordinates: row.y + local mouse y).
-                        touch := TouchArea {
-                            property <length> press-y;
-                            property <bool> dragging: false;
-                            // An open hand says "this can be dragged"; it
-                            // closes while a page is being carried.
-                            mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.grab;
-
-                            pointer-event(event) => {
-                                if (event.kind == PointerEventKind.down
-                                    && event.button == PointerEventButton.left) {
-                                    self.press-y = self.mouse-y;
-                                    self.dragging = false;
-                                }
-                                if (event.kind == PointerEventKind.up
-                                    && event.button == PointerEventButton.left) {
-                                    if (self.dragging) {
-                                        root.reorder-dropped();
-                                    } else {
-                                        root.page-clicked(index);
-                                    }
-                                    self.dragging = false;
-                                }
-                            }
-                            moved => {
-                                if (!self.dragging
-                                    && (self.mouse-y - self.press-y > 6px
-                                        || self.press-y - self.mouse-y > 6px)) {
-                                    self.dragging = true;
-                                    root.reorder-started(index);
-                                }
-                                if (self.dragging) {
-                                    root.reorder-moved(row.y + self.mouse-y);
-                                }
-                            }
-                        }
-
-                        // Delete button, revealed on hover (top-right;
-                        // hidden on the last remaining page). Being on
-                        // top, its click never reaches the drag area.
-                        delete-button := BadgeButton {
-                            x: parent.width - 26px;
-                            y: 2px;
-                            icon: Icons.x;
-                            tip: "Delete page";
-                            focusable: false;
-                            visible: (touch.has-hover || self.has-hover)
-                                && root.thumbnails.length > 1;
-                            clicked => { root.page-deleted(index); }
+                            self.dragging = false;
                         }
                     }
+                    moved => {
+                        if (!self.dragging
+                            && (self.mouse-y - self.press-y > 6px
+                                || self.press-y - self.mouse-y > 6px)) {
+                            self.dragging = true;
+                            root.reorder-started(index);
+                        }
+                        if (self.dragging) {
+                            root.reorder-moved(slot.y + self.mouse-y);
+                        }
+                    }
+                }
+
+                // Delete button, revealed on hover (hidden on the last
+                // remaining page). Being on top, its click never reaches
+                // the drag area.
+                BadgeButton {
+                    x: parent.width - 26px;
+                    y: 2px;
+                    icon: Icons.x;
+                    tip: "Delete page";
+                    focusable: false;
+                    visible: (touch.has-hover || self.has-hover)
+                        && root.thumbnails.length > 1;
+                    clicked => { root.page-deleted(index); }
                 }
             }
 
@@ -217,15 +234,16 @@ export component Sidebar inherits Rectangle {
 
         outline-flick := ScrollView {
             vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-            visible: root.show-outline;
+            visible: root.active-tab == 1;
 
             VerticalLayout {
+                alignment: start;
                 padding: 4px;
                 spacing: 2px;
 
                 for row[index] in root.outline: Rectangle {
-                    height: 24px;
-                    border-radius: 3px;
+                    height: 28px;
+                    border-radius: Theme.radius;
                     background: row-touch.has-hover ? Theme.hover : transparent;
 
                     row-touch := TouchArea {
@@ -233,14 +251,14 @@ export component Sidebar inherits Rectangle {
                     }
 
                     Text {
-                        x: 6px + row.depth * 12px;
-                        width: max(0px, parent.width - self.x - 4px);
+                        x: 8px + row.depth * 12px;
+                        width: max(0px, parent.width - self.x - 14px);
                         height: 100%;
                         vertical-alignment: center;
                         text: row.title;
                         // Entries without an in-document target are muted.
                         color: row.has-page ? Theme.text : Theme.text-secondary;
-                        font-size: Theme.small-text-size;
+                        font-size: Theme.tab-text-size;
                         overflow: elide;
                     }
                 }
@@ -249,15 +267,16 @@ export component Sidebar inherits Rectangle {
 
         bookmarks-flick := ScrollView {
             vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-            visible: root.show-bookmarks;
+            visible: root.active-tab == 2;
 
             VerticalLayout {
+                alignment: start;
                 padding: 4px;
                 spacing: 2px;
 
                 for page[index] in root.bookmarks: Rectangle {
-                    height: 26px;
-                    border-radius: 3px;
+                    height: 32px;
+                    border-radius: Theme.radius;
                     background: bookmark-touch.has-hover ? Theme.hover : transparent;
 
                     bookmark-touch := TouchArea {
@@ -266,20 +285,20 @@ export component Sidebar inherits Rectangle {
 
                     Text {
                         x: 8px;
-                        width: max(0px, parent.width - 30px);
+                        width: max(0px, parent.width - 52px);
                         height: 100%;
                         vertical-alignment: center;
                         text: "Page " + (page + 1);
                         color: Theme.text;
-                        font-size: Theme.small-text-size;
+                        font-size: Theme.tab-text-size;
                         overflow: elide;
                     }
 
                     // Remove button, revealed on row hover. Being on top,
                     // its click does not bubble into the row's jump.
                     ToolButton {
-                        x: parent.width - self.width;
-                        width: 26px;
+                        x: parent.width - self.width - 12px;
+                        width: 32px;
                         height: 100%;
                         icon: Icons.x;
                         tip: "Remove bookmark";
@@ -291,20 +310,19 @@ export component Sidebar inherits Rectangle {
             }
         }
 
-        if root.show-bookmarks && root.bookmarks.length == 0: Text {
-            x: 10px;
-            y: 12px;
-            width: parent.width - 20px;
-            text: "No bookmarks yet.\n\nCtrl+D bookmarks the current page.";
-            color: Theme.text-secondary;
-            font-size: Theme.small-text-size;
-            wrap: word-wrap;
+        if root.active-tab == 1 && root.outline.length == 0: EmptyText {
+            width: parent.width - 24px;
+            text: "This document has no table of contents.";
+        }
+        if root.active-tab == 2 && root.bookmarks.length == 0: EmptyText {
+            width: parent.width - 24px;
+            text: "No bookmarks yet. Use Ctrl+D to bookmark a page.";
         }
 
         ScrollBar {
             viewport-y <=> thumbs-flick.viewport-y;
             viewport-height: thumbs-flick.viewport-height;
-            visible-height: thumbs-flick.visible-height;
+            visible-height: thumbs-flick.height;
             visible: thumbs-flick.visible && self.viewport-height > self.visible-height;
         }
 
@@ -321,5 +339,11 @@ export component Sidebar inherits Rectangle {
             visible-height: bookmarks-flick.visible-height;
             visible: bookmarks-flick.visible && self.viewport-height > self.visible-height;
         }
+    }
+
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.divider;
     }
 }

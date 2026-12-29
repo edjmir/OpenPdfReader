@@ -1,0 +1,217 @@
+// The dialogs that only show something, and Preferences. The ones that lead to
+// a write to disk are in `app.slint`.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { CheckBox, Dialog, DialogText, PushButton, RadioRow, ScrollBar } from "controls.slint";
+import { MenuTitle } from "menu.slint";
+
+// One installed Tesseract language pack and whether it is selected.
+export struct OcrLanguage {
+    code: string,
+    selected: bool,
+}
+
+component CloseRow inherits HorizontalLayout {
+    callback clicked();
+    alignment: end;
+    PushButton {
+        text: "Close";
+        primary: true;
+        init => { self.focus(); }
+        clicked => { root.clicked(); }
+    }
+}
+
+component Fact inherits VerticalLayout {
+    in property <string> name;
+    in property <string> value;
+    spacing: 2px;
+    DialogText { text: root.name; tone: 1; font-size: Theme.small-text-size; }
+    DialogText { text: root.value; wrap: char-wrap; }
+}
+
+export component PropertiesDialog inherits Dialog {
+    in property <string> name;
+    in property <string> folder;
+    in property <string> size;
+    in property <int> page-count;
+    in property <string> message;
+    callback open-folder();
+    callback closed();
+
+    icon: Icons.info;
+    title: "Properties";
+    panel-width: 520px;
+
+    VerticalLayout {
+        spacing: 12px;
+        Fact { name: "File"; value: root.name; }
+        Fact { name: "Folder"; value: root.folder; }
+        Fact { name: "Size"; value: root.size; }
+        Fact { name: "Pages"; value: root.page-count; }
+        if root.message != "": DialogText { text: root.message; tone: 2; }
+        HorizontalLayout {
+            spacing: 8px;
+            PushButton {
+                text: "Open containing folder";
+                clicked => { root.open-folder(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            CloseRow { clicked => { root.closed(); } }
+        }
+    }
+}
+
+export component AboutDialog inherits Dialog {
+    in property <string> version;
+    callback closed();
+
+    icon: Icons.info;
+    title: "OpenPdfReader " + root.version;
+    panel-width: 460px;
+
+    VerticalLayout {
+        spacing: 12px;
+        DialogText { text: "A native PDF reader and editor. It works on your computer: no document leaves it."; }
+        DialogText { text: "Free software under the GNU General Public License, version 3. It comes with no warranty."; }
+        DialogText {
+            text: "Made with Slint, Poppler, lopdf, qpdf and Tesseract. Icons: Lucide.";
+            tone: 1;
+        }
+        CloseRow { clicked => { root.closed(); } }
+    }
+}
+
+component ShortcutRow inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> keys;
+    height: 26px;
+    Text {
+        text: root.name;
+        color: Theme.text;
+        font-size: Theme.text-size;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    Text {
+        text: root.keys;
+        color: Theme.text-secondary;
+        font-size: Theme.text-size;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+    }
+}
+
+export component ShortcutsDialog inherits Dialog {
+    // The menu's own table: what it shows is what works.
+    in property <[MenuTitle]> menus;
+    callback closed();
+
+    icon: Icons.info;
+    title: "Keyboard shortcuts";
+    panel-width: 520px;
+    panel-height: 640px;
+
+    // The arrows scroll, wherever the focus is in the dialog.
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        function scroll(by: length) {
+            list.viewport-y = min(0px, max(list.visible-height - list.viewport-height, list.viewport-y - by));
+        }
+        key-pressed(event) => {
+            if (event.text == Key.DownArrow) { self.scroll(52px); return accept; }
+            if (event.text == Key.UpArrow) { self.scroll(-52px); return accept; }
+            if (event.text == Key.PageDown) { self.scroll(list.visible-height - 26px); return accept; }
+            if (event.text == Key.PageUp) { self.scroll(26px - list.visible-height); return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            spacing: 12px;
+            Rectangle {
+                vertical-stretch: 1;
+                list := ScrollView {
+                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                    VerticalLayout {
+                        padding-right: 18px;
+                        alignment: start;
+                        DialogText { text: "Reading"; font-weight: Theme.strong; }
+                        for row in [
+                            { name: "Previous / next page", keys: "Page Up / Page Down, ← / →" },
+                            { name: "First / last page", keys: "Home / End" },
+                            { name: "Scroll", keys: "↑ / ↓" },
+                            { name: "Zoom around the pointer", keys: "Ctrl+wheel" },
+                            { name: "Menu", keys: "F10, Alt+letter" },
+                            { name: "Leave what is in progress", keys: "Esc" },
+                        ]: ShortcutRow { name: row.name; keys: row.keys; }
+                        Rectangle { height: 10px; }
+                        DialogText { text: "Typing a text box"; font-weight: Theme.strong; }
+                        for row in [
+                            { name: "Bold / italic / underline", keys: "Ctrl+B / Ctrl+I / Ctrl+U" },
+                            { name: "To the options and back", keys: "Tab" },
+                        ]: ShortcutRow { name: row.name; keys: row.keys; }
+                        for menu in root.menus: VerticalLayout {
+                            Rectangle { height: 10px; }
+                            DialogText { text: menu.title; font-weight: Theme.strong; }
+                            for row in menu.rows: VerticalLayout {
+                                if row.shortcut-text != "" || row.shortcut.to-string() != "": ShortcutRow {
+                                    name: row.title;
+                                    keys: row.shortcut-text != "" ? row.shortcut-text : row.shortcut.to-string();
+                                }
+                            }
+                        }
+                    }
+                }
+                ScrollBar {
+                    viewport-y <=> list.viewport-y;
+                    viewport-height: list.viewport-height;
+                    visible-height: list.visible-height;
+                }
+            }
+            CloseRow { clicked => { root.closed(); } }
+        }
+    }
+}
+
+export component PreferencesDialog inherits Dialog {
+    // 0 the system's, 1 light, 2 dark.
+    in property <int> theme;
+    in property <[OcrLanguage]> languages;
+    callback theme-selected(int);
+    callback language-toggled(string);
+    callback closed();
+
+    icon: Icons.settings;
+    title: "Preferences";
+    panel-width: 460px;
+
+    VerticalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            spacing: 6px;
+            DialogText { text: "Theme"; font-weight: Theme.strong; }
+            for name[index] in ["Same as the system", "Light", "Dark"]: RadioRow {
+                text: name;
+                active: root.theme == index;
+                clicked => { root.theme-selected(index); }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            DialogText { text: "Languages to recognize in scanned pages"; font-weight: Theme.strong; }
+            for language in root.languages: CheckBox {
+                text: language.code;
+                checked: language.selected;
+                toggled => { root.language-toggled(language.code); }
+            }
+            if root.languages.length == 0: DialogText {
+                text: "No language packs found. Install one for Tesseract, for example tesseract-langpack-spa.";
+                tone: 1;
+            }
+        }
+        CloseRow { clicked => { root.closed(); } }
+    }
+}

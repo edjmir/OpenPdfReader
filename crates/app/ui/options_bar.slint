@@ -1,0 +1,379 @@
+// What the active tool offers. A selected annotation has the options of the
+// tool that made it, whichever is active. While organizing pages, what can be
+// done with the selected ones.
+//
+// A text box being typed stays open while the keyboard is here: Tab goes from
+// the box to the first control and back from the last.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { ActiveColorName, Divider, PaletteColor, Swatch, ToolButton } from "controls.slint";
+
+// How to use the tool. Never cut: in a narrow window it takes a second line.
+component Hint inherits Text {
+    color: Theme.text-secondary;
+    font-size: Theme.small-text-size;
+    vertical-alignment: center;
+    wrap: word-wrap;
+    horizontal-stretch: 1;
+    min-width: 0px;
+}
+
+export component OptionsBar inherits Rectangle {
+    // `app::Tool`: 0 select, 1 markup, 2 image, 3 text box, 4 stamp.
+    in property <int> tool;
+    in property <bool> organizer;
+
+    // The markup tool's settings: the kind it makes (0 highlight,
+    // 1 underline, 2 strikethrough), that kind's colours and the one in use.
+    in property <int> markup-kind;
+    in property <[PaletteColor]> markup-palette;
+    in property <int> markup-color-index;
+    callback markup-kind-selected(int);
+    callback markup-color-selected(int);
+
+    // What is selected: 0 nothing, or a stamp of the file, which can only be
+    // deleted; 1 markup; 2 a text box; 3 a stamp not saved yet.
+    in property <bool> annotation-selected;
+    in property <int> annotation-kind;
+    in property <int> annotation-markup-kind;
+    in property <[PaletteColor]> annotation-palette;
+    // -1: not known, or not of the palette.
+    in property <int> annotation-color-index;
+    callback annotation-color-selected(int);
+    callback annotation-markup-kind-selected(int);
+
+    // The text controls: they show and change the box being typed, else the
+    // selected one, else what new boxes will be like.
+    in property <bool> textbox-editing;
+    out property <bool> text-controls: !root.organizer
+        && (root.textbox-editing || root.tool == 3 || (root.tool == 0 && root.annotation-kind == 2));
+    in property <string> textbox-size-label;
+    in property <string> textbox-font-label;
+    in property <bool> textbox-bold;
+    in property <bool> textbox-italic;
+    in property <bool> textbox-underline;
+    in property <[PaletteColor]> textbox-palette;
+    in property <int> textbox-color-index;
+    callback textbox-size-step(int);
+    // 0 bold, 1 italic, 2 underline.
+    callback textbox-style-toggled(int);
+    callback textbox-color-selected(int);
+    // Asks for the font list, below the button (window coordinates).
+    callback font-picker-requested(length, length);
+    // The keyboard goes back to the box being typed.
+    callback back-to-typing();
+    // Raised to bring the keyboard to the first text control.
+    in property <int> focus-request;
+
+    in property <bool> image-selected;
+
+    in property <string> active-stamp-name;
+    in property <image> active-stamp-image;
+    callback stamp-resize-clicked(int);
+
+    in property <int> selected-pages;
+    in property <bool> reordered;
+
+    // The id of a menu entry, see `AppWindow.run`.
+    callback command(string);
+
+    property <bool> selecting: !root.organizer && !root.text-controls && root.tool == 0;
+    property <bool> marking: !root.organizer && !root.text-controls
+        && (root.tool == 1 || (root.tool == 0 && root.annotation-kind == 1));
+    // The selected markup's, not the tool's.
+    property <bool> of-selected: root.tool == 0;
+    property <int> shown-kind: root.of-selected ? root.annotation-markup-kind : root.markup-kind;
+    property <bool> stamping: !root.organizer && !root.text-controls
+        && (root.tool == 4 || (root.tool == 0 && root.annotation-kind == 3));
+    property <bool> roomy: root.width >= 1000px;
+
+    function choose-kind(kind: int) {
+        if (root.of-selected) {
+            root.annotation-markup-kind-selected(kind);
+        } else {
+            root.markup-kind-selected(kind);
+        }
+    }
+
+    height: 40px;
+    min-width: 0px;
+    background: Theme.chrome;
+    accessible-role: groupbox;
+    accessible-label: "Options";
+
+    // Clicks here are not for the page behind.
+    TouchArea { scroll-event(event) => { return accept; } }
+
+    // The keyboard passes here on its way out of the text controls.
+    before := FocusScope {
+        width: 0px;
+        enabled: root.textbox-editing;
+        changed has-focus => { if (self.has-focus) { root.back-to-typing(); } }
+    }
+
+    HorizontalLayout {
+        padding: 4px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 4px;
+
+        // Markup: what the drag makes, and in which colour.
+        if root.marking: ToolButton {
+            icon: Icons.highlighter;
+            text: "Highlight";
+            tip: "Highlight (H)";
+            toggle: true;
+            active: root.shown-kind == 0;
+            clicked => { root.choose-kind(0); }
+        }
+        if root.marking: ToolButton {
+            icon: Icons.underline;
+            text: "Underline";
+            tip: "Underline (U)";
+            toggle: true;
+            active: root.shown-kind == 1;
+            clicked => { root.choose-kind(1); }
+        }
+        if root.marking: ToolButton {
+            icon: Icons.strikethrough;
+            text: "Strikethrough";
+            tip: "Strikethrough (K)";
+            toggle: true;
+            active: root.shown-kind == 2;
+            clicked => { root.choose-kind(2); }
+        }
+        if root.marking: Divider {}
+        for swatch[index] in root.marking ? (root.of-selected ? root.annotation-palette : root.markup-palette) : []: Swatch {
+            swatch: swatch;
+            active: index == (root.of-selected ? root.annotation-color-index : root.markup-color-index);
+            clicked => {
+                if (root.of-selected) {
+                    root.annotation-color-selected(index);
+                } else {
+                    root.markup-color-selected(index);
+                }
+            }
+        }
+        if root.marking: ActiveColorName {
+            palette: root.of-selected ? root.annotation-palette : root.markup-palette;
+            index: root.of-selected ? root.annotation-color-index : root.markup-color-index;
+        }
+
+        // Text.
+        if root.text-controls: font-button := ToolButton {
+            property <int> request: root.focus-request;
+            changed request => { self.focus(); }
+            width: root.roomy ? 150px : 128px;
+            text: root.textbox-font-label;
+            tip: "Font";
+            opens-list: true;
+            accessible-label: "Font, " + root.textbox-font-label;
+            clicked => {
+                root.font-picker-requested(
+                    self.absolute-position.x, self.absolute-position.y + self.height + 4px);
+            }
+        }
+        if root.text-controls: ToolButton {
+            icon: Icons.bold;
+            tip: "Bold (Ctrl+B)";
+            toggle: true;
+            active: root.textbox-bold;
+            clicked => { root.textbox-style-toggled(0); }
+        }
+        if root.text-controls: ToolButton {
+            icon: Icons.italic;
+            tip: "Italic (Ctrl+I)";
+            toggle: true;
+            active: root.textbox-italic;
+            clicked => { root.textbox-style-toggled(1); }
+        }
+        if root.text-controls: ToolButton {
+            icon: Icons.underline;
+            tip: "Underline (Ctrl+U)";
+            toggle: true;
+            active: root.textbox-underline;
+            clicked => { root.textbox-style-toggled(2); }
+        }
+        if root.text-controls: Divider {}
+        if root.text-controls: ToolButton {
+            icon: Icons.a-arrow-down;
+            tip: "Smaller text";
+            clicked => { root.textbox-size-step(-1); }
+        }
+        if root.text-controls: Text {
+            text: root.textbox-size-label + " pt";
+            color: Theme.text;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            min-width: 44px;
+        }
+        if root.text-controls: ToolButton {
+            icon: Icons.a-arrow-up;
+            tip: "Larger text";
+            clicked => { root.textbox-size-step(1); }
+        }
+        if root.text-controls: Divider {}
+        for swatch[index] in root.text-controls ? root.textbox-palette : []: Swatch {
+            swatch: swatch;
+            active: index == root.textbox-color-index;
+            clicked => { root.textbox-color-selected(index); }
+        }
+        if root.text-controls: ActiveColorName {
+            palette: root.textbox-palette;
+            index: root.textbox-color-index;
+            min-width: 48px;
+        }
+        if root.text-controls && root.tool == 3: Hint {
+            text: root.textbox-editing
+                ? "Esc or a click outside finishes it"
+                : "Drag or click on the page, then type";
+        }
+
+        // Image.
+        if !root.organizer && root.tool == 2 && !root.textbox-editing && root.image-selected: ToolButton {
+            icon: Icons.image-up;
+            text: "Replace…";
+            tip: "Replace the image…";
+            clicked => { root.command("replace-image"); }
+        }
+        if !root.organizer && root.tool == 2 && !root.textbox-editing && root.image-selected: ToolButton {
+            icon: Icons.download;
+            text: "Save…";
+            tip: "Save the image…";
+            clicked => { root.command("save-image"); }
+        }
+        if !root.organizer && root.tool == 2 && !root.textbox-editing && !root.image-selected: Hint {
+            text: "Click an image on the page";
+        }
+
+        // Stamp: the one in use.
+        if root.stamping && root.tool == 4 && root.active-stamp-name != "": Rectangle {
+            width: 44px;
+            background: Theme.page;
+            border-width: 1px;
+            border-color: Theme.control-border;
+            border-radius: 4px;
+            Image {
+                x: 3px;
+                y: 3px;
+                width: parent.width - 6px;
+                height: parent.height - 6px;
+                source: root.active-stamp-image;
+                image-fit: contain;
+            }
+        }
+        if root.stamping && root.tool == 4: Text {
+            text: root.active-stamp-name;
+            color: Theme.text;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            overflow: elide;
+            max-width: 200px;
+            min-width: min(self.preferred-width, 200px);
+        }
+        if root.stamping: ToolButton {
+            icon: Icons.stamp;
+            text: "Manage stamps…";
+            clicked => { root.command("stamps"); }
+        }
+        if root.stamping && root.annotation-kind == 3: Divider {}
+        if root.stamping && root.annotation-kind == 3: ToolButton {
+            icon: Icons.minus;
+            text: "Smaller";
+            tip: "Make the stamp smaller";
+            clicked => { root.stamp-resize-clicked(-1); }
+        }
+        if root.stamping && root.annotation-kind == 3: ToolButton {
+            icon: Icons.plus;
+            text: "Larger";
+            tip: "Make the stamp larger";
+            clicked => { root.stamp-resize-clicked(1); }
+        }
+        if root.stamping && root.tool == 4 && !root.annotation-selected: Hint {
+            text: "Click to place it, or drag to choose the size";
+        }
+
+        // Pages, while organizing.
+        if root.organizer && root.selected-pages == 0: Text {
+            text: "Select pages to rotate, extract or delete them";
+            color: Theme.text;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+        if root.organizer && root.selected-pages > 0: Text {
+            text: root.selected-pages == 1 ? "1 page selected" : root.selected-pages + " pages selected";
+            color: Theme.text;
+            font-size: Theme.text-size;
+            font-weight: Theme.strong;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+        if root.organizer: ToolButton {
+            text: "Select all";
+            tip: "Select all pages (Ctrl+A)";
+            clicked => { root.command("select-all-pages"); }
+        }
+        if root.organizer && root.selected-pages > 0: Divider {}
+        if root.organizer && root.selected-pages > 0: ToolButton {
+            icon: Icons.rotate-ccw;
+            text: root.roomy ? "Rotate left" : "";
+            tip: "Rotate left (Ctrl+←)";
+            clicked => { root.command("rotate-left"); }
+        }
+        if root.organizer && root.selected-pages > 0: ToolButton {
+            icon: Icons.rotate-cw;
+            text: root.roomy ? "Rotate right" : "";
+            tip: "Rotate right (Ctrl+→)";
+            clicked => { root.command("rotate-right"); }
+        }
+        if root.organizer && root.selected-pages > 0: ToolButton {
+            icon: Icons.file-output;
+            text: "Extract…";
+            clicked => { root.command("extract"); }
+        }
+        if root.organizer && root.selected-pages > 0: ToolButton {
+            icon: Icons.trash-2;
+            text: "Delete";
+            tip: "Delete the selected pages (Delete)";
+            clicked => { root.command("delete-page"); }
+        }
+
+        Rectangle { horizontal-stretch: 0.001; }
+
+        // The selected annotation, whatever it is.
+        if root.selecting == false && !root.organizer && !root.textbox-editing && root.annotation-selected && root.annotation-kind == 2: ToolButton {
+            icon: Icons.pen-line;
+            text: "Edit text";
+            tip: "Edit this text box (double click)";
+            clicked => { root.command("edit-annotation"); }
+        }
+        if !root.organizer && !root.textbox-editing && root.annotation-selected: ToolButton {
+            icon: Icons.trash-2;
+            text: "Delete";
+            tip: "Delete annotation (Delete)";
+            clicked => { root.command("delete-annotation"); }
+        }
+        if root.organizer: ToolButton {
+            icon: Icons.list-restart;
+            text: root.roomy || root.selected-pages == 0 ? "Reset page order and pages" : "";
+            tip: "Reset page order and pages";
+            enabled: root.reordered;
+            clicked => { root.command("reset-pages"); }
+        }
+    }
+
+    after := FocusScope {
+        width: 0px;
+        enabled: root.textbox-editing;
+        changed has-focus => { if (self.has-focus) { root.back-to-typing(); } }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.divider;
+    }
+}
