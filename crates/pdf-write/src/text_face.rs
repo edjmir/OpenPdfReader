@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 
+use pdf_core::FontStyle;
+
 use crate::free_text::{helvetica_advance, FREE_TEXT_PADDING};
 use crate::system_font::{self, SystemFont};
 
@@ -25,12 +27,43 @@ const MAX_LEADING: f64 = 2.0;
 /// Fontconfig's weight for "Regular".
 const REGULAR_WEIGHT: f64 = 80.0;
 
+/// Fontconfig's weights that count as bold: SemiBold to Black, and "Bold".
+const BOLD_WEIGHTS: std::ops::RangeInclusive<f64> = 180.0..=210.0;
+const BOLD_WEIGHT: f64 = 200.0;
+
+/// How far from its family's regular an italic or a bold may be: an italic
+/// is of the same weight, a bold clearly heavier.
+const SAME_WEIGHT: f64 = 20.0;
+const HEAVIER: f64 = 60.0;
+
+/// One face of an installed family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FaceFile {
+    path: PathBuf,
+    postscript_name: String,
+    /// The weight to use a variable font at, when not its default one.
+    weight: Option<u16>,
+}
+
 /// A font family installed on this computer that text boxes can embed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledFont {
     pub family: String,
-    path: PathBuf,
-    postscript_name: String,
+    regular: FaceFile,
+    bold: Option<FaceFile>,
+    italic: Option<FaceFile>,
+    bold_italic: Option<FaceFile>,
+}
+
+impl InstalledFont {
+    fn face(&self, style: FontStyle) -> Option<&FaceFile> {
+        match (style.bold, style.italic) {
+            (false, false) => Some(&self.regular),
+            (true, false) => self.bold.as_ref(),
+            (false, true) => self.italic.as_ref(),
+            (true, true) => self.bold_italic.as_ref(),
+        }
+    }
 }
 
 /// The installed families a text box can be written in, sorted by name:
@@ -46,11 +79,39 @@ pub fn installed_fonts() -> Vec<InstalledFont> {
         .unwrap_or_default()
 }
 
-/// Picks one face per family out of `fc-list`'s answer: the upright one
-/// nearest to the regular weight and width. A family whose best face cannot
-/// be embedded is left out, rather than offered in its Thin or Black.
+/// One line of `fc-list`'s answer.
+struct ListedFace<'a> {
+    path: &'a str,
+    postscript_name: &'a str,
+    index: u32,
+    true_type: bool,
+    upright: bool,
+    weight: f64,
+    width: f64,
+}
+
+impl ListedFace<'_> {
+    /// Whether the file draws this very face by default. A non-zero index is
+    /// a later face of a collection, or a variable font's named instance.
+    fn is_default(&self) -> bool {
+        self.true_type && self.index == 0
+    }
+
+    fn file(&self, weight: Option<u16>) -> FaceFile {
+        FaceFile {
+            path: PathBuf::from(self.path),
+            postscript_name: self.postscript_name.to_owned(),
+            weight,
+        }
+    }
+}
+
+/// Groups `fc-list`'s answer into families: the upright face nearest to the
+/// regular weight and width, and the bold and italic ones that go with it. A
+/// family whose regular cannot be embedded is left out, rather than offered
+/// in its Thin or Black.
 fn parse_font_list(listing: &str) -> Vec<InstalledFont> {
-    let mut best: HashMap<&str, (f64, bool, InstalledFont)> = HashMap::new();
+    let mut families: HashMap<&str, Vec<ListedFace>> = HashMap::new();
     for line in listing.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
         let [family, index, variable, format, color, slant, weight, width, postscript_name, path] =
@@ -62,34 +123,92 @@ fn parse_font_list(listing: &str) -> Vec<InstalledFont> {
         // style string; no real family uses these characters.
         let nameable = !family.is_empty() && !family.contains(['\'', '"', ';', ',', '\\']);
         // The variable entry repeats the named instances listed beside it.
-        if !nameable || variable == "True" || slant != "0" {
+        if !nameable || variable == "True" {
             continue;
         }
+        let Ok(index) = index.parse() else { continue };
         let number = |text: &str, default: f64| text.parse::<f64>().unwrap_or(default);
-        let distance = (number(weight, REGULAR_WEIGHT) - REGULAR_WEIGHT).abs()
-            + (number(width, 100.0) - 100.0).abs();
-        // A non-zero index is a later face of a collection, or a variable
-        // font's instance other than the one its outlines draw by default.
-        let embeddable = index == "0" && format == "TrueType" && color != "True";
-        let better = best.get(family).is_none_or(|(known, known_embeddable, _)| {
-            distance < *known || (distance == *known && embeddable && !known_embeddable)
+        families.entry(family).or_default().push(ListedFace {
+            path,
+            postscript_name,
+            index,
+            true_type: format == "TrueType" && color != "True",
+            upright: slant == "0",
+            weight: number(weight, REGULAR_WEIGHT),
+            width: number(width, 100.0),
         });
-        if better {
-            let font = InstalledFont {
-                family: family.to_owned(),
-                path: PathBuf::from(path),
-                postscript_name: postscript_name.to_owned(),
-            };
-            best.insert(family, (distance, embeddable, font));
-        }
     }
-    let mut fonts: Vec<InstalledFont> = best
-        .into_values()
-        .filter(|(_, embeddable, _)| *embeddable)
-        .map(|(_, _, font)| font)
+
+    let mut fonts: Vec<InstalledFont> = families
+        .into_iter()
+        .filter_map(|(family, faces)| {
+            let distance = |face: &ListedFace| {
+                (face.weight - REGULAR_WEIGHT).abs() + (face.width - 100.0).abs()
+            };
+            let regular = faces.iter().filter(|face| face.upright).min_by(|one, other| {
+                distance(one)
+                    .total_cmp(&distance(other))
+                    .then(other.is_default().cmp(&one.is_default()))
+            })?;
+            if !regular.is_default() {
+                return None;
+            }
+            let italic = faces
+                .iter()
+                .filter(|face| {
+                    !face.upright
+                        && face.is_default()
+                        && face.width == regular.width
+                        && (face.weight - regular.weight).abs() <= SAME_WEIGHT
+                })
+                .min_by(|one, other| {
+                    let away = |face: &ListedFace| (face.weight - regular.weight).abs();
+                    away(one).total_cmp(&away(other))
+                });
+            Some(InstalledFont {
+                family: family.to_owned(),
+                regular: regular.file(None),
+                bold: bold_of(regular, &faces),
+                italic: italic.map(|face| face.file(None)),
+                bold_italic: italic.and_then(|italic| bold_of(italic, &faces)),
+            })
+        })
         .collect();
     fonts.sort_by_key(|font| (font.family.to_lowercase(), font.family.clone()));
     fonts
+}
+
+/// The bold of `face` among its family's `faces`: a file of its own, or the
+/// same variable file further along its weight axis.
+fn bold_of(face: &ListedFace, faces: &[ListedFace]) -> Option<FaceFile> {
+    // Fontconfig keeps the instance of a variable font in the high half.
+    let instance = |bold: &ListedFace| {
+        bold.path == face.path && bold.index > 0xFFFF && bold.index & 0xFFFF == 0
+    };
+    faces
+        .iter()
+        .filter(|bold| {
+            bold.upright == face.upright
+                && bold.true_type
+                && bold.width == face.width
+                && BOLD_WEIGHTS.contains(&bold.weight)
+                && bold.weight >= face.weight + HEAVIER
+                && (bold.index == 0 || instance(bold))
+        })
+        .min_by(|one, other| {
+            let away = |bold: &ListedFace| (bold.weight - BOLD_WEIGHT).abs();
+            away(one).total_cmp(&away(other)).then(one.index.cmp(&other.index))
+        })
+        .map(|bold| {
+            // Fontconfig's scale to the font's own (OpenType) one.
+            let weight = match bold.weight {
+                weight if weight < 190.0 => 600,
+                weight if weight < 203.0 => 700,
+                weight if weight < 208.0 => 800,
+                _ => 900,
+            };
+            bold.file((bold.index != 0).then_some(weight))
+        })
 }
 
 /// A typeface ready to lay text out: built-in Helvetica, or an installed
@@ -98,21 +217,27 @@ fn parse_font_list(listing: &str) -> Vec<InstalledFont> {
 pub struct TextFace {
     /// `None` for Helvetica, which every viewer has.
     installed: Option<Arc<SystemFont>>,
+    style: FontStyle,
 }
 
 impl TextFace {
     /// The base-14 Helvetica: never embedded, limited to Western European
     /// characters.
-    pub fn helvetica() -> Self {
-        Self { installed: None }
+    pub fn built_in(style: FontStyle) -> Self {
+        Self { installed: None, style }
     }
 
-    /// Reads an installed font. `None` when it cannot be embedded after all
-    /// (no outlines, or a licence that forbids it) or its file is gone.
-    pub fn load(font: &InstalledFont) -> Option<Self> {
-        system_font::load_file(&font.path, &font.postscript_name).map(|font| Self {
-            installed: Some(Arc::new(font)),
-        })
+    /// Reads an installed font in one of its styles. `None` when the family
+    /// has no such face, when it cannot be embedded after all (no outlines,
+    /// or a licence that forbids it) or its file is gone.
+    pub fn load(font: &InstalledFont, style: FontStyle) -> Option<Self> {
+        let face = font.face(style)?;
+        let font = system_font::load_file(&face.path, &face.postscript_name, face.weight)?;
+        Some(Self { installed: Some(Arc::new(font)), style })
+    }
+
+    pub(crate) fn style(&self) -> FontStyle {
+        self.style
     }
 
     /// The font file behind it; `None` for Helvetica.
@@ -149,7 +274,7 @@ impl TextFace {
         match &self.installed {
             None => characters
                 .into_iter()
-                .filter_map(|character| Some((character, helvetica_advance(character)?)))
+                .filter_map(|character| Some((character, helvetica_advance(character, self.style.bold)?)))
                 .collect(),
             Some(font) => {
                 characters.retain(|&character| !needs_shaping(character));
@@ -250,7 +375,7 @@ mod tests {
     use super::*;
 
     fn wrap(text: &str, size: f64, width: f64) -> Vec<String> {
-        TextFace::helvetica().wrap(text, size, width)
+        TextFace::built_in(FontStyle::default()).wrap(text, size, width)
     }
 
     #[test]
@@ -273,7 +398,7 @@ mod tests {
 
     #[test]
     fn height_grows_by_one_leading_per_line() {
-        let face = TextFace::helvetica();
+        let face = TextFace::built_in(FontStyle::default());
         assert_eq!(face.height(1, 10.0), 12.0 + 2.0 * FREE_TEXT_PADDING);
         assert_eq!(face.height(3, 10.0), 36.0 + 2.0 * FREE_TEXT_PADDING);
         assert_eq!(face.height(0, 10.0), face.height(1, 10.0));
@@ -281,7 +406,7 @@ mod tests {
 
     #[test]
     fn helvetica_reports_what_it_cannot_draw_once_each() {
-        let face = TextFace::helvetica();
+        let face = TextFace::built_in(FontStyle::default());
         assert!(face.supports("Señor “X”\n\t€"));
         assert_eq!(face.unsupported("aΩbΩ日"), ['Ω', '日']);
     }
@@ -305,9 +430,38 @@ garbage
         let fonts = parse_font_list(listing);
         let found: Vec<(&str, &str)> = fonts
             .iter()
-            .map(|font| (font.family.as_str(), font.postscript_name.as_str()))
+            .map(|font| (font.family.as_str(), font.regular.postscript_name.as_str()))
             .collect();
         assert_eq!(found, [("adwaita", "Adwaita-Regular"), ("Open Sans", "OpenSans-Regular")]);
+        // Each style is a face of the family, or nothing.
+        let name = |face: &Option<FaceFile>| face.as_ref().map(|face| face.postscript_name.clone());
+        assert_eq!(name(&fonts[1].bold).as_deref(), Some("OpenSans-Bold"));
+        assert_eq!(name(&fonts[1].italic).as_deref(), Some("OpenSans-Italic"));
+        assert_eq!(fonts[1].bold_italic, None);
+        assert_eq!((&fonts[0].bold, &fonts[0].italic), (&None, &None));
+    }
+
+    #[test]
+    fn a_variable_family_takes_its_bold_from_the_same_file() {
+        let listing = "\
+Var\t0\tFalse\tTrueType\tFalse\t0\t80\t100\tVar-Regular\t/v.ttf
+Var\t0\tTrue\tTrueType\tFalse\t0\t[80 210]\t100\t\t/v.ttf
+Var\t196608\tFalse\tTrueType\tFalse\t0\t180\t100\tVar-SemiBold\t/v.ttf
+Var\t262144\tFalse\tTrueType\tFalse\t0\t200\t100\tVar-Bold\t/v.ttf
+Var\t327680\tFalse\tTrueType\tFalse\t100\t200\t100\tVar-BoldSlanted\t/v.ttf
+Heavy\t0\tFalse\tTrueType\tFalse\t0\t210\t100\tHeavy\t/h.ttf
+Pack\t0\tFalse\tTrueType\tFalse\t0\t80\t100\tPack\t/p.ttc
+Pack\t1\tFalse\tTrueType\tFalse\t0\t200\t100\tPack-Bold\t/p.ttc
+";
+        let fonts = parse_font_list(listing);
+        let [heavy, pack, var] = fonts.as_slice() else { panic!("{fonts:?}") };
+        let bold = var.bold.as_ref().unwrap();
+        assert_eq!((bold.postscript_name.as_str(), bold.weight), ("Var-Bold", Some(700)));
+        // Slanted only through an axis: no italic file to start from.
+        assert_eq!((&var.italic, &var.bold_italic), (&None, &None));
+        // A black-only family has nothing bolder, and a collection's later
+        // faces cannot be embedded.
+        assert_eq!((&heavy.bold, &pack.bold), (&None, &None));
     }
 
     #[test]

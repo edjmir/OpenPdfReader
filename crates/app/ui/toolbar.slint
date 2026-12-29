@@ -47,10 +47,15 @@ component Swatch inherits Rectangle {
 // "A+" would close the box instead of enlarging its text.
 component QuietButton inherits Rectangle {
     in property <string> text;
+    // A switch that is on.
+    in property <bool> active: false;
+    in property <int> font-weight: 400;
+    in property <bool> font-italic: false;
     callback clicked();
     width: 36px;
     border-radius: 4px;
-    background: touch.pressed ? #5c5c5c : (touch.has-hover ? #4b4b4b : #3c3c3c);
+    background: root.active ? #2f5f8f
+        : (touch.pressed ? #5c5c5c : (touch.has-hover ? #4b4b4b : #3c3c3c));
     border-width: 1px;
     border-color: #555555;
     accessible-role: button;
@@ -59,6 +64,8 @@ component QuietButton inherits Rectangle {
     Text {
         width: parent.width - 8px;
         text: root.text;
+        font-weight: root.font-weight;
+        font-italic: root.font-italic;
         color: #e8e8e8;
         overflow: elide;
         horizontal-alignment: center;
@@ -124,13 +131,17 @@ export component ToolBar inherits Rectangle {
     // Text tool's setting for new boxes. Shown in all three situations.
     in property <string> textbox-size-label: "12";
     in property <bool> textbox-editing: false;
-    property <bool> text-controls: !root.organizer
+    out property <bool> text-controls: !root.organizer
         && (root.tool == 3 || root.textbox-editing
             || (root.tool == 0 && root.annotation-kind == 2));
     in property <[color]> textbox-palette: [];
     in property <int> textbox-color-index: 0;
     callback textbox-size-step(int);
     in property <string> textbox-font-label;
+    in property <bool> textbox-bold: false;
+    in property <bool> textbox-italic: false;
+    // Bold (false) or italic (true) was switched.
+    callback textbox-style-toggled(bool);
     // Asks for the font list, below the button (window coordinates).
     callback font-picker-requested(length, length);
     callback textbox-color-selected(int);
@@ -576,6 +587,24 @@ export component ToolBar inherits Rectangle {
             }
 
             if root.text-controls: QuietButton {
+                width: 28px;
+                text: "B";
+                font-weight: 800;
+                active: root.textbox-bold;
+                accessible-label: "Bold";
+                clicked => { root.textbox-style-toggled(false); }
+            }
+
+            if root.text-controls: QuietButton {
+                width: 28px;
+                text: "I";
+                font-italic: true;
+                active: root.textbox-italic;
+                accessible-label: "Italic";
+                clicked => { root.textbox-style-toggled(true); }
+            }
+
+            if root.text-controls: QuietButton {
                 text: "A−";
                 clicked => { root.textbox-size-step(-1); }
             }
@@ -600,7 +629,10 @@ export component ToolBar inherits Rectangle {
             }
 
             if !root.organizer && root.tool == 3: Text {
+                // The first to give way when the row is too narrow.
                 text: "Drag a box on the page (or click), then type";
+                overflow: elide;
+                min-width: 0px;
                 color: #a0a0a0;
                 font-size: 11px;
                 vertical-alignment: center;

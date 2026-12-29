@@ -394,6 +394,13 @@ pub struct Markup {
     pub color: Rgb,
 }
 
+/// Bold and italic, as drawn by a family's own faces — never synthesized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FontStyle {
+    pub bold: bool,
+    pub italic: bool,
+}
+
 /// A free-text box to be written into a document: text typed straight onto
 /// the page (the way to fill a form that was never made into one).
 #[derive(Debug, Clone, PartialEq)]
@@ -408,6 +415,7 @@ pub struct FreeText {
     /// The installed font family it is written in; `None` is the built-in
     /// Helvetica.
     pub font: Option<String>,
+    pub style: FontStyle,
     /// Font size in points.
     pub font_size: f64,
     pub color: Rgb,
@@ -476,6 +484,7 @@ pub struct FreeTextContent {
     pub text: String,
     /// As in [`FreeText::font`]: `None` when the annotation names no family.
     pub font: Option<String>,
+    pub style: FontStyle,
     pub font_size: f64,
     pub color: Rgb,
     /// Extra clockwise turn of the text relative to the stored page, as in

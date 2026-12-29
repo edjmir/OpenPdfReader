@@ -289,6 +289,12 @@ export component AppWindow inherits Window {
     in property <int> textbox-color-index: 0;
     callback textbox-size-step(int);
     in property <string> textbox-font: "Helvetica";
+    in property <bool> textbox-bold: false;
+    in property <bool> textbox-italic: false;
+    // What the B / I buttons show; the two above are the box being typed.
+    in property <bool> textbox-bold-active: false;
+    in property <bool> textbox-italic-active: false;
+    callback textbox-style-toggled(bool);
     in property <string> textbox-font-label;
     // The font list (first entry: the built-in font).
     in-out property <bool> font-picker-open: false;
@@ -978,6 +984,13 @@ export component AppWindow inherits Window {
                 root.redo-requested();
                 return accept;
             }
+            // Bold / italic. Not menu entries: a click on one would end the
+            // typing before it could apply. The typing box passes them on.
+            if (event.modifiers.control && toolbar.text-controls
+                    && (event.text.to-lowercase() == "b" || event.text.to-lowercase() == "i")) {
+                root.textbox-style-toggled(event.text.to-lowercase() == "i");
+                return accept;
+            }
             if (event.text == Key.F8) {
                 root.organizer-toggle-requested();
                 return accept;
@@ -1059,6 +1072,9 @@ export component AppWindow inherits Window {
                 annotation-edit-clicked => { root.annotation-edit-requested(); }
                 textbox-size-label: root.textbox-size-label;
                 textbox-font-label: root.textbox-font-label;
+                textbox-bold: root.textbox-bold-active;
+                textbox-italic: root.textbox-italic-active;
+                textbox-style-toggled(italic) => { root.textbox-style-toggled(italic); }
                 font-picker-requested(x, y) => {
                     root.font-picker-x = x;
                     root.font-picker-y = y;
@@ -1164,6 +1180,8 @@ export component AppWindow inherits Window {
                         textbox-width: root.textbox-width;
                         textbox-height: root.textbox-height;
                         textbox-font: root.textbox-font;
+                        textbox-bold: root.textbox-bold;
+                        textbox-italic: root.textbox-italic;
                         textbox-font-size: root.textbox-font-size;
                         textbox-padding: root.textbox-padding;
                         textbox-color: root.textbox-color;

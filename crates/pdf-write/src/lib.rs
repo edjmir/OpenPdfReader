@@ -24,6 +24,7 @@ pub use encrypt::{save_encrypted, Encryption, Permissions};
 pub use annotations::list_annotations;
 pub use forms::list_fields;
 pub use free_text::FREE_TEXT_PADDING;
+pub use system_font::helvetica_stand_in;
 pub use text_face::{installed_fonts, InstalledFont, TextFace};
 pub use images::list_images;
 pub use text_edit::{

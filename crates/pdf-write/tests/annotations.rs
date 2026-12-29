@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use lopdf::Document;
 use pdf_core::{
-    AnnotationKind, FreeText, Markup, MarkupKind, PageRect, PageRotation, PdfDocument, Rgb,
+    AnnotationKind, FontStyle, FreeText, Markup, MarkupKind, PageRect, PageRotation, PdfDocument, Rgb,
     Rotation,
 };
 use pdf_render::PopplerDocument;
@@ -50,6 +50,7 @@ fn annotated(name: &str) -> PathBuf {
             rect: BOX_RECT,
             text: "Hello".to_owned(),
             font: None,
+            style: FontStyle::default(),
             font_size: 10.0,
             color: RED,
             rotation: Rotation::R0,
@@ -241,6 +242,7 @@ fn a_text_box_read_back_can_be_written_again_identically() {
             rect: PageRect { x: 10.0, y: 12.0, width: 60.0, height: 40.0 },
             text: "Señor “X”\nline two".to_owned(),
             font: None,
+            style: FontStyle::default(),
             font_size: 9.0,
             color: RED,
             rotation: view,
@@ -261,6 +263,7 @@ fn a_text_box_read_back_can_be_written_again_identically() {
             rect: listed[0].rects[0],
             text: content.text,
             font: content.font,
+            style: content.style,
             font_size: content.font_size,
             color: content.color,
             rotation: content.rotation,

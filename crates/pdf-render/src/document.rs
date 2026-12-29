@@ -1,6 +1,7 @@
 //! Opening PDFs with Poppler and exposing them through the `pdf-core` traits.
 
 use std::path::Path;
+use std::sync::Once;
 
 use pdf_core::{OutlineEntry, PageRect, PdfDocument, PdfError, RenderedPage, Rotation, SearchOptions};
 
@@ -45,8 +46,20 @@ impl PopplerDocument {
                 PdfError::Open(error.to_string())
             }
         })?;
+        prepare_colour_profiles(&inner);
         Ok(Self { inner })
     }
+}
+
+/// Poppler sets up the colour profiles all documents share when it first
+/// draws or reads a page, without a lock: two threads doing that at once
+/// crash inside lcms (seen with Poppler 26.08). So the first page read of the
+/// process happens here, with every other thread's `open` waiting for it.
+fn prepare_colour_profiles(document: &poppler::Document) {
+    static PREPARED: Once = Once::new();
+    PREPARED.call_once(|| {
+        let _ = document.page(0).and_then(|page| page.text());
+    });
 }
 
 impl PdfDocument for PopplerDocument {

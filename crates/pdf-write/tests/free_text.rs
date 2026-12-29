@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use lopdf::Document;
-use pdf_core::{FreeText, PageRect, PageRotation, PdfDocument, RenderedPage, Rgb, Rotation};
+use pdf_core::{FontStyle, FreeText, PageRect, PageRotation, PdfDocument, RenderedPage, Rgb, Rotation};
 use pdf_render::PopplerDocument;
 use pdf_write::{installed_fonts, list_annotations, save_with_edits, Edits, TextFace, WriteError};
 
@@ -28,6 +28,7 @@ fn sample(text: &str) -> FreeText {
         rect: PageRect { x: 100.0, y: 60.0, width: 90.0, height: 30.0 },
         text: text.to_owned(),
         font: None,
+        style: FontStyle::default(),
         font_size: 10.0,
         color: RED,
         rotation: Rotation::R0,
@@ -158,7 +159,7 @@ fn long_text_wraps_onto_several_lines_inside_the_box() {
     free_text.rect.height = 38.0;
     let rect = free_text.rect;
     // The layout the app previews is the layout that is written.
-    let lines = TextFace::helvetica().wrap(&free_text.text, free_text.font_size, rect.width);
+    let lines = TextFace::built_in(FontStyle::default()).wrap(&free_text.text, free_text.font_size, rect.width);
     assert_eq!(lines, ["Hello Hello Hello", "Hello Hello Hello"]);
     save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![free_text], ..Edits::default() }).unwrap();
 
@@ -210,6 +211,7 @@ fn the_text_reads_upright_on_a_turned_page_and_in_a_turned_view() {
             },
             text: "Hello".to_owned(),
             font: None,
+            style: FontStyle::default(),
             font_size: 10.0,
             color: RED,
             rotation: view,
@@ -255,7 +257,7 @@ const FOREIGN: &str = "Ωμέγα Жук ñ";
 fn fonts_for_foreign_text() -> Vec<String> {
     let fonts: Vec<String> = installed_fonts()
         .iter()
-        .filter(|font| TextFace::load(font).is_some_and(|face| face.supports(FOREIGN)))
+        .filter(|font| TextFace::load(font, FontStyle::default()).is_some_and(|face| face.supports(FOREIGN)))
         .map(|font| font.family.clone())
         .take(3)
         .collect();
@@ -294,6 +296,7 @@ fn a_box_in_an_installed_font_draws_text_helvetica_cannot() {
     let rewritten = FreeText {
         text: content.text,
         font: content.font,
+        style: content.style,
         font_size: content.font_size,
         color: content.color,
         ..free_text
@@ -354,4 +357,84 @@ fn a_font_that_is_not_installed_fails_the_save_instead_of_changing_the_text() {
     let result = save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![free_text], ..Edits::default() });
     assert!(matches!(result, Err(WriteError::Malformed(_))));
     assert!(!target.exists());
+}
+
+const STYLES: [FontStyle; 4] = [
+    FontStyle { bold: false, italic: false },
+    FontStyle { bold: true, italic: false },
+    FontStyle { bold: false, italic: true },
+    FontStyle { bold: true, italic: true },
+];
+
+/// How much red there is: a bold face lays down clearly more than its regular.
+fn red_amount(page: &RenderedPage) -> usize {
+    page.pixels.chunks(4).filter(|pixel| pixel[0] > 170 && pixel[1] < 120 && pixel[2] < 120).count()
+}
+
+/// Writes one box per style, and checks that each draws differently, reads
+/// back as what it is and renders alike when written again.
+fn check_styles(name: &str, font: Option<&str>, styles: &[FontStyle]) {
+    let drawn: Vec<RenderedPage> = styles
+        .iter()
+        .enumerate()
+        .map(|(index, &style)| {
+            let target = temp_target(&format!("style-{name}-{index}"));
+            let again = temp_target(&format!("style-{name}-{index}-again"));
+            let _ = std::fs::remove_file(&target);
+            let _ = std::fs::remove_file(&again);
+            let free_text = FreeText { font: font.map(str::to_owned), style, ..sample("Hamburg nn") };
+            let edits = Edits { free_texts: vec![free_text.clone()], ..Edits::default() };
+            save_with_edits(&corpus("text.pdf"), &target, &edits).unwrap();
+
+            let listed = list_annotations(&target, None).unwrap();
+            let content = listed[0].free_text.clone().unwrap();
+            assert_eq!((content.font.as_deref(), content.style), (font, style), "{name}");
+            let edits = Edits {
+                deleted_annotations: vec![listed[0].id],
+                free_texts: vec![FreeText { font: content.font, style: content.style, ..free_text }],
+                ..Edits::default()
+            };
+            save_with_edits(&target, &again, &edits).unwrap();
+            let page = render(&target, 4.0);
+            assert_eq!(page.pixels, render(&again, 4.0).pixels, "{name} {style:?}");
+            std::fs::remove_file(target).unwrap();
+            std::fs::remove_file(again).unwrap();
+            page
+        })
+        .collect();
+    for (index, page) in drawn.iter().enumerate() {
+        for other in &drawn[..index] {
+            assert_ne!(page.pixels, other.pixels, "{name}: two styles look the same");
+        }
+    }
+    for (style, page) in styles.iter().zip(&drawn).filter(|(style, _)| style.bold) {
+        let light = styles.iter().position(|other| other.italic == style.italic && !other.bold);
+        if let Some(light) = light {
+            let (bold, light) = (red_amount(page), red_amount(&drawn[light]));
+            assert!(bold * 10 > light * 11, "{name} {style:?}: {bold} against {light}");
+        }
+    }
+}
+
+#[test]
+fn helvetica_comes_in_four_styles() {
+    check_styles("helvetica", None, &STYLES);
+}
+
+#[test]
+fn installed_families_draw_with_their_own_bold_and_italic() {
+    // One family with separate files and one variable, when present: their
+    // bolds are embedded in different ways.
+    let mut checked = 0;
+    for family in ["Liberation Sans", "Noto Sans", "Adwaita Sans", "DejaVu Sans"] {
+        let fonts = installed_fonts();
+        let Some(font) = fonts.iter().find(|font| font.family == family) else { continue };
+        let styles: Vec<FontStyle> =
+            STYLES.into_iter().filter(|&style| TextFace::load(font, style).is_some()).collect();
+        check_styles(&family.replace(' ', "-"), Some(family), &styles);
+        checked += 1;
+    }
+    if checked == 0 {
+        eprintln!("skipped: none of the families is installed");
+    }
 }

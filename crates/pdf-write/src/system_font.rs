@@ -30,6 +30,8 @@ const FLAG_FIXED_PITCH: i64 = 1;
 const FLAG_SYMBOLIC: i64 = 4;
 const FLAG_ITALIC: i64 = 64;
 
+const WEIGHT_AXIS: ttf_parser::Tag = ttf_parser::Tag::from_bytes(b"wght");
+
 /// PDF glyph space: metrics are expressed in thousandths of an em.
 const PDF_GLYPH_UNITS: i64 = 1000;
 
@@ -43,6 +45,9 @@ pub(crate) struct SystemFont {
     /// Cache identity: the file fontconfig answered with, plus face index.
     pub(crate) path: PathBuf,
     pub(crate) index: u32,
+    /// Where on its weight axis a variable font is used (700 = bold);
+    /// `None` for the outlines the file draws by default.
+    pub(crate) weight: Option<u16>,
     pub(crate) bytes: Vec<u8>,
     pub(crate) postscript_name: String,
     pub(crate) bbox: (i64, i64, i64, i64),
@@ -62,14 +67,32 @@ impl SystemFont {
     /// struct would need a self-referential type (i.e. `unsafe`). Parsing is
     /// zero-copy and takes microseconds — do not "optimize" this away.
     fn face(&self) -> Option<ttf_parser::Face<'_>> {
-        ttf_parser::Face::parse(&self.bytes, self.index).ok()
+        let mut face = ttf_parser::Face::parse(&self.bytes, self.index).ok()?;
+        set_weight(&mut face, self.weight)?;
+        Some(face)
     }
 
-    /// Cache key: the same file at the same index is the same font, however
-    /// many different `/BaseFont` names asked for it.
-    pub(crate) fn identity(&self) -> (PathBuf, u32) {
-        (self.path.clone(), self.index)
+    /// Cache key: the same file at the same index and weight is the same
+    /// font, however many different `/BaseFont` names asked for it.
+    pub(crate) fn identity(&self) -> FontIdentity {
+        (self.path.clone(), self.index, self.weight)
     }
+}
+
+/// File, face index and variable weight.
+pub(crate) type FontIdentity = (PathBuf, u32, Option<u16>);
+
+/// Moves a variable `face` along its weight axis. `None` when it has none,
+/// or it does not reach that far.
+fn set_weight(face: &mut ttf_parser::Face<'_>, weight: Option<u16>) -> Option<()> {
+    let Some(weight) = weight.map(f32::from) else {
+        return Some(());
+    };
+    let axis = face.variation_axes().into_iter().find(|axis| axis.tag == WEIGHT_AXIS)?;
+    if !(axis.min_value..=axis.max_value).contains(&weight) {
+        return None;
+    }
+    face.set_variation(WEIGHT_AXIS, weight)
 }
 
 /// The glyph ids `text` needs, paired with the character each came from.
@@ -150,6 +173,12 @@ pub(crate) fn find_system_font(base_font: &str) -> Option<SystemFont> {
     None
 }
 
+/// The installed family viewers draw the built-in Helvetica with (Nimbus
+/// Sans, usually): what to show it in on screen. `None` without fontconfig.
+pub fn helvetica_stand_in() -> Option<String> {
+    fc_match("Helvetica").map(|font| font.family).filter(|family| !family.is_empty())
+}
+
 /// One `fc-match` answer.
 struct FcCandidate {
     file: PathBuf,
@@ -214,16 +243,22 @@ fn load_and_validate(candidate: &FcCandidate) -> Option<SystemFont> {
     }
     if candidate.postscript_name.is_empty() {
         let name = format!("{}{}", normalize(&candidate.family), normalize(&candidate.style));
-        return load_file(&candidate.file, &name);
+        return load_file(&candidate.file, &name, None);
     }
-    load_file(&candidate.file, &candidate.postscript_name)
+    load_file(&candidate.file, &candidate.postscript_name, None)
 }
 
-/// Reads and validates a font file; computes the embedding metadata. `None`
-/// when the font cannot be embedded safely.
-pub(crate) fn load_file(path: &Path, postscript_name: &str) -> Option<SystemFont> {
+/// Reads and validates a font file; computes the embedding metadata. `weight`
+/// is for variable fonts, see [`SystemFont::weight`]. `None` when the font
+/// cannot be embedded safely.
+pub(crate) fn load_file(
+    path: &Path,
+    postscript_name: &str,
+    weight: Option<u16>,
+) -> Option<SystemFont> {
     let bytes = std::fs::read(path).ok()?;
-    let face = ttf_parser::Face::parse(&bytes, 0).ok()?;
+    let mut face = ttf_parser::Face::parse(&bytes, 0).ok()?;
+    set_weight(&mut face, weight)?;
 
     // CFF outlines (.otf) are rejected: /FontFile2 requires TrueType.
     face.tables().glyf?;
@@ -253,6 +288,7 @@ pub(crate) fn load_file(path: &Path, postscript_name: &str) -> Option<SystemFont
     Some(SystemFont {
         path: path.to_owned(),
         index: 0,
+        weight,
         postscript_name: postscript_name.to_owned(),
         bbox: (
             scale(i64::from(bbox.x_min)),

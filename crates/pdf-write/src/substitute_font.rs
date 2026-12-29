@@ -28,13 +28,12 @@
 //! glyph set.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use subsetter::GlyphRemapper;
 
-use crate::system_font::{self, SystemFont};
+use crate::system_font::{self, FontIdentity, SystemFont};
 use crate::text_layer::encode_win_ansi_checked;
 use crate::WriteError;
 
@@ -100,7 +99,7 @@ pub(crate) struct SubstituteFonts {
     /// included, so an unmatchable name is asked about exactly once.
     resolved: HashMap<String, Option<usize>>,
     /// One entry per distinct font *file*: "Arial" and "ArialMT" share it.
-    by_file: HashMap<(PathBuf, u32), usize>,
+    by_file: HashMap<FontIdentity, usize>,
     /// One entry per distinct base-14 name.
     by_base14: HashMap<&'static str, usize>,
     entries: Vec<Entry>,
@@ -199,7 +198,11 @@ impl SubstituteFonts {
             return existing;
         }
         let ids = self.reserve(document, 5);
-        let resource = resource_name(&format!("{}\0{}", identity.0.display(), identity.1));
+        let mut key = format!("{}\0{}", identity.0.display(), identity.1);
+        if let Some(weight) = identity.2 {
+            key.push_str(&format!("\0{weight}"));
+        }
+        let resource = resource_name(&key);
         let index = self.entries.len();
         self.entries.push(Entry::System(Box::new(SystemEntry {
             font,
@@ -314,9 +317,23 @@ fn materialize(document: &mut Document, entry: SystemEntry) -> Result<(), WriteE
     // fail the save: embed the program whole and express the remapping as a
     // /CIDToGIDMap stream instead. Big, always correct, never the normal
     // path — and the map itself compresses to almost nothing.
+    let subset = match font.weight {
+        None => subsetter::subset(&font.bytes, font.index, &remapper),
+        Some(weight) => {
+            let coordinates = [(subsetter::Tag::new(b"wght"), f32::from(weight))];
+            subsetter::subset_with_variations(&font.bytes, font.index, &coordinates, &remapper)
+        }
+    };
     let (program, cid_to_gid, subsetted) =
-        match subsetter::subset(&font.bytes, font.index, &remapper) {
+        match subset {
             Ok(subset) => (subset, Object::Name(b"Identity".to_vec()), true),
+            // The whole file would draw its default weight, not the bold.
+            Err(error) if font.weight.is_some() => {
+                return Err(WriteError::Malformed(format!(
+                    "the font {} cannot be embedded: {error}",
+                    font.postscript_name
+                )));
+            }
             Err(_) => {
                 let map_id = document.add_object(compressed_stream(cid_to_gid_map(&remapper)));
                 (font.bytes.clone(), Object::Reference(map_id), false)

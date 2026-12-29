@@ -14,13 +14,16 @@ thiserror = { workspace = true }     # typed errors, shown to the user by the ap
 # Reads system font files: char→glyph lookup, advances for /W, the OS/2
 # embedding-permission check and the "has TrueType outlines" gate. Version
 # pinned to what subsetter itself parses with, so both agree on a font.
+# `variable-fonts` is on by default and used: a variable font's bold has its
+# own advances.
 ttf-parser = "0.25.1"
 # Subsets the embedded substitute font to the glyphs the replacement draws —
 # a 400 kB system font becomes ~5 kB (Typst's subsetter, same job: PDF
-# export). default-features off: `variable-fonts` only pulls skrifa/
-# write-fonts/kurbo for `subset_with_variations`, which we never call, so the
-# only real dependency is rustc-hash 2.1 — already in our Cargo.lock.
-subsetter = { version = "0.2.6", default-features = false }
+# export). `variable-fonts` cuts the bold of a variable font (Noto Sans,
+# Adwaita Sans… have no other) out of its file; its crates (skrifa, kurbo,
+# write-fonts) were already in our Cargo.lock, and only write-fonts was not
+# being built.
+subsetter = { version = "0.2.6", default-features = false, features = ["variable-fonts"] }
 # Decodes the replacement picked for an image swap. lopdf has an
 # `embed_image` feature that would do this, but it pulls lopdf's own `image`
 # with a wider codec set than the workspace deliberately ships, and it drops

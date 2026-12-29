@@ -183,7 +183,7 @@ glib = "0.22"                # path→URI + GLib errors (must match poppler-rs)
 gio = "0.22"                 # gio::Cancellable::NONE for poppler signature validation (matches glib)
 lopdf = "0.44"               # Pure-Rust PDF object model, for write path (verified 2026-07-19)
 ttf-parser = "0.25.1"        # pdf-write only: reads system fonts (char→glyph, advances for /W, OS/2 embedding permission, TrueType-outline gate). Pinned to what subsetter parses with, so both agree on a font
-subsetter = { version = "0.2.6", default-features = false }  # pdf-write only: subsets the embedded substitute font to the glyphs drawn (Typst's crate, same job: PDF export). default-features off ⇒ its sole dep is rustc-hash, already in the lock — net cost is subsetter itself
+subsetter = { version = "0.2.6", default-features = false, features = ["variable-fonts"] }  # pdf-write only: subsets embedded fonts to the glyphs drawn (Typst's crate). `variable-fonts` cuts the bold out of a variable font; its crates were already in the lock
 image = "0.25"               # PNG/JPEG codecs (default-features off, png+jpeg only): encoding for page export in `app`, decoding for image replacement in `pdf-write`
 unicode-normalization = "0.1.25"  # pdf-render only: strips accents from a search query; already in the lock (net cost zero)
 leptess = "0.14"             # Tesseract + Leptonica OCR bindings (MIT; verified 0.14.0, 2026-07-19)
@@ -440,7 +440,8 @@ text boxes have always been base-14 Helvetica.)
       to line up; and edits must shift/merge the run ranges (diff old vs new
       text). Do this **once, together with bold/italic and font choice** —
       all three are per-run attributes on the same structure.
-- [ ] **Bold / italic** — through the family's own faces, not synthesized.
+- [x] **Bold / italic** — done 2026-12-28, see the snapshot. Through the
+      family's own faces, not synthesized.
 - [ ] **Resize handles** on a selected text box (today a box only moves, and
       grows downwards when its text needs it), with re-wrap on release.
 
@@ -521,8 +522,8 @@ text boxes and recolour markup) done 2026-11-16 — **Phase 10 is complete.
 Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
 **Phase 12 (signature stamps) was completed on 2026-12-28.** Next is
-**Phase 13 (text box typography) in progress: font choice done 2026-12-28,
-bold/italic is next, then styled runs and resize handles**, then Phase 14
+**Phase 13 (text box typography) in progress: font choice and bold/italic
+done 2026-12-28, styled runs are next, then resize handles**, then Phase 14
 (advanced search), Phase 15 (custom markup colours) and Phase 16 (usability). None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
@@ -2362,6 +2363,25 @@ assigned, not bound, turns on with a field's focus and off only when the
 document is used again (`leave-text`); `save-ready` does the same for Save while
 a box is being typed. A relative path on the command line is made absolute in
 `main.rs`. Checked with simulated clicks and keys.
+**Bold and italic** (2026-12-28 — Phase 13, second item). `pdf_core::FontStyle
+{bold, italic}` on `FreeText` / `FreeTextContent`; `/DS` carries it as
+`font-weight` / `font-style`. Helvetica uses the four base-14 faces (bold has
+its own AFM width table). For installed families `InstalledFont` keeps up to four
+faces: a file of its own, or, for a **variable font**, the same file at a point
+of its weight axis (`SystemFont.weight`, `subset_with_variations`; if that
+subset fails the save fails, since the whole file would draw the wrong weight).
+Italics that exist only as an axis, and later faces of a `.ttc`, are not used.
+A missing style is refused with a message; choosing a font that lacks the
+current style falls back to `TextFonts::nearest_style`. `TextFonts::face` and
+`TextFace::load` / `built_in` take the style. UI: B / I buttons and Ctrl+B /
+Ctrl+I in the root key handler (not menu entries: opening the menu would end the
+typing). The choice persists as `textbox-style`.
+*Found on the way:* Slint does not know "Helvetica" and drew it in the interface
+font; `TextFonts::screen_family` uses what fontconfig stands in for it. And
+**Poppler 26.08 crashes when two threads make their first page read at once**
+(shared colour profiles set up without a lock; about 1 run in 10 of the
+`text_layer` tests, older builds too): `document.rs::prepare_colour_profiles`
+does that first read under a `Once`; 300 runs clean afterwards.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming

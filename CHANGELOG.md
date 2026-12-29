@@ -27,6 +27,8 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   T text box, I image, S signature stamp. Also O to organize pages, F then P
   to fit the page and F then W to fit its width. They are listed in the menus
   and do nothing while you are typing.
+- Bold and italic for text boxes (B and I buttons, Ctrl+B / Ctrl+I), drawn with
+  the font's own bold and italic. A font without them says so.
 - Signature stamps (Tools menu): a library for pictures of your signature
   (add, rename, remove), stored only on your computer, and a Stamp tool that
   places one on any page: click, or drag to choose the size. A placed
@@ -42,6 +44,9 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Menu entries did nothing when the menu was opened with the cursor in the
   search field or in a text box.
 - A file given on the command line by a relative path did not open.
+- Text boxes in Helvetica were shown in another font until saved.
+- With the Text tool, the Organize and Present buttons fell off the toolbar on
+  narrower windows.
 
 ## [0.1.0] — 2026-11-15
 

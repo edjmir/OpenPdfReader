@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
-use pdf_core::FreeText;
+use pdf_core::{FontStyle, FreeText};
 
 use crate::annotations::{attach_to_page, PageFrame, FLAG_PRINT};
 use crate::forms::encode_text;
@@ -24,8 +24,15 @@ use crate::WriteError;
 /// Space between the box's edge and its text, on every side, in points.
 pub const FREE_TEXT_PADDING: f64 = 2.0;
 
-/// Font resource name inside the appearance stream.
-const HELVETICA_RESOURCE: &str = "Helv";
+/// Resource name (Acrobat's) and base-14 name of a Helvetica face.
+fn helvetica_names(style: FontStyle) -> (&'static str, &'static str) {
+    match (style.bold, style.italic) {
+        (false, false) => ("Helv", "Helvetica"),
+        (true, false) => ("HeBo", "Helvetica-Bold"),
+        (false, true) => ("HeOb", "Helvetica-Oblique"),
+        (true, true) => ("HeBO", "Helvetica-BoldOblique"),
+    }
+}
 
 /// Helvetica advance widths (1/1000 em) for WinAnsi codes 32..=255, from
 /// Adobe's AFM; 0 marks the codes WinAnsi leaves undefined.
@@ -47,6 +54,25 @@ const HELVETICA_WIDTHS: [u16; 224] = [
     556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
 ];
 
+/// The same for Helvetica-Bold.
+#[rustfmt::skip]
+const HELVETICA_BOLD_WIDTHS: [u16; 224] = [
+    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+    975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+    333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611,
+    611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584, 0,
+    556, 0, 278, 556, 500, 1000, 556, 556, 333, 1000, 667, 333, 1000, 0, 611, 0,
+    0, 278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, 0, 500, 667,
+    278, 333, 556, 556, 556, 556, 280, 556, 333, 737, 370, 556, 584, 333, 737, 333,
+    400, 584, 333, 333, 333, 611, 556, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+    722, 722, 722, 722, 722, 722, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+    722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
+    556, 556, 556, 556, 556, 556, 889, 556, 556, 556, 556, 556, 278, 278, 278, 278,
+    611, 611, 611, 611, 611, 611, 611, 584, 611, 611, 611, 611, 611, 556, 611, 556,
+];
+
 /// The WinAnsi (CP1252) code of `character`, if it has one.
 fn win_ansi(character: char) -> Option<u8> {
     let code = u32::from(character);
@@ -66,9 +92,10 @@ fn win_ansi(character: char) -> Option<u8> {
 }
 
 /// Helvetica's advance for `character` in thousandths of an em; `None` when
-/// WinAnsi cannot encode it.
-pub(crate) fn helvetica_advance(character: char) -> Option<f64> {
-    win_ansi(character).map(|code| f64::from(HELVETICA_WIDTHS[usize::from(code) - 32]))
+/// WinAnsi cannot encode it. (The oblique faces share the upright widths.)
+pub(crate) fn helvetica_advance(character: char, bold: bool) -> Option<f64> {
+    let widths = if bold { &HELVETICA_BOLD_WIDTHS } else { &HELVETICA_WIDTHS };
+    win_ansi(character).map(|code| f64::from(widths[usize::from(code) - 32]))
 }
 
 /// Adds `boxes` to `document` as `/FreeText` annotations (in memory —
@@ -98,17 +125,18 @@ pub(crate) fn add_free_texts(document: &mut Document, boxes: &[FreeText]) -> Res
 struct BoxFonts {
     /// `fc-list`'s answer, asked for by the first box that names a family.
     installed: Option<Vec<InstalledFont>>,
-    faces: HashMap<String, TextFace>,
-    helvetica: Option<ObjectId>,
+    faces: HashMap<(String, FontStyle), TextFace>,
+    helvetica: HashMap<FontStyle, ObjectId>,
     embedded: SubstituteFonts,
 }
 
 impl BoxFonts {
-    fn face(&mut self, family: Option<&str>) -> Result<TextFace, WriteError> {
+    fn face(&mut self, family: Option<&str>, style: FontStyle) -> Result<TextFace, WriteError> {
         let Some(family) = family else {
-            return Ok(TextFace::helvetica());
+            return Ok(TextFace::built_in(style));
         };
-        if let Some(face) = self.faces.get(family) {
+        let key = (family.to_owned(), style);
+        if let Some(face) = self.faces.get(&key) {
             return Ok(face.clone());
         }
         let face = self
@@ -116,11 +144,11 @@ impl BoxFonts {
             .get_or_insert_with(installed_fonts)
             .iter()
             .find(|font| font.family == family)
-            .and_then(TextFace::load)
+            .and_then(|font| TextFace::load(font, style))
             .ok_or_else(|| {
                 WriteError::Malformed(format!("the font “{family}” of a text box cannot be used"))
             })?;
-        self.faces.insert(family.to_owned(), face.clone());
+        self.faces.insert(key, face.clone());
         Ok(face)
     }
 
@@ -133,11 +161,12 @@ impl BoxFonts {
         lines: &[String],
     ) -> Result<(String, ObjectId, Vec<Vec<u8>>), WriteError> {
         let Some(font) = face.system_font() else {
-            let font_id = *self.helvetica.get_or_insert_with(|| {
+            let (resource, base_font) = helvetica_names(face.style());
+            let font_id = *self.helvetica.entry(face.style()).or_insert_with(|| {
                 let mut font = Dictionary::new();
                 font.set("Type", Object::Name(b"Font".to_vec()));
                 font.set("Subtype", Object::Name(b"Type1".to_vec()));
-                font.set("BaseFont", Object::Name(b"Helvetica".to_vec()));
+                font.set("BaseFont", Object::Name(base_font.into()));
                 font.set("Encoding", Object::Name(b"WinAnsiEncoding".to_vec()));
                 document.add_object(font)
             });
@@ -150,7 +179,7 @@ impl BoxFonts {
                     [b"(", escape_literal(&bytes).as_slice(), b")"].concat()
                 })
                 .collect();
-            return Ok((HELVETICA_RESOURCE.to_owned(), font_id, operands));
+            return Ok((resource.to_owned(), font_id, operands));
         };
         let mut resource = String::new();
         let mut font_id = (0, 0);
@@ -178,7 +207,7 @@ fn build_annotation(
     fonts: &mut BoxFonts,
     free_text: &FreeText,
 ) -> Result<Dictionary, WriteError> {
-    let face = fonts.face(free_text.font.as_deref())?;
+    let face = fonts.face(free_text.font.as_deref(), free_text.style)?;
     if let Some(bad) = face.unsupported(&free_text.text).first() {
         return Err(WriteError::Malformed(format!(
             "a text box cannot draw the character {bad:?}"
@@ -230,9 +259,12 @@ fn build_annotation(
     );
     // The family by name, in the standard rich-text style string: a subset's
     // resource name says nothing about which font to edit the box in.
-    if let Some(family) = &free_text.font {
+    if free_text.font.is_some() || free_text.style != FontStyle::default() {
         let style = format!(
-            "font-family:'{family}'; font-size:{}pt; color:{}",
+            "font-family:'{}'; font-weight:{}; font-style:{}; font-size:{}pt; color:{}",
+            free_text.font.as_deref().unwrap_or("Helvetica"),
+            if free_text.style.bold { "bold" } else { "normal" },
+            if free_text.style.italic { "italic" } else { "normal" },
             number(free_text.font_size),
             free_text.color.to_hex()
         );
@@ -307,9 +339,14 @@ mod tests {
         for (character, advance) in
             [(' ', 278.0), ('W', 944.0), ('i', 222.0), ('ñ', 556.0), ('—', 1000.0), ('€', 556.0)]
         {
-            assert_eq!(helvetica_advance(character), Some(advance), "{character}");
+            assert_eq!(helvetica_advance(character, false), Some(advance), "{character}");
         }
-        assert_eq!(helvetica_advance('日'), None);
+        for (character, advance) in
+            [(' ', 278.0), ('W', 944.0), ('i', 278.0), ('ñ', 611.0), ('—', 1000.0), ('€', 556.0)]
+        {
+            assert_eq!(helvetica_advance(character, true), Some(advance), "{character}");
+        }
+        assert_eq!(helvetica_advance('日', false), None);
     }
 
     #[test]

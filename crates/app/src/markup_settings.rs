@@ -12,7 +12,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use pdf_core::{MarkupKind, Rgb};
+use pdf_core::{FontStyle, MarkupKind, Rgb};
 
 /// The colours highlights come in, in display order. Light, because a
 /// highlight is a band the text must stay readable through. The first is the
@@ -116,6 +116,7 @@ const DEFAULT_TEXT_COLOR: Rgb = LINE_PALETTE[3];
 const TEXT_SIZE_KEY: &str = "textbox-size";
 const TEXT_COLOR_KEY: &str = "textbox-color";
 const TEXT_FONT_KEY: &str = "textbox-font";
+const TEXT_STYLE_KEY: &str = "textbox-style";
 
 /// The markup tool's settings. Invariant: each kind's colour is always one
 /// of its [`palette`].
@@ -131,6 +132,8 @@ pub struct MarkupSettings {
     /// Font family of new text boxes; `None` is the built-in Helvetica. Kept
     /// even while that font is not installed.
     text_font: Option<String>,
+    /// Bold / italic of new text boxes. Kept even while the font lacks it.
+    text_style: FontStyle,
     /// `None` (tests): in-memory only.
     storage: Option<PathBuf>,
 }
@@ -145,6 +148,7 @@ impl Default for MarkupSettings {
             text_size: DEFAULT_TEXT_SIZE,
             text_color: DEFAULT_TEXT_COLOR,
             text_font: None,
+            text_style: FontStyle::default(),
             storage: None,
         }
     }
@@ -195,6 +199,11 @@ impl MarkupSettings {
             }
             if key == TEXT_FONT_KEY {
                 settings.text_font = (!value.is_empty()).then(|| value.to_owned());
+                continue;
+            }
+            if key == TEXT_STYLE_KEY {
+                let has = |name| value.split(' ').any(|word| word == name);
+                settings.text_style = FontStyle { bold: has("bold"), italic: has("italic") };
                 continue;
             }
             for kind in MARKUP_KINDS {
@@ -297,6 +306,20 @@ impl MarkupSettings {
         self.save()
     }
 
+    /// Bold / italic new text boxes are written in.
+    pub fn text_style(&self) -> FontStyle {
+        self.text_style
+    }
+
+    /// Picks the text style and persists it.
+    pub fn set_text_style(&mut self, style: FontStyle) -> io::Result<()> {
+        if style == self.text_style {
+            return Ok(());
+        }
+        self.text_style = style;
+        self.save()
+    }
+
     fn save(&self) -> io::Result<()> {
         let Some(storage) = &self.storage else {
             return Ok(()); // in-memory only
@@ -316,6 +339,11 @@ impl MarkupSettings {
         contents.push_str(&format!("{TEXT_COLOR_KEY}\t{}\n", self.text_color.to_hex()));
         if let Some(font) = &self.text_font {
             contents.push_str(&format!("{TEXT_FONT_KEY}\t{font}\n"));
+        }
+        let words = [(self.text_style.bold, "bold"), (self.text_style.italic, "italic")];
+        let words: Vec<&str> = words.into_iter().filter(|(on, _)| *on).map(|(_, word)| word).collect();
+        if !words.is_empty() {
+            contents.push_str(&format!("{TEXT_STYLE_KEY}\t{}\n", words.join(" ")));
         }
         // Atomic replace: never leave half-written settings behind.
         let temp = storage.with_extension("tmp");
@@ -467,6 +495,11 @@ mod tests {
         assert_eq!(settings.text_font(), None);
         settings.set_text_font(Some("Open Sans".to_owned())).unwrap();
         assert_eq!(MarkupSettings::load_from(storage.clone()).text_font(), Some("Open Sans"));
+        for (bold, italic) in [(true, true), (false, true), (true, false), (false, false)] {
+            let style = FontStyle { bold, italic };
+            settings.set_text_style(style).unwrap();
+            assert_eq!(MarkupSettings::load_from(storage.clone()).text_style(), style);
+        }
         settings.set_text_font(None).unwrap();
         assert_eq!(MarkupSettings::load_from(storage.clone()).text_font(), None);
         fs::remove_file(storage).unwrap();
