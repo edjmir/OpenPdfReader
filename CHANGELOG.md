@@ -16,6 +16,14 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the right button opens a menu on the page and on the thumbnails.
 - A selected highlight, underline or strikethrough can become another of the three.
 - The side panel can be resized or hidden (F9), and stays as you left it.
+- The interface is in English and Spanish. It follows the system, or choose in
+  Preferences > Language; the change is immediate. Error messages say what
+  happened in plain words.
+- Without a mouse: go through the annotations with Alt+Up / Alt+Down (or through
+  the images, with the Image tool), Enter opens the options and Delete removes the
+  annotation; with the Text or Stamp tool, Enter places one, the arrows move it
+  (further with Shift) and Esc ends. The edge of the side panel moves with the
+  arrows too.
 - Everything in the window can be reached with Tab, and F6 / Shift+F6 jump between
   its parts. Closing a dialog or a menu brings the focus back to where it was.
 - Highlight, underline or strike a search match without the mouse (Shift+F10).

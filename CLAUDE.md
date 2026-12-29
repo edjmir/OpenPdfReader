@@ -111,6 +111,7 @@ OpenPdfReader/
 │   │   └── src/lib.rs
 │   └── app/                   ← The Slint application
 │       ├── build.rs           ← Slint compilation
+│       ├── lang/es/LC_MESSAGES/app.po ← The Spanish of the interface
 │       ├── ui/
 │       │   ├── app.slint      ← Root UI component
 │       │   ├── main_bar.slint    ← Panel, open, undo, page, zoom, search
@@ -127,11 +128,15 @@ OpenPdfReader/
 │       │   ├── icons.slint    ← The icon set (`Icons`, Lucide)
 │       │   ├── controls.slint ← Buttons, fields, swatches, tabs, dialogs
 │       │   ├── stamp_library.slint
+│       │   ├── texts.slint       ← What Rust says (`Texts`)
+│       │   ├── language_names.slint ← Names of the OCR languages
 │       │   └── font_picker.slint
 │       └── src/
 │           ├── main.rs        ← Entry point, app init
 │           ├── app.rs         ← App state, top-level logic
 │           ├── bindings.rs    ← Slint ↔ Rust data bridge
+│           ├── bindings/page_items.rs ← Annotations, images, boxes and stamps from the keyboard
+│           ├── texts.rs       ← Errors as sentences, access to `Texts`
 │           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs / search_settings.rs / interface_settings.rs / signature_stamps.rs  ← Config-dir persistence
 │           ├── text_fonts.rs     ← Installed fonts for text boxes, loaded lazily
 │           ├── text_looks.rs     ← Changing how words of a box look (pure)
@@ -201,6 +206,7 @@ ttf-parser = "0.25.1"        # pdf-write only: reads system fonts (char→glyph,
 subsetter = { version = "0.2.6", default-features = false, features = ["variable-fonts"] }  # pdf-write only: subsets embedded fonts to the glyphs drawn (Typst's crate). `variable-fonts` cuts the bold out of a variable font; its crates were already in the lock
 image = "0.25"               # PNG/JPEG codecs (default-features off, png+jpeg only): encoding for page export in `app`, decoding for image replacement in `pdf-write`
 unicode-normalization = "0.1.25"  # pdf-render only: strips accents from a search query; already in the lock (net cost zero)
+sys-locale = "0.3.2"         # app only: the language of the system; already in the lock through Slint
 leptess = "0.14"             # Tesseract + Leptonica OCR bindings (MIT; verified 0.14.0, 2026-07-19)
 # qpdf                       # encryption via the qpdf *CLI* (subprocess, not a crate) — see two-engine note
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "print"] }  # app only, and only on cfg(unix): the system print dialog via org.freedesktop.portal.Print. default-features off drops its tokio default; "async-io" reuses the zbus stack Slint already links and the per-portal "print" feature compiles one interface — **net cost in the lock is ashpd itself and nothing else**
@@ -469,7 +475,8 @@ lost; never claim that the app "complies" with WCAG or ISO.
       `rediseno-ui`, see the snapshot.
 - [x] **Step 4. Keyboard and accessibility** — done 2026-12-28 on `rediseno-ui`,
       see the snapshot; the user has yet to approve it and to try it with Orca.
-- [ ] **Step 5. Texts and sharpness** — `@tr()`, Spanish and English, HiDPI.
+- [x] **Step 5. Texts and sharpness** — done 2026-12-29 on `rediseno-ui`, see the
+      snapshot; the user has yet to approve it, and to decide on the merge.
 
 ### After the redesign — rasterize only what is visible
 Its own task, asked for by the user on 2026-12-28, to be done once Phase 17
@@ -477,6 +484,13 @@ ends. Today a page is rasterized whole, up to 128 megapixels, and its neighbours
 up to 32: an A0 plan stays under 1.5 GB but is stretched beyond some 300 %.
 - [ ] Rasterize the visible part of a page, plus a margin, at high zoom.
       `render_region` / `render_into` already draw a part of a page.
+
+### After the redesign — the text of the document without a mouse or a screen
+Asked for by the user on 2026-12-29, as projects of their own.
+- [ ] **A caret to select text with the keyboard** in the document. Today only a
+      search match can be marked without a mouse.
+- [ ] **Text of the document readable with Orca**, starting with one accessible
+      element per line.
 
 ### Phase 14 — Advanced search
 Asked for by the user on 2026-12-28; the scope below is a proposal, to be
@@ -556,7 +570,7 @@ Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
 **Phase 12 (signature stamps) was completed on 2026-12-28.**
 **Phase 13 (text box typography) was completed the same day.** Now in **Phase 17
-(interface redesign, urgent): steps 0–4 done, step 5 next, once the user approves step 4**, then Phase 14
+(interface redesign, urgent): all steps done on `rediseno-ui`, waiting for the user's review and merge**, then Phase 14
 (advanced search), Phase 15 (custom markup colours) and Phase 16 (usability). None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
@@ -2555,11 +2569,37 @@ letters, F P / F W and + / -.
 *Tests*: `accessibility_tests.rs` finds the focus by its ring. It needs Slint's debug
 information, which `build.rs` asks for in debug builds, and `opt-level = 2` for
 `i-slint-core`. New controls are covered by themselves; new dialogs must be added.
-*Not possible without a mouse yet*: selecting any text but a search match, placing or
-moving a text box or stamp, picking an annotation or a picture, resizing the panel.
+*Not possible without a mouse yet*: selecting any text but a search match, and
+resizing a text box.
 *Orca*: **it cannot read the text of the document** (pages are pictures, and Slint
 1.17 gives AccessKit no text runs). The user tests it; do not try to work around
 the permission that stopped Orca here.
+
+**Without a mouse, languages and sharpness** (2026-12-29 — Phase 17, step 5).
+*Keys on the page* (`item-key` in `app.slint`, `bindings/page_items.rs`): Alt+↓/↑ go
+through the annotations, or the images with their tool; Enter opens the options.
+With the Text or Stamp tool, Enter places one (`Arranging`), the arrows move it 4 pt,
+40 with Shift, and Esc ends. The panel's edge is a Tab stop.
+*Texts*: every one is English inside `@tr()`, Rust's included: those are functions of
+the global `Texts` (`ui/texts.slint`), called through `texts(&window)`. Whole sentences
+only, never joined pieces. The Spanish is `crates/app/lang/es/LC_MESSAGES/app.po`,
+built into the program by `build.rs`. **To add a text**: write it in `@tr()`, add its
+entry to the `.po`, one line per text (`msgctxt` only for `@tr("context" => …)`,
+`msgid_plural` for plurals), « » in Spanish. `tests/interface.rs` fails on a text
+without `@tr()`, one without Spanish, an entry nothing uses, or a repeated Alt letter.
+*Errors*: `texts::reason` turns an `AppError` into a sentence; the detail is logged.
+*Language*: `InterfaceSettings` (`sys-locale` gives the system's) and
+`select_bundled_translation`, which changes it at once; Rust then renews what it had
+already written (`renew_texts`). **A `for` over a list of `@tr()` texts makes its rows
+anew when the language changes, and the focus is lost**: loop over a number instead.
+Tests must choose English themselves, since Slint starts in the system's language.
+*Room*: Spanish is longer. Bars measure hidden copies of their buttons and give up
+words for icons (`page-words` in `options_bar.slint`). Dialogs do not scroll: each must
+fit in 900×480.
+*Sharpness*: at 100, 125, 150 and 200 % the page on screen is pixel for pixel what
+Poppler draws, with both `winit-femtovg` and `winit-software`.
+*Checking on screen*: only one window at a time has the system's focus, so simulated
+keys need a `WindowActiveChanged(true)` first when several run at once.
 
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a

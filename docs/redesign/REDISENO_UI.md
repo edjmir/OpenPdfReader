@@ -293,23 +293,23 @@ En todas: `cargo build`, `cargo clippy -- -D warnings` y las pruebas pasan sin a
 **Fase 0. Auditoría (sin código).** Entrega: versión de Slint; árbol de componentes `.slint`; inventario de cada acción con su ubicación actual, su atajo y su ubicación nueva; respuesta a cada **[verificar]**; riesgos. Detente.
 
 **Fase 1. Base visual.** `theme.slint`, iconos SVG y componentes reutilizables (botón de icono, botón conmutable, campo, muestra de color, pestaña, separador).
-- [ ] Sin colores literales fuera de `theme.slint`, salvo los de anotación.
-- [ ] Una prueba automática calcula los contrastes de la sección 5.1 y falla si bajan del requisito.
-- [ ] Sin caracteres Unicode usados como iconos.
-- [ ] Claro y oscuro funcionan y siguen al sistema.
+- [x] Sin colores literales fuera de `theme.slint`, salvo los de anotación.
+- [x] Una prueba automática calcula los contrastes de la sección 5.1 y falla si bajan del requisito.
+- [x] Sin caracteres Unicode usados como iconos.
+- [x] Claro y oscuro funcionan y siguen al sistema.
 
 **Entre las fases 1 y 2. Prototipo de menú (D5).** Se enseña el resultado antes de empezar la fase 2.
 
 **Fase 2. Disposición.** Barra principal, riel, barra de opciones, panel; se elimina la barra de estado.
-- [ ] Ningún control de la barra principal o del riel cambia de posición al cambiar entre las cinco herramientas.
-- [ ] Con Seleccionar, menú y barra suman como máximo 84 px lógicos (76 si D5 acaba en un menú propio de 32 px).
-- [ ] La página no salta al mostrar u ocultar la barra de opciones.
-- [ ] Sin recortes a 900, 1280 y 1920 px lógicos de ancho.
+- [x] Ningún control de la barra principal o del riel cambia de posición al cambiar entre las cinco herramientas.
+- [x] Con Seleccionar, menú y barra suman como máximo 84 px lógicos (76 si D5 acaba en un menú propio de 32 px).
+- [x] La página no salta al mostrar u ocultar la barra de opciones.
+- [x] Sin recortes a 900, 1280 y 1920 px lógicos de ancho.
 
 **Fase 3. Búsqueda, Organizar y prevención de errores.**
-- [ ] El contador y los controles de búsqueda solo aparecen al buscar.
-- [ ] Se puede reordenar páginas sin arrastrar.
-- [ ] Restablecer orden y páginas confirma con el texto de la sección 4.6.
+- [x] El contador y los controles de búsqueda solo aparecen al buscar.
+- [x] Se puede reordenar páginas sin arrastrar.
+- [x] Restablecer orden y páginas confirma con el texto de la sección 4.6.
 
 **Fase 4. Teclado y accesibilidad.**
 - [x] Abrir, navegar, buscar, marcar, reordenar y guardar sin ratón.
@@ -318,8 +318,8 @@ En todas: `cargo build`, `cargo clippy -- -D warnings` y las pruebas pasan sin a
 - [ ] Orca (Linux) lee nombre, función y estado de cada control. Los tres se declaran y se comprueban en pruebas automáticas; falta la prueba con Orca, que hará el usuario.
 
 **Fase 5. Textos y nitidez.**
-- [ ] Interfaz completa en español e inglés, sin cadenas fuera de `@tr()`.
-- [ ] Página nítida con escala 100 %, 125 %, 150 % y 200 %, si B4 se confirma.
+- [x] Interfaz completa en español e inglés, sin cadenas fuera de `@tr()`.
+- [x] Página nítida con escala 100 %, 125 %, 150 % y 200 %, si B4 se confirma.
 
 Al cerrar cada fase, actualiza `CLAUDE.md` con las decisiones tomadas y lo pendiente.
 
@@ -391,4 +391,17 @@ La auditoría está en `AUDITORIA.md`. Si otra sección contradice esta, manda e
 | Listas | Páginas, Índice y Marcadores son una sola parada de Tab; dentro, flechas |
 | Una tecla | "Use single-key shortcuts", activada por defecto. Incluye las letras, F P, F W, + y - |
 | Marcar sin ratón | Desde una coincidencia de búsqueda, con Mayús+F10. No hay cursor para seleccionar texto |
-| Texto del documento | Orca no puede leerlo; queda pendiente de decisión |
+| Texto del documento | Orca no puede leerlo; será un proyecto posterior al rediseño |
+
+### Decisiones de la fase 5 (2026-12-29)
+
+| Tema | Decisión |
+|---|---|
+| Anotaciones e imágenes | Alt+↓ y Alt+↑ pasan a la siguiente y a la anterior; con la herramienta Imagen, recorren las imágenes. Enter abre las opciones, Mayús+F10 el menú y Supr elimina la anotación |
+| Cuadros de texto y sellos | Enter coloca uno en el centro de lo visible. Las flechas lo mueven 4 pt, y con Mayús 40 pt. En un cuadro, Enter otra vez empieza a escribir. Esc termina |
+| Ancho del panel | El borde es una parada de Tab: ← y → lo mueven 16 px; Inicio y Fin, a los límites |
+| Idioma | Sigue al sistema; Preferencias lo cambia al instante, sin reiniciar. Un idioma no disponible usa inglés. Las ventanas del sistema (abrir, guardar, imprimir) siguen el idioma del sistema |
+| Alt+letra | Inglés: F, E, V, P, T, H. Español: A, E, V, P, H, Y |
+| Números | "93%" en inglés y "93 %" en español, con espacio que no se separa. Los decimales llevan punto, como en México |
+| Errores | Se explican con palabras sencillas; el detalle técnico va al registro, en inglés |
+| Organizar a 900 px | Girar, Mover, Extraer y Eliminar quedan en iconos con tooltip; el resto conserva su texto |
