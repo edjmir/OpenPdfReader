@@ -7,6 +7,16 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- New layout: one main bar, the five tools in a column on the left, and a bar
+  with the options of the active tool or of the selected annotation. Nothing
+  moves when you change tool.
+- The menu works from the keyboard (F10 or Alt+letter, arrows, first letters).
+- Type a page number to go to it, and pick a zoom from a list (Ctrl+1: actual size).
+- Selecting text offers Copy, Highlight, Underline, Strikethrough and Edit text;
+  the right button opens a menu on the page and on the thumbnails.
+- A selected highlight, underline or strikethrough can become another of the three.
+- The side panel can be resized or hidden (F9), and stays as you left it.
+- Preferences (Ctrl+,), Properties, and a list of keyboard shortcuts (Ctrl+?).
 - Light and dark interface. It follows the system, or choose in View > Theme.
 - Every icon button shows its name and shortcut when the pointer rests on it,
   colours have names, and the keyboard focus is always visible.
@@ -43,6 +53,11 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is a picture, not a digital signature.
 
 ### Changed
+- A text box is typed on a transparent background, as it will look when saved,
+  and a click outside only finishes it.
+- Messages float over the page instead of taking a status bar. Errors stay until
+  closed and say what to do.
+- The start screen has an Open button, and its recent files work from the keyboard.
 - Search from the keyboard: in the search field, Enter or Down goes to the
   next match and Shift+Enter or Up to the previous one. Ctrl+F selects the
   previous query, so typing replaces it.

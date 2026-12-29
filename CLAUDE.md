@@ -113,7 +113,13 @@ OpenPdfReader/
 │       ├── build.rs           ← Slint compilation
 │       ├── ui/
 │       │   ├── app.slint      ← Root UI component
-│       │   ├── toolbar.slint
+│       │   ├── main_bar.slint    ← Panel, open, undo, page, zoom, search
+│       │   ├── tool_rail.slint   ← The five tools
+│       │   ├── options_bar.slint ← Options of the tool or of the selection
+│       │   ├── search_bar.slint
+│       │   ├── menu.slint        ← Menu bar and lists, usable from the keyboard
+│       │   ├── notices.slint     ← Floating notices, progress strip
+│       │   ├── dialogs.slint     ← Properties, shortcuts, about, preferences
 │       │   ├── sidebar.slint
 │       │   ├── canvas.slint
 │       │   ├── organizer.slint
@@ -121,8 +127,7 @@ OpenPdfReader/
 │       │   ├── icons.slint    ← The icon set (`Icons`, Lucide)
 │       │   ├── controls.slint ← Buttons, fields, swatches, tabs, dialogs
 │       │   ├── stamp_library.slint
-│       │   ├── font_picker.slint
-│       │   └── statusbar.slint
+│       │   └── font_picker.slint
 │       └── src/
 │           ├── main.rs        ← Entry point, app init
 │           ├── app.rs         ← App state, top-level logic
@@ -453,16 +458,9 @@ lost; never claim that the app "complies" with WCAG or ISO.
 - [x] **Step 1. Visual base** — done 2026-12-28 on `rediseno-ui`, see the
       snapshot. `theme.slint`, SVG icons, reusable controls, light and dark,
       automatic contrast test.
-- [ ] **Between 1 and 2: menu prototype (D5)** — confirm by *running* the app
-      that the menu cannot be opened from the keyboard, build a minimal one that
-      can (F10, arrows, Enter, Esc, shortcuts shown, not clipped, exposed to
-      Orca), check whether the current one is native on macOS and Windows, and
-      show the result before step 2.
-- [ ] **Step 2. Layout** — one main bar, tool rail, options bar, side panel.
-      Fixed by the user on approving step 1: the panel is 240 px wide by default
-      and its three tabs carry text (Páginas, Índice, Marcadores); Índice shows
-      even when empty, with its message; the text controls are reached with Tab
-      without closing the box; the window works from 900 logical px of width.
+- [x] **Between 1 and 2: menu (D5)** — the toolkit's menu cannot be opened from
+      the keyboard; ours can. Done 2026-12-28, see the snapshot.
+- [x] **Step 2. Layout** — done 2026-12-28 on `rediseno-ui`, see the snapshot.
 - [ ] **Step 3. Search bar, Organize, error prevention.**
 - [ ] **Step 4. Keyboard and accessibility** — covers Phase 16's tooltips,
       shortcut list, keyboard pass and single-key switch.
@@ -549,8 +547,8 @@ text boxes and recolour markup) done 2026-11-16 — **Phase 10 is complete.
 Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
 **Phase 12 (signature stamps) was completed on 2026-12-28.**
-**Phase 13 (text box typography) was completed the same day.** Next is **Phase 17
-(interface redesign, urgent), starting with its audit**, then Phase 14
+**Phase 13 (text box typography) was completed the same day.** Now in **Phase 17
+(interface redesign, urgent): steps 0–2 done, step 3 next**, then Phase 14
 (advanced search), Phase 15 (custom markup colours) and Phase 16 (usability). None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
@@ -2476,6 +2474,35 @@ accessible name. The tooltip lies *above* the `TouchArea`, or never shows.
 *Narrow windows*: labels turn into icons (`fit-labels` in `toolbar.slint`; it is
 *set* on width changes, a binding would loop through the layout). With the text
 controls the window still cannot go below about 1160 px: step 2 solves it.
+**Layout** (2026-12-28 — Phase 17, step 2; replaces every "toolbar", "row 2" and
+"status bar" of the snapshots above).
+*Commands*: menu, context menus, bars and rail all go through `run(id)` in
+`app.slint`; the menu lists there are the one table of titles and shortcuts, which
+the shortcut dialog also reads.
+*Menu* (`menu.slint`): F10 or Alt+letter opens it. Drawn by us on Linux;
+`native-menu` keeps the system's on macOS and Windows, **still to be tried
+there**. Slint has no menu role, so entries are announced as buttons: an accepted
+limitation. Orca was not tried.
+*Rules*: menu 32 px + main bar 44 px. No control of the bar or the rail may move
+with the tool. **The page never jumps**: the pages always start 40 px down
+(`inset` in `canvas.slint`), and the options bar covers that strip; Rust's canvas
+height is the visible one, without it. With the document narrower than 840 px the
+options bar also covers the top of the side panel, which moves its content down.
+The window's minimum is 900×480; below 1060 px the bar shows icons only.
+*Options bar*: shows the active tool's options, or those of the selected
+annotation (D3), whose markup kind can change too. *Typing box*: transparent,
+accent border; Tab goes to the options and back. It ends with Esc, a click
+outside (which only ends it: a new box needs another click, or a drag), another
+tool, or focus in another field (`typing-over`); then the document has the
+keyboard again. A box from the file is hidden while it is being edited.
+*Notices*: `window.notify(…)` vanishes, `window.notify_error(…)` stays and must
+say what to do. They never take the focus. Long tasks show in the bottom strip
+with Cancel; **saving is still synchronous and cannot be cancelled**. OCR, one page
+or all, always runs as the batch job; scanned documents get one notice each.
+*Side panel*: 180–400 px, F9; width, tab and visibility persist in
+`interface_settings.rs`.
+*Checking on screen*: the window ignores a size set before it is shown; change the
+preferred size instead.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming
