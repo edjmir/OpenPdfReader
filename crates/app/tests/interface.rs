@@ -61,7 +61,7 @@ fn tokens() -> HashMap<String, (String, String)> {
 fn contrast_meets_the_minimum_in_both_themes() {
     // Foreground, the backgrounds it is used on, and the least contrast:
     // 4.5 for text (WCAG 1.4.3), 3 for edges and states (1.4.11).
-    let pairs: [(&str, &[&str], f64); 12] = [
+    let pairs: [(&str, &[&str], f64); 14] = [
         ("text", &["chrome", "panel", "field", "hover", "selected", "canvas"], 4.5),
         ("text-secondary", &["chrome", "panel", "field", "hover", "selected", "canvas"], 4.5),
         ("accent", &["chrome", "panel", "canvas", "selected", "hover"], 3.0),
@@ -74,6 +74,8 @@ fn contrast_meets_the_minimum_in_both_themes() {
         ("page-accent", &["page"], 3.0),
         ("page-badge-border", &["page", "page-badge"], 3.0),
         ("on-badge", &["badge-hover"], 4.5),
+        ("page-text", &["page-hit", "page-hit-current"], 4.5),
+        ("page-hit-edge", &["page", "page-hit-current"], 3.0),
     ];
     let tokens = tokens();
     let mut failures = Vec::new();

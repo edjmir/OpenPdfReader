@@ -10,13 +10,13 @@ export component SearchBar inherits Rectangle {
     in property <int> total;
     // There are more matches than `total`.
     in property <bool> capped;
-    // What was searched for and not found.
-    in property <string> missed;
+    // The search found nothing.
+    in property <bool> missed;
     // Nothing while the field holds something not searched for yet.
     property <string> status: input.text != root.submitted-query ? ""
-        : root.missed != "" ? @tr("No results for «{}»", root.missed)
+        : root.missed ? @tr("No results")
         : root.current == 0 ? ""
-        : root.capped ? @tr("{} of more than {}", root.current, root.total)
+        : root.capped ? @tr("{} of {}+", root.current, root.total)
         : @tr("{} of {}", root.current, root.total);
     // Whether there are results to step through.
     in property <bool> active;
@@ -126,8 +126,8 @@ export component SearchBar inherits Rectangle {
             vertical-alignment: center;
             horizontal-alignment: center;
             overflow: elide;
-            min-width: min(222px, max(76px, self.preferred-width + 12px));
-            max-width: 222px;
+            // Always the same, and so is the field's.
+            width: 108px;
             accessible-role: AccessibleRole.text;
             accessible-label: self.text;
             accessible-live-region: polite;

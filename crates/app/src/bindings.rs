@@ -2046,7 +2046,7 @@ fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
                 if count > 0 {
                     scroll_to_current_hit(&window, &state_run, &cache_run);
                 } else if !query.is_empty() {
-                    window.set_search_missed(query);
+                    window.set_search_missed(true);
                 }
             }
             Err(error) => window.notify_error(format!("Could not search: {error}")),
@@ -5642,7 +5642,8 @@ fn refresh_markup_settings(window: &AppWindow, state: &SharedAppState) {
     window.set_markup_color_index(i32::try_from(settings.color_index(kind)).unwrap_or(0));
 }
 
-/// Recomputes the pending-highlights overlay model at the current scale.
+/// Recomputes what the pending markup and the search matches do to the pages,
+/// at the current scale.
 fn rebuild_pending_highlights(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     let state_ref = state.borrow();
     let cache_ref = cache.borrow();
@@ -5670,15 +5671,8 @@ fn rebuild_pending_highlights(window: &AppWindow, state: &SharedAppState, cache:
             .iter()
             .map(|&rect| rotation.apply_to_rect(markup_overlay_rect(markup.kind, rect), page_size));
         if markup.kind == pdf_core::MarkupKind::Highlight {
-            let (across, down) = rotation.apply_to_size(page_size);
-            let rects = rects
-                .map(|rect| pdf_core::PageRect {
-                    x: rect.x / across,
-                    y: rect.y / down,
-                    width: rect.width / across,
-                    height: rect.height / down,
-                })
-                .collect();
+            let size = rotation.apply_to_size(page_size);
+            let rects = rects.map(|rect| fraction_of(rect, size)).collect();
             inks.entry(position).or_default().push(Ink { rects, color: markup.color });
         } else {
             let placement = cache_ref.layout.placement(position);
@@ -5691,6 +5685,24 @@ fn rebuild_pending_highlights(window: &AppWindow, state: &SharedAppState, cache:
                 color,
             }));
         }
+    }
+
+    let theme = window.global::<crate::Theme>();
+    let color_of = |color: slint::Color| pdf_core::Rgb::new(color.red(), color.green(), color.blue());
+    let (hit_color, current_color) =
+        (color_of(theme.get_page_hit()), color_of(theme.get_page_hit_current()));
+    let current = state_ref.current_hit_index();
+    for (index, hit) in state_ref.search_hits().iter().enumerate() {
+        let (Some(position), Ok(page_size)) =
+            (state_ref.order_position(hit.page), document.page_size(hit.page))
+        else {
+            continue;
+        };
+        let rotation = state_ref.page_rotation(hit.page);
+        let rect = rotation.apply_to_rect(hit.rect, page_size);
+        let rects = vec![fraction_of(rect, rotation.apply_to_size(page_size))];
+        let color = if Some(index) == current { current_color } else { hit_color };
+        inks.entry(position).or_default().push(Ink { rects, color });
     }
 
     let mut patches = Vec::new();
@@ -5710,6 +5722,16 @@ fn rebuild_pending_highlights(window: &AppWindow, state: &SharedAppState, cache:
     }
     window.set_pending_line_rects(ModelRc::from(Rc::new(VecModel::from(lines))));
     window.set_pending_highlight_patches(ModelRc::from(Rc::new(VecModel::from(patches))));
+}
+
+/// A rectangle of a page of that size, as fractions of it.
+fn fraction_of(rect: pdf_core::PageRect, (across, down): (f64, f64)) -> pdf_core::PageRect {
+    pdf_core::PageRect {
+        x: rect.x / across,
+        y: rect.y / down,
+        width: rect.width / across,
+        height: rect.height / down,
+    }
 }
 
 /// Recomputes the pending text-edit preview overlay at the current scale and
@@ -6739,7 +6761,6 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
     // Page tops and rect sizes depend on the scale; keep overlays in sync.
     rebuild_search_highlights(window, state, cache);
     rebuild_selection_overlay(window, state, cache);
-    rebuild_pending_highlights(window, state, cache);
     rebuild_free_text_overlay(window, state, cache);
     rebuild_stamp_overlay(window, state, cache);
     refresh_active_stamp(window, state, cache);
@@ -6749,48 +6770,36 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
     refresh_form_widgets(window, state, cache);
 }
 
-/// Recomputes the highlight overlay model from the active search, projecting
-/// hit rectangles (points) into viewport geometry at the current scale.
+/// Syncs the search bar and the edge of the current match with the active
+/// search; its colours go in with the pending highlights.
 fn rebuild_search_highlights(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
-    let state_ref = state.borrow();
-    let cache_ref = cache.borrow();
-
-    let highlights: Vec<SearchHighlight> = match state_ref.document() {
-        Some(document) => {
-            let scale = cache_ref.scale;
-            let current = state_ref.current_hit_index();
-            state_ref
-                .search_hits()
-                .iter()
-                .enumerate()
-                .filter_map(|(index, hit)| {
-                    // Hit rects live in unrotated page space; the overlay
-                    // is drawn in the page's own rotated view, on its slot
-                    // in the display order.
-                    let page_size = document.page_size(hit.page).ok()?;
-                    let rect = state_ref.page_rotation(hit.page).apply_to_rect(hit.rect, page_size);
-                    let position = state_ref.order_position(hit.page)?;
-                    let placement = cache_ref.layout.placement(position);
-                    Some(SearchHighlight {
-                        x: (placement.x + rect.x * scale) as f32,
-                        y: (placement.y + rect.y * scale) as f32,
-                        width: (rect.width * scale) as f32,
-                        height: (rect.height * scale) as f32,
-                        current: Some(index) == current,
-                    })
-                })
-                .collect()
-        }
-        None => Vec::new(),
-    };
-
-    let current = state_ref.current_hit_index().map_or(0, |index| index + 1);
-    window.set_search_current(current as i32);
-    window.set_search_total(highlights.len() as i32);
-    window.set_search_capped(state_ref.search_capped());
-    window.set_search_missed("".into());
-    window.set_search_active(!highlights.is_empty());
-    window.set_search_highlights(ModelRc::from(Rc::new(VecModel::from(highlights))));
+    {
+        let state_ref = state.borrow();
+        let cache_ref = cache.borrow();
+        let hits = state_ref.search_hits();
+        let current = state_ref.current_hit_index();
+        let edge = current.and_then(|index| {
+            let hit = &hits[index];
+            // Hit rects live in unrotated page space; the overlay is drawn in
+            // the page's own rotated view, on its slot in the display order.
+            let page_size = state_ref.document()?.page_size(hit.page).ok()?;
+            let rect = state_ref.page_rotation(hit.page).apply_to_rect(hit.rect, page_size);
+            let placement = cache_ref.layout.placement(state_ref.order_position(hit.page)?);
+            Some(SearchHighlight {
+                x: (placement.x + rect.x * cache_ref.scale) as f32,
+                y: (placement.y + rect.y * cache_ref.scale) as f32,
+                width: (rect.width * cache_ref.scale) as f32,
+                height: (rect.height * cache_ref.scale) as f32,
+            })
+        });
+        window.set_search_current(current.map_or(0, |index| index + 1) as i32);
+        window.set_search_total(hits.len() as i32);
+        window.set_search_capped(state_ref.search_capped());
+        window.set_search_missed(false);
+        window.set_search_active(!hits.is_empty());
+        window.set_search_highlights(ModelRc::from(Rc::new(VecModel::from_iter(edge))));
+    }
+    rebuild_pending_highlights(window, state, cache);
 }
 
 /// Scrolls the main view so the current search hit sits near its middle,

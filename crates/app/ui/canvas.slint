@@ -47,7 +47,6 @@ export struct SearchHighlight {
     y: length,
     width: length,
     height: length,
-    current: bool,
 }
 
 // One rectangle of the text-selection overlay (same content coordinates).
@@ -218,6 +217,8 @@ export component PageCanvas inherits Rectangle {
     out property <bool> bottom-taken: (root.selection.length > 0 || root.annotation-selection.length > 0)
         && root.marked.y + flick.viewport-y < root.visible-height
         && root.marked.y + root.marked.height + flick.viewport-y > root.visible-height - 110px;
+    // A menu or a list is open.
+    in property <bool> menu-open;
     // The id of a menu entry, see `AppWindow.run`.
     callback command(string);
     // A right click (page coordinates, then window coordinates).
@@ -511,7 +512,8 @@ export component PageCanvas inherits Rectangle {
                 }
             }
 
-            // Pending highlights: parts of the page itself, so below everything.
+            // Pending highlights and search matches: parts of the page itself,
+            // so below everything.
             for patch in root.pending-highlights: Image {
                 x: flick.content-offset + patch.x;
                 y: patch.y + flick.scroll-correction;
@@ -573,13 +575,17 @@ export component PageCanvas inherits Rectangle {
                 background: Theme.page-selection;
             }
 
+            // The colour of a search match is part of the page, like that of a
+            // highlight. The one in use has an edge too: colour alone would
+            // not tell it apart for everyone.
             for h in root.highlights: Rectangle {
-                x: flick.content-offset + h.x;
-                y: h.y;
-                width: h.width;
-                height: h.height;
-                background: h.current ? Theme.page-hit-current : Theme.page-hit;
-                border-radius: 2px;
+                x: flick.content-offset + h.x - 3px;
+                y: h.y - 3px;
+                width: h.width + 6px;
+                height: h.height + 6px;
+                border-width: 2px;
+                border-color: Theme.page-hit-edge;
+                border-radius: 3px;
             }
 
             // Pending text-run replacements: an opaque box masks the original run
@@ -1104,16 +1110,26 @@ export component PageCanvas inherits Rectangle {
     }
 
     // What can be done with the selected text, beside it.
-    if root.tool == 0 && root.selection.length > 0 && !selection-area.pressed
+    if root.tool == 0 && root.selection.length > 0 && !selection-area.pressed && !root.menu-open
         && root.selection-bounds.y + root.selection-bounds.height + flick.viewport-y > 0px
         && root.selection-bounds.y + flick.viewport-y < root.visible-height: Rectangle {
+        property <length> left: flick.viewport-x + flick.content-offset + root.selection-bounds.x;
+        property <length> right: self.left + root.selection-bounds.width;
         property <length> above: root.top-space + flick.viewport-y + root.selection-bounds.y - self.height - 8px;
         property <length> below: root.top-space + flick.viewport-y + root.selection-bounds.y + root.selection-bounds.height + 8px;
-        x: clamp(flick.viewport-x + flick.content-offset + root.selection-bounds.x + (root.selection-bounds.width - self.width) / 2,
-            8px, max(8px, root.width - self.width - 24px));
-        // Above, or below, or over a selection taller than the view.
-        y: self.above >= root.top-space + 6px ? self.above
-            : min(self.below, root.height - self.height - 8px);
+        property <bool> fits-above: self.above >= root.top-space + 6px;
+        property <bool> fits-below: self.below + self.height <= root.height - 8px;
+        property <bool> fits-right: self.right + self.width + 8px <= root.width - 24px;
+        property <bool> fits-left: self.left - self.width - 8px >= 8px;
+        // Never over the selected text: above, below, or at a side of a
+        // selection taller than the view. With no room anywhere, the menu and
+        // the keys are left.
+        visible: self.fits-above || self.fits-below || self.fits-right || self.fits-left;
+        x: self.fits-above || self.fits-below
+            ? clamp(self.left + (root.selection-bounds.width - self.width) / 2, 8px, max(8px, root.width - self.width - 24px))
+            : (self.fits-right ? self.right + 8px : self.left - self.width - 8px);
+        y: self.fits-above ? self.above : (self.fits-below ? self.below
+            : root.top-space + (root.visible-height - self.height) / 2);
         width: actions.preferred-width;
         height: Theme.control-size + 8px;
         background: Theme.panel;

@@ -28,6 +28,7 @@ export struct SignatureRow {
     kind: int,        // 0 = valid, 1 = warning, 2 = error
 }
 
+export { Theme }
 export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow, PaletteColor, MenuKeys, MenuRow }
 
 export component AppWindow inherits Window {
@@ -121,6 +122,7 @@ export component AppWindow inherits Window {
     in property <int> page-count;
     in property <int> zoom-percent;
     // Search overlays and toolbar feedback, provided by Rust.
+    // Where the match in use is.
     in property <[SearchHighlight]> search-highlights: [];
     // The match in use, from 1; 0 without a search or without matches.
     in property <int> search-current;
@@ -128,7 +130,7 @@ export component AppWindow inherits Window {
     // There are more matches than `search-total`.
     in property <bool> search-capped;
     // What was searched for and not found.
-    in property <string> search-missed;
+    in property <bool> search-missed;
     // What the search bar covers, from the place where the pages start. As if
     // the options bar were there: choosing a tool may not cover the match.
     out property <length> search-cover-left: search-bar.x - canvas.x;
@@ -1501,6 +1503,7 @@ export component AppWindow inherits Window {
                     inset: content-area.options-height;
                     selection-bounds: root.selection-bounds;
                     annotation-bounds: root.annotation-bounds;
+                    menu-open: app-menu.open >= 0;
                     command(id) => { root.run(id); }
                     context-requested(x, y, window-x, window-y) => {
                         key-handler.focus();

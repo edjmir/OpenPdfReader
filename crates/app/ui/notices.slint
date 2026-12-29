@@ -41,9 +41,7 @@ export component Notice inherits Rectangle {
         spacing: 10px;
 
         VerticalLayout {
-            alignment: start;
-            // Level with the first line.
-            padding-top: 8px;
+            alignment: center;
             Icon {
                 source: root.error ? Icons.triangle-alert : Icons.info;
                 tint: root.error ? Theme.error : Theme.text;
@@ -66,17 +64,22 @@ export component Notice inherits Rectangle {
                 }
             }
         }
-        if root.action != "": PushButton {
-            y: 0px;
-            text: root.action;
-            clicked => { root.action-clicked(); }
+        if root.action != "": VerticalLayout {
+            alignment: center;
+            PushButton {
+                text: root.action;
+                clicked => { root.action-clicked(); }
+            }
         }
-        if root.second-action != "": PushButton {
-            text: root.second-action;
-            clicked => { root.second-action-clicked(); }
+        if root.second-action != "": VerticalLayout {
+            alignment: center;
+            PushButton {
+                text: root.second-action;
+                clicked => { root.second-action-clicked(); }
+            }
         }
         VerticalLayout {
-            alignment: start;
+            alignment: center;
             ToolButton {
                 icon: Icons.x;
                 tip: "Close";
