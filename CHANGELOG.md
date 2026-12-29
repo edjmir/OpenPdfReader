@@ -53,6 +53,11 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is a picture, not a digital signature.
 
 ### Changed
+- Zoom percentages are for the size on paper (96 dpi): what was 133 % is now
+  100 %. The maximum is 600 %.
+- The window keeps answering while a document is saved, merged, extracted,
+  protected or prepared for printing, and only closes once the file is complete.
+- Large plans take less than half the memory at high zoom.
 - A text box is typed on a transparent background, as it will look when saved,
   and a click outside only finishes it.
 - Messages float over the page instead of taking a status bar. Errors stay until
@@ -63,6 +68,7 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   previous query, so typing replaces it.
 
 ### Fixed
+- Changing the zoom could land on another page.
 - Pages are drawn pixel for pixel at any screen scale: uneven letter strokes at
   100 % and soft pages at the others are gone. The same goes for thumbnails,
   Organize, link previews and presentation. Very large pages at high zoom keep

@@ -466,6 +466,13 @@ lost; never claim that the app "complies" with WCAG or ISO.
       shortcut list, keyboard pass and single-key switch.
 - [ ] **Step 5. Texts and sharpness** — `@tr()`, Spanish and English, HiDPI.
 
+### After the redesign — rasterize only what is visible
+Its own task, asked for by the user on 2026-12-28, to be done once Phase 17
+ends. Today a page is rasterized whole, up to 128 megapixels, and its neighbours
+up to 32: an A0 plan stays under 1.5 GB but is stretched beyond some 300 %.
+- [ ] Rasterize the visible part of a page, plus a margin, at high zoom.
+      `render_region` / `render_into` already draw a part of a page.
+
 ### Phase 14 — Advanced search
 Asked for by the user on 2026-12-28; the scope below is a proposal, to be
 confirmed when the phase starts. The match options were pulled forward
@@ -518,10 +525,6 @@ when the phase starts.
       keys by accident or use voice input (WCAG 2.1.4).
 
 ### Later / deferred
-- [ ] **Rasterize only the visible part of a page at high zoom** (noted
-      2026-12-28). Today the whole page is rasterized, and so are its
-      neighbours: an A0 plan at 400 % takes about 500 MB per page (three pages
-      measured: 1.6 GB, peaks of 2.4 GB). `render_region` already exists.
 - [ ] *(Maybe never)* Text editing **with reflow** — essentially half a word
       processor. Will only be scoped if the project matures far enough.
       Even Acrobat does this imperfectly. Do not attempt early.

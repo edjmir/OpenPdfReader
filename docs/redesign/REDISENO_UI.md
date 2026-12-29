@@ -363,3 +363,17 @@ La auditoría está en `AUDITORIA.md`. Si otra sección contradice esta, manda e
 - El Índice se muestra aunque esté vacío, con su mensaje.
 - Los controles de texto se alcanzan con Tab sin cerrar el cuadro.
 - La ventana funciona desde 900 px lógicos de ancho.
+
+### Decisiones al cerrar la fase 2 (2026-12-28)
+
+| Tema | Decisión |
+|---|---|
+| Riel | Empieza debajo de la barra principal |
+| Cuadro de texto | Un clic fuera solo lo cierra; no crea otro |
+| Ventana | Mínimo de 900 × 480 px lógicos |
+| Zoom | Se cuenta a 96 ppp: al 100 %, 1 pt = 96/72 px lógicos. "Tamaño real" y `Ctrl+1` son el 100 %. Máximo, 600 % |
+| Memoria | Ninguna página se rasteriza por encima de 128 megapíxeles. El aumento por la escala de la pantalla llega como máximo a 32. Si una página pasa de 32, solo la más visible conserva su resolución y las vecinas se quedan en 32 |
+| Sitio de la barra de opciones | 40 px al inicio del documento, que se desplazan con él. A mitad del documento, la barra se superpone y la página no se mueve |
+| Guardar | Ocurre fuera del hilo de la interfaz, sin botón Cancelar. Mientras tanto se puede leer, pero no editar, y la ventana no se cierra hasta que termine |
+| Barra de opciones | Siempre a la derecha del panel. Si falta espacio se quitan, en este orden, la ayuda, el nombre del color y las seis muestras, que pasan a un botón con el color actual y una lista |
+| Resaltado | Se multiplica con la página, en pantalla y en el PDF: el texto sigue negro. Los resaltados que ya existen en los documentos no cambian |
