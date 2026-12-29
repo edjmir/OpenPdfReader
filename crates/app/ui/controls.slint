@@ -35,7 +35,7 @@ component FocusRing inherits Rectangle {
     border-radius: root.radius + 4px;
 }
 
-component Tip inherits Rectangle {
+export component Tip inherits Rectangle {
     in property <string> text;
     background: Theme.panel;
     border-width: 1px;

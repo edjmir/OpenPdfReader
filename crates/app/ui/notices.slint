@@ -3,10 +3,12 @@
 
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Icon, PushButton, ToolButton } from "controls.slint";
+import { Icon, PushButton, Tip, ToolButton } from "controls.slint";
 
 export component Notice inherits Rectangle {
     in property <string> text;
+    // More about it, when the pointer rests on the text.
+    in property <string> tip;
     // Stays until closed, and says what to do.
     in property <bool> error;
     // A second line of buttons, by their text; empty for none.
@@ -59,6 +61,9 @@ export component Notice inherits Rectangle {
                 font-size: Theme.text-size;
                 wrap: word-wrap;
                 accessible-role: none;
+                if root.tip != "": Rectangle {
+                    Tooltip { Tip { text: root.tip; } }
+                }
             }
         }
         if root.action != "": PushButton {

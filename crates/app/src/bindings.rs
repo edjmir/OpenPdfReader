@@ -23,7 +23,7 @@ use crate::app::{
     PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, MAX_SEARCH_HITS,
     ORGANIZER_CELL_WIDTH, PAGE_SPACING, nearby_raster_scale, percent_of_scale, raster_scale, scale_for_width, scale_of_percent,
 };
-use crate::error::AppError;
+use crate::error::{AppError, OpenFailure};
 use crate::export;
 use crate::interface_settings::{InterfaceSettings, SidePanel, ThemeChoice};
 use crate::markup_settings::{color_name, palette, LINE_PALETTE, MARKUP_KINDS};
@@ -599,30 +599,16 @@ fn wire_recent_files(window: &AppWindow, state: SharedAppState, cache: SharedVie
         else {
             return;
         };
-        if path.exists() {
-            open_document_at(&window, &state_open, &cache, &path);
-            return;
-        }
-        // The file is gone (deleted, moved, unmounted drive): tell the
-        // user and drop the stale entry instead of failing into the
-        // status bar.
-        state_open.borrow_mut().remove_recent(&path);
-        refresh_recent_files(&window, &state_open);
-        let dialog = async move {
-            rfd::AsyncMessageDialog::new()
-                .set_level(rfd::MessageLevel::Warning)
-                .set_title("File not found")
-                .set_description(format!(
-                    "{}\n\nThe file no longer exists (deleted, moved or on an \
-                     unavailable drive). It was removed from the recent files list.",
-                    path.display()
-                ))
-                .show()
-                .await;
-        };
-        if let Err(error) = slint::spawn_local(dialog) {
-            eprintln!("failed to spawn message dialog task: {error}");
-        }
+        open_document_at(&window, &state_open, &cache, &path);
+    });
+
+    // Offered with the error when a recent file is no longer there.
+    let weak = window.as_weak();
+    let state_forget = state.clone();
+    window.on_forget_recent(move |path| {
+        let Some(window) = weak.upgrade() else { return };
+        state_forget.borrow_mut().remove_recent(Path::new(path.as_str()));
+        refresh_recent_files(&window, &state_forget);
     });
 
     // Hover 📌 on a recent row: pin it to the top of the list / unpin.
@@ -656,10 +642,25 @@ fn open_document_at(window: &AppWindow, state: &SharedAppState, cache: &SharedVi
         Err(AppError::Pdf(pdf_core::PdfError::PasswordRequired)) => {
             prompt_for_password(window, state, path, false);
         }
-        Err(error) => window.notify_error(format!(
-            "{error}. Check that the file is still there and that it is a PDF."
-        )),
+        Err(error) => show_open_error(window, state, path, &error),
     }
+}
+
+/// Says that `path` did not open, and why. The recent list keeps it: a drive
+/// may only be unplugged, so forgetting it is the user's choice.
+fn show_open_error(window: &AppWindow, state: &SharedAppState, path: &Path, error: &AppError) {
+    let recent = state.borrow().recent_files().iter().any(|entry| entry.path == path);
+    let reason = match error.open_failure() {
+        OpenFailure::Missing => 0,
+        OpenFailure::Unreadable => 1,
+        OpenFailure::Forbidden => 2,
+    };
+    window.invoke_show_open_error(
+        reason,
+        file_name_of(path).into(),
+        path.display().to_string().into(),
+        recent,
+    );
 }
 
 /// Retries opening the pending encrypted document with `password`; on a
@@ -687,7 +688,7 @@ fn open_document_with_password(
         Err(error) => {
             window.set_password_prompt(false);
             state.borrow_mut().set_password_pending(None);
-            window.notify_error(format!("Could not open the document: {error}"));
+            show_open_error(window, state, &path, &error);
         }
     }
 }

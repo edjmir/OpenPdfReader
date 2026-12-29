@@ -37,14 +37,48 @@ export component AppWindow inherits Window {
     // until it is closed.
     out property <string> notice;
     out property <string> error-notice;
+    // A command the notice offers, by its id in `run`, and its button.
+    property <string> notice-command;
+    property <string> notice-action;
     public function show-notice(text: string) {
+        root.notice-command = "";
+        root.notice-action = "";
+        root.start-notice(text);
+    }
+    // Something done that the notice can take back.
+    public function offer-undo(text: string) {
+        root.notice-command = "undo";
+        root.notice-action = @tr("Undo");
+        root.start-notice(text);
+    }
+    function start-notice(text: string) {
         root.notice = text;
         notice-timer.running = false;
         notice-timer.running = text != "";
     }
     public function show-error(text: string) {
+        root.error-path = "";
+        root.missing-recent = false;
         root.error-notice = text;
     }
+    // The whole path of the file that did not open, for the tooltip.
+    property <string> error-path;
+    // It is on the recent list, which can forget it.
+    property <bool> missing-recent;
+    // `reason`: 0 it does not exist, 1 it cannot be read, 2 no permission.
+    public function show-open-error(reason: int, name: string, path: string, recent: bool) {
+        root.error-notice = reason == 0 ? @tr("«{}» was not found. It may have been moved or deleted.", name)
+            : reason == 2 ? @tr("You don't have permission to open «{}».", name)
+            : @tr("«{}» can't be opened. It may be damaged or not a PDF.", name);
+        root.error-path = path;
+        root.missing-recent = reason == 0 && recent;
+    }
+    public function clear-open-error() {
+        if (root.error-path != "") {
+            root.show-error("");
+        }
+    }
+    callback forget-recent(string);
     // Offers to recognize the text of a scanned document; once per document.
     in-out property <string> ocr-notice;
     // "Back to page 3", after following a link; goes away by itself.
@@ -1496,7 +1530,8 @@ export component AppWindow inherits Window {
                 }
 
                 search-bar := SearchBar {
-                    x: max(canvas.x + 8px, parent.width - self.width - 20px);
+                    width: min(540px, parent.width - canvas.x - 28px);
+                    x: parent.width - self.width - 20px;
                     y: (content-area.options-shown ? content-area.options-height : 0px) + 8px;
                     visible: root.search-open && !root.organizer;
                     status: root.search-status;
@@ -1556,6 +1591,11 @@ export component AppWindow inherits Window {
                         alignment: center;
                         Notice {
                             text: root.notice;
+                            action: root.notice-action;
+                            action-clicked => {
+                                root.run(root.notice-command);
+                                root.show-notice("");
+                            }
                             width-limit: min(720px, notices.room);
                             closed => { root.show-notice(""); }
                         }
@@ -1564,9 +1604,15 @@ export component AppWindow inherits Window {
                         alignment: center;
                         Notice {
                             text: root.error-notice;
+                            tip: root.error-path;
                             error: true;
+                            action: root.missing-recent ? @tr("Remove from recent files") : "";
+                            action-clicked => {
+                                root.forget-recent(root.error-path);
+                                root.show-error("");
+                            }
                             width-limit: min(720px, notices.room);
-                            closed => { root.error-notice = ""; }
+                            closed => { root.show-error(""); }
                         }
                     }
                 }
