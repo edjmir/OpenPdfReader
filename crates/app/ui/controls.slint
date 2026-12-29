@@ -580,6 +580,39 @@ export component DropDown inherits Rectangle {
 }
 
 // Separates groups in a bar.
+// The colours in one button, where their row does not fit: the one in use, and
+// a list with all of them.
+export component ColorButton inherits Pressable {
+    in property <[PaletteColor]> palette;
+    in property <int> index;
+    property <bool> known: root.index >= 0 && root.index < root.palette.length;
+    property <string> name: root.known ? root.palette[root.index].name : "";
+
+    tip: root.name != "" ? "Colour: " + root.name : "Colour";
+    accessible-label: root.tip;
+    accessible-expandable: true;
+
+    width: 52px;
+    height: Theme.control-size;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius;
+    background: root.has-hover ? Theme.hover : transparent;
+
+    Rectangle {
+        x: 8px;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: root.known ? root.palette[root.index].color : transparent;
+        border-width: 1px;
+        border-color: Theme.control-border;
+    }
+    Icon {
+        x: 32px;
+        source: Icons.chevron-down;
+    }
+}
+
 export component Divider inherits Rectangle {
     width: 9px;
     horizontal-stretch: 0;

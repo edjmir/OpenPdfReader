@@ -7,7 +7,7 @@
 
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { ActiveColorName, Divider, PaletteColor, Swatch, ToolButton } from "controls.slint";
+import { ActiveColorName, ColorButton, Divider, PaletteColor, Swatch, ToolButton } from "controls.slint";
 
 // How to use the tool. Never cut: in a narrow window it takes a second line.
 component Hint inherits Text {
@@ -88,6 +88,76 @@ export component OptionsBar inherits Rectangle {
         && (root.tool == 4 || (root.tool == 0 && root.annotation-kind == 3));
     property <bool> roomy: root.width >= 1000px;
 
+    // What fits. The bar gives up, in this order, how to use the tool, the
+    // name of the colour, the row of colours (for one button with a list) and
+    // the words on its buttons. The room each thing takes comes from hidden
+    // copies: it depends on the font and on the language.
+    property <length> gap: 4px;
+    highlight-size := ToolButton { visible: false; icon: Icons.highlighter; text: "Highlight"; }
+    underline-size := ToolButton { visible: false; icon: Icons.underline; text: "Underline"; }
+    strike-size := ToolButton { visible: false; icon: Icons.strikethrough; text: "Strikethrough"; }
+    edit-size := ToolButton { visible: false; icon: Icons.pen-line; text: "Edit text"; }
+    delete-size := ToolButton { visible: false; icon: Icons.trash-2; text: "Delete"; }
+    manage-size := ToolButton { visible: false; icon: Icons.stamp; text: "Manage stamps…"; }
+    smaller-size := ToolButton { visible: false; icon: Icons.minus; text: "Smaller"; }
+    larger-size := ToolButton { visible: false; icon: Icons.plus; text: "Larger"; }
+    hint-size := Hint { visible: false; wrap: no-wrap; text: root.hint; }
+    name-size := ActiveColorName { visible: false; palette: root.shown-palette; index: root.shown-color; }
+
+    property <string> hint: root.text-controls
+        ? (root.textbox-editing ? "Esc or a click outside finishes it" : "Drag or click on the page, then type")
+        : "Click to place it, or drag to choose the size";
+    property <[PaletteColor]> shown-palette: root.text-controls ? root.textbox-palette
+        : (root.of-selected ? root.annotation-palette : root.markup-palette);
+    property <int> shown-color: root.text-controls ? root.textbox-color-index
+        : (root.of-selected ? root.annotation-color-index : root.markup-color-index);
+
+    property <length> icon-size: Theme.control-size + root.gap;
+    property <length> color-size: 52px + root.gap;
+    property <length> swatches-size: 6 * root.icon-size;
+    property <length> name-room: max(48px, name-size.preferred-width) + root.gap;
+    // Font, three styles, two dividers, the size and its two buttons.
+    property <length> text-size: 16px + 128px + 5 * Theme.control-size + 2 * 9px + 52px + 9 * root.gap;
+    property <length> kinds-size: highlight-size.preferred-width + underline-size.preferred-width
+        + strike-size.preferred-width + 3 * root.gap;
+    property <length> base-size: root.text-controls ? root.text-size
+        : 16px + 9px + root.gap + root.kinds-size;
+    // The buttons at the end, with their words.
+    property <length> end-size: !root.annotation-selected || root.textbox-editing ? 0px
+        : delete-size.preferred-width + root.gap
+            + (root.annotation-kind == 2 ? edit-size.preferred-width + root.gap : 0px);
+    property <length> room: root.width - root.base-size - root.end-size;
+    property <bool> with-swatches: root.room >= root.swatches-size;
+    property <bool> with-color-name: root.room >= root.swatches-size + root.name-room;
+    property <bool> with-hint: root.room >= root.swatches-size + root.name-room + hint-size.preferred-width + root.gap;
+    property <bool> end-words: root.room >= root.color-size;
+    property <bool> kind-words: root.width >= root.base-size + root.color-size
+        + (root.end-size > 0px ? root.icon-size : 0px);
+    property <length> stamp-size: 16px + 44px + 200px + manage-size.preferred-width + 9px + 7 * root.gap
+        + smaller-size.preferred-width + larger-size.preferred-width + delete-size.preferred-width;
+
+    // The narrowest bar that holds the controls of every tool.
+    out property <length> least-width: root.text-size + root.color-size + 2 * root.icon-size;
+
+    // Asks for the list of colours, at that place of the window. True when
+    // the keyboard asked.
+    callback color-list-requested(length, length, bool);
+    // The palette on show, and the colour in use, for that list.
+    out property <[PaletteColor]> list-palette: root.shown-palette;
+    out property <int> list-color: root.shown-color;
+    // Raised to bring the keyboard back to the button that opens it.
+    in property <int> color-focus-request;
+
+    public function choose-color(index: int) {
+        if (root.text-controls) {
+            root.textbox-color-selected(index);
+        } else if (root.of-selected) {
+            root.annotation-color-selected(index);
+        } else {
+            root.markup-color-selected(index);
+        }
+    }
+
     function choose-kind(kind: int) {
         if (root.of-selected) {
             root.annotation-markup-kind-selected(kind);
@@ -121,7 +191,7 @@ export component OptionsBar inherits Rectangle {
         // Markup: what the drag makes, and in which colour.
         if root.marking: ToolButton {
             icon: Icons.highlighter;
-            text: "Highlight";
+            text: root.kind-words ? "Highlight" : "";
             tip: "Highlight (H)";
             toggle: true;
             active: root.shown-kind == 0;
@@ -129,7 +199,7 @@ export component OptionsBar inherits Rectangle {
         }
         if root.marking: ToolButton {
             icon: Icons.underline;
-            text: "Underline";
+            text: root.kind-words ? "Underline" : "";
             tip: "Underline (U)";
             toggle: true;
             active: root.shown-kind == 1;
@@ -137,29 +207,13 @@ export component OptionsBar inherits Rectangle {
         }
         if root.marking: ToolButton {
             icon: Icons.strikethrough;
-            text: "Strikethrough";
+            text: root.kind-words ? "Strikethrough" : "";
             tip: "Strikethrough (K)";
             toggle: true;
             active: root.shown-kind == 2;
             clicked => { root.choose-kind(2); }
         }
         if root.marking: Divider {}
-        for swatch[index] in root.marking ? (root.of-selected ? root.annotation-palette : root.markup-palette) : []: Swatch {
-            swatch: swatch;
-            active: index == (root.of-selected ? root.annotation-color-index : root.markup-color-index);
-            clicked => {
-                if (root.of-selected) {
-                    root.annotation-color-selected(index);
-                } else {
-                    root.markup-color-selected(index);
-                }
-            }
-        }
-        if root.marking: ActiveColorName {
-            palette: root.of-selected ? root.annotation-palette : root.markup-palette;
-            index: root.of-selected ? root.annotation-color-index : root.markup-color-index;
-        }
-
         // Text.
         if root.text-controls: font-button := ToolButton {
             property <int> request: root.focus-request;
@@ -215,20 +269,29 @@ export component OptionsBar inherits Rectangle {
             clicked => { root.textbox-size-step(1); }
         }
         if root.text-controls: Divider {}
-        for swatch[index] in root.text-controls ? root.textbox-palette : []: Swatch {
+        // The colour, for either.
+        for swatch[index] in (root.marking || root.text-controls) && root.with-swatches ? root.shown-palette : []: Swatch {
             swatch: swatch;
-            active: index == root.textbox-color-index;
-            clicked => { root.textbox-color-selected(index); }
+            active: index == root.shown-color;
+            clicked => { root.choose-color(index); }
         }
-        if root.text-controls: ActiveColorName {
-            palette: root.textbox-palette;
-            index: root.textbox-color-index;
+        if (root.marking || root.text-controls) && root.with-color-name: ActiveColorName {
+            palette: root.shown-palette;
+            index: root.shown-color;
             min-width: 48px;
         }
-        if root.text-controls && root.tool == 3: Hint {
-            text: root.textbox-editing
-                ? "Esc or a click outside finishes it"
-                : "Drag or click on the page, then type";
+        if (root.marking || root.text-controls) && !root.with-swatches: ColorButton {
+            property <int> request: root.color-focus-request;
+            changed request => { self.focus(); }
+            palette: root.shown-palette;
+            index: root.shown-color;
+            clicked => {
+                root.color-list-requested(self.absolute-position.x,
+                    self.absolute-position.y + self.height + 4px, self.has-focus);
+            }
+        }
+        if root.text-controls && root.tool == 3 && root.with-hint: Hint {
+            text: root.hint;
         }
 
         // Image.
@@ -271,7 +334,7 @@ export component OptionsBar inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
             max-width: 200px;
-            min-width: min(self.preferred-width, 200px);
+            min-width: min(self.preferred-width, 60px);
         }
         if root.stamping: ToolButton {
             icon: Icons.stamp;
@@ -281,18 +344,18 @@ export component OptionsBar inherits Rectangle {
         if root.stamping && root.annotation-kind == 3: Divider {}
         if root.stamping && root.annotation-kind == 3: ToolButton {
             icon: Icons.minus;
-            text: "Smaller";
+            text: root.width >= root.stamp-size ? "Smaller" : "";
             tip: "Make the stamp smaller";
             clicked => { root.stamp-resize-clicked(-1); }
         }
         if root.stamping && root.annotation-kind == 3: ToolButton {
             icon: Icons.plus;
-            text: "Larger";
+            text: root.width >= root.stamp-size ? "Larger" : "";
             tip: "Make the stamp larger";
             clicked => { root.stamp-resize-clicked(1); }
         }
         if root.stamping && root.tool == 4 && !root.annotation-selected: Hint {
-            text: "Click to place it, or drag to choose the size";
+            text: root.hint;
         }
 
         // Pages, while organizing.
@@ -346,13 +409,13 @@ export component OptionsBar inherits Rectangle {
         // The selected annotation, whatever it is.
         if root.selecting == false && !root.organizer && !root.textbox-editing && root.annotation-selected && root.annotation-kind == 2: ToolButton {
             icon: Icons.pen-line;
-            text: "Edit text";
+            text: root.end-words ? "Edit text" : "";
             tip: "Edit this text box (double click)";
             clicked => { root.command("edit-annotation"); }
         }
         if !root.organizer && !root.textbox-editing && root.annotation-selected: ToolButton {
             icon: Icons.trash-2;
-            text: "Delete";
+            text: (root.stamping ? root.width >= root.stamp-size : root.end-words) ? "Delete" : "";
             tip: "Delete annotation (Delete)";
             clicked => { root.command("delete-annotation"); }
         }

@@ -749,7 +749,7 @@ export component AppWindow inherits Window {
         ],
     ];
     // The lists that open in place: 0 zoom, 1 selected text, 2 an annotation,
-    // 3 the page, 4 a thumbnail.
+    // 3 the page, 4 a thumbnail, 5 the colours in the options bar.
     property <int> list: 0;
     property <bool> list-by-key: false;
     property <[[MenuRow]]> lists: [
@@ -800,7 +800,23 @@ export component AppWindow inherits Window {
             { id: "extract", title: "Extract as PDF…" },
             { id: "delete-page", title: "Delete page", shortcut-text: "Delete", disabled: root.page-count < 2 },
         ],
+        [
+            { id: "color-0", title: root.list-palette[0].name, kind: 2, checked: root.list-color == 0,
+                swatch: root.list-palette[0].color, has-swatch: true },
+            { id: "color-1", title: root.list-palette[1].name, kind: 2, checked: root.list-color == 1,
+                swatch: root.list-palette[1].color, has-swatch: true },
+            { id: "color-2", title: root.list-palette[2].name, kind: 2, checked: root.list-color == 2,
+                swatch: root.list-palette[2].color, has-swatch: true },
+            { id: "color-3", title: root.list-palette[3].name, kind: 2, checked: root.list-color == 3,
+                swatch: root.list-palette[3].color, has-swatch: true },
+            { id: "color-4", title: root.list-palette[4].name, kind: 2, checked: root.list-color == 4,
+                swatch: root.list-palette[4].color, has-swatch: true },
+            { id: "color-5", title: root.list-palette[5].name, kind: 2, checked: root.list-color == 5,
+                swatch: root.list-palette[5].color, has-swatch: true },
+        ],
     ];
+    property <[PaletteColor]> list-palette: options-bar.list-palette;
+    property <int> list-color: options-bar.list-color;
     function show-list(which: int, name: string, x: length, y: length, by-key: bool) {
         root.list = which;
         root.list-by-key = by-key;
@@ -826,6 +842,13 @@ export component AppWindow inherits Window {
 
     // What each entry does, by id. Buttons and lists use the same ids.
     function run(id: string) {
+        // Colours are for the text box being typed too.
+        if (id == "color-0") { options-bar.choose-color(0); return; }
+        if (id == "color-1") { options-bar.choose-color(1); return; }
+        if (id == "color-2") { options-bar.choose-color(2); return; }
+        if (id == "color-3") { options-bar.choose-color(3); return; }
+        if (id == "color-4") { options-bar.choose-color(4); return; }
+        if (id == "color-5") { options-bar.choose-color(5); return; }
         // The box being typed has its own history; most of the rest ends it.
         if (root.textbox-editing) {
             if (id == "undo") { canvas.undo-typing(); return; }
@@ -932,7 +955,11 @@ export component AppWindow inherits Window {
             search-bar.take-focus();
         } else if (root.list-by-key) {
             root.list-by-key = false;
-            main-bar.focus-zoom();
+            if (root.list == 5) {
+                options-bar.color-focus-request += 1;
+            } else {
+                main-bar.focus-zoom();
+            }
         } else {
             key-handler.focus();
         }
@@ -1239,13 +1266,12 @@ export component AppWindow inherits Window {
                 property <length> options-height: 40px;
                 property <length> rail-space: root.page-count > 0 ? 92px : 0px;
                 property <bool> panel-visible: root.page-count > 0 && root.panel-shown;
-                property <length> panel-space: self.panel-visible ? root.panel-width : 0px;
+                // No wider than leaves room for the options of any tool.
+                property <length> panel-width: min(root.panel-width,
+                    max(180px, self.width - self.rail-space - options-bar.least-width));
+                property <length> panel-space: self.panel-visible ? self.panel-width : 0px;
                 property <bool> options-shown: root.page-count > 0
                     && (root.organizer || root.tool != 0 || root.annotation-selected || root.textbox-editing);
-                // Over the document, or over the side panel too when the
-                // document alone is too narrow for it.
-                property <bool> options-over-panel: self.panel-visible
-                    && self.width - self.rail-space - self.panel-space < 840px;
 
                 // Drives the window's initial size (the Window's own
                 // preferred size is overridden by the layout's).
@@ -1255,10 +1281,9 @@ export component AppWindow inherits Window {
 
                 sidebar := Sidebar {
                     x: content-area.rail-space;
-                    width: root.panel-width;
+                    width: content-area.panel-width;
                     height: 100%;
                     visible: content-area.panel-visible;
-                    inset: content-area.options-shown && content-area.options-over-panel ? content-area.options-height : 0px;
                     thumbnails: root.thumbnails;
                     thumbnails-height: root.thumbnails-height;
                     current-page: root.current-page;
@@ -1422,7 +1447,7 @@ export component AppWindow inherits Window {
 
                 options-bar := OptionsBar {
                     x: root.organizer ? 0px
-                        : content-area.rail-space + (content-area.options-over-panel ? 0px : content-area.panel-space);
+                        : content-area.rail-space + content-area.panel-space;
                     y: 0px;
                     width: parent.width - self.x;
                     height: content-area.options-height;
@@ -1456,6 +1481,9 @@ export component AppWindow inherits Window {
                         root.font-picker-x = x;
                         root.font-picker-y = y;
                         root.font-picker-requested();
+                    }
+                    color-list-requested(x, y, by-key) => {
+                        root.show-list(5, "Colour", x, y, by-key);
                     }
                     back-to-typing => { canvas.focus-typing(); }
                     image-selected: root.image-selected;

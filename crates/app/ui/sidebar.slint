@@ -42,8 +42,6 @@ export component Sidebar inherits Rectangle {
     in property <[int]> bookmarks: [];
     // 0 = thumbnails, 1 = contents, 2 = bookmarks.
     in-out property <int> active-tab: 0;
-    // What covers the top of the panel (the options bar).
-    in property <length> inset;
     out property <length> list-height: content.height;
 
     in-out property <length> scroll-y <=> thumbs-flick.viewport-y;
@@ -75,7 +73,7 @@ export component Sidebar inherits Rectangle {
     clip: true;
 
     HorizontalLayout {
-        y: root.inset;
+        y: 0px;
         height: root.tabs-height;
         padding: 4px;
         spacing: 4px;
@@ -103,7 +101,7 @@ export component Sidebar inherits Rectangle {
     }
 
     content := Rectangle {
-        y: root.inset + root.tabs-height;
+        y: root.tabs-height;
         width: 100%;
         height: parent.height - self.y;
         clip: true;

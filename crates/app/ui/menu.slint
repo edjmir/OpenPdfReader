@@ -27,6 +27,9 @@ export struct MenuRow {
     checked: bool,
     // Position in `submenus` plus one; 0 for none.
     submenu: int,
+    // A colour to choose, shown before its name.
+    swatch: color,
+    has-swatch: bool,
 }
 
 export struct MenuTitle {
@@ -88,6 +91,17 @@ component RowFace inherits Rectangle {
                     border-radius: 4px;
                     background: Theme.text;
                 }
+            }
+        }
+        if root.entry.has-swatch: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: root.entry.swatch;
+                border-width: 1px;
+                border-color: Theme.control-border;
             }
         }
         Text {
