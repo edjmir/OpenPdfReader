@@ -36,6 +36,8 @@ export component OrganizerGrid inherits Rectangle {
     // Raised to bring it there; `take-over` does when the grid appears.
     in property <int> focus-request;
     in property <bool> take-over;
+    // A dialog is open: a request that arrives late must not take its focus.
+    in property <bool> covered;
     in property <length> drop-x: -1px;
     in property <length> drop-y;
     in property <length> drop-height;
@@ -159,9 +161,9 @@ export component OrganizerGrid inherits Rectangle {
                     root.focused = true;
                 }
                 focus-lost => { root.focused = false; }
-                changed here => { if (self.here && root.focused) { self.focus(); } }
-                changed request => { if (self.here) { self.focus(); } }
-                init => { if (self.here && (root.focused || root.take-over)) { self.focus(); } }
+                changed here => { if (self.here && root.focused && !root.covered) { self.focus(); } }
+                changed request => { if (self.here && !root.covered) { self.focus(); } }
+                init => { if (self.here && !root.covered && (root.focused || root.take-over)) { self.focus(); } }
             }
             if root.cursor == index: Rectangle {
                 x: -3px;

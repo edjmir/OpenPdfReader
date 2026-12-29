@@ -453,6 +453,11 @@ fn single_keys_do_nothing_when_turned_off_or_while_typing() {
 #[test]
 fn a_search_match_is_marked_without_a_mouse() {
     let screen = Screen::open(Some("text.pdf"));
+    // Straight from another field.
+    screen.press(Key::F6);
+    screen.tab(false);
+    screen.tab(false);
+    assert!(screen.focus().starts_with("Page number"));
     screen.press_with(&[Key::Control], "f");
     for letter in "hello".chars() {
         screen.press(letter.to_string());
@@ -504,4 +509,25 @@ fn the_second_keys_of_an_action_work_too() {
     assert_eq!(pages(&screen), 1, "Ctrl+Shift+Z");
     screen.press_with(&[Key::Control], "?");
     assert_eq!(screen.window.get_info_dialog(), 2);
+}
+
+#[test]
+fn pages_are_moved_without_a_mouse() {
+    let screen = Screen::open(Some("three-pages.pdf"));
+    screen.press(Key::F8);
+    screen.press(Key::End);
+    screen.press(" ");
+    screen.press_with(&[Key::Shift], Key::F10);
+    screen.press("m");
+    screen.press(Key::Return);
+    assert_eq!(screen.window.get_info_dialog(), 6);
+    assert!(screen.focus().starts_with("New position"), "{}", screen.focus());
+    screen.press_with(&[Key::Control], "a");
+    screen.press("1");
+    screen.press(Key::Return);
+    assert_eq!(screen.window.get_info_dialog(), 0);
+    let state = screen.state.borrow();
+    assert_eq!((0..3).map(|position| state.original_page(position)).collect::<Vec<_>>(), [2, 0, 1]);
+    drop(state);
+    assert!(screen.focus().starts_with("Page "), "back in the grid: {}", screen.focus());
 }

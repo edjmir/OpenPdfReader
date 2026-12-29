@@ -759,10 +759,12 @@ export component AppWindow inherits Window {
     // is used again (`leave-text`), never because a menu opened.
     property <bool> text-editing: false;
     property <bool> search-had-focus: false;
+    // On its own: from one field to another, `text-focused` does not change.
+    property <bool> search-focused: search-bar.has-focus;
+    changed search-focused => { if (self.search-focused) { root.search-had-focus = true; } }
+    property <bool> page-field-focused: main-bar.page-focused;
+    changed page-field-focused => { if (self.page-field-focused) { root.search-had-focus = false; } }
     changed text-focused => {
-        if (search-bar.has-focus) {
-            root.search-had-focus = true;
-        }
         if (self.text-focused) {
             self.text-editing = true;
         } else if (root.page-focused) {
@@ -1752,6 +1754,7 @@ export component AppWindow inherits Window {
                         drop-indicator-y: root.drop-indicator-y;
                         outline: root.outline;
                         bookmarks: root.bookmarks;
+                        covered: root.covered;
                         page-clicked(index) => { root.textbox-commit(); root.thumbnail-clicked(index); }
                         page-deleted(index) => { root.textbox-commit(); root.thumbnail-delete-requested(index); }
                         page-menu(index, x, y) => { root.show-list(4, "Page", x, y, false); }
@@ -1956,6 +1959,7 @@ export component AppWindow inherits Window {
                     focused <=> root.grid-focused;
                     focus-request: root.grid-focus-request;
                     take-over: page-keys.has-focus;
+                    covered: root.covered;
                     cancel-request: root.grid-cancel-request;
                     changed cursor-x => { root.grid-menu-x = self.cursor-x; }
                     changed cursor-y => { root.grid-menu-y = self.cursor-y; }

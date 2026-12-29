@@ -95,6 +95,8 @@ export component Sidebar inherits Rectangle {
     callback page-step(int);
     public function focus-pages() { root.pages-request += 1; }
     property <int> pages-request;
+    // A dialog is open: a request that arrives late must not take its focus.
+    in property <bool> covered;
     // The keyboard is on one of the pages, or rows, of a tab.
     property <bool> pages-focused;
     property <bool> outline-focused;
@@ -240,7 +242,7 @@ export component Sidebar inherits Rectangle {
                         }
                         focus-lost => { root.pages-focused = false; }
                         changed here => { if (self.here && root.pages-focused) { self.focus(); } }
-                        changed request => { if (self.here) { self.focus(); } }
+                        changed request => { if (self.here && !root.covered) { self.focus(); } }
                         init => { if (self.here && root.pages-focused) { self.focus(); } }
                     }
 
