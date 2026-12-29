@@ -84,9 +84,19 @@ export component Notice inherits Rectangle {
 // A long task, across the bottom while it lasts.
 export component TaskStrip inherits Rectangle {
     in property <string> text;
-    // From 0 to 1.
-    in property <float> progress;
+    // From 0 to 1, or negative when it is not known.
+    in property <float> progress: -1;
+    in property <bool> can-cancel: false;
     callback cancelled();
+    // Appears only if the task takes a moment.
+    in property <bool> late: false;
+    property <bool> waited: false;
+    Timer {
+        interval: 400ms;
+        running: root.late && !root.waited;
+        triggered => { root.waited = true; }
+    }
+    visible: !root.late || root.waited;
 
     height: 40px;
     background: Theme.chrome;
@@ -128,14 +138,17 @@ export component TaskStrip inherits Rectangle {
                 border-color: Theme.control-border;
             }
             Rectangle {
-                x: 0px;
-                width: track.width * clamp(root.progress, 0, 1);
+                property <float> part: root.progress < 0 ? 0.25 : clamp(root.progress, 0, 1);
+                x: root.progress < 0
+                    ? (track.width - self.width) * (0.5 - 0.5 * cos(animation-tick() / 2s * 360deg))
+                    : 0px;
+                width: track.width * self.part;
                 height: 6px;
                 border-radius: 3px;
                 background: Theme.accent;
             }
         }
-        PushButton {
+        if root.can-cancel: PushButton {
             text: "Cancel";
             clicked => { root.cancelled(); }
         }

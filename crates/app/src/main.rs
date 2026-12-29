@@ -4,6 +4,7 @@
 //! and runs the event loop until the user closes the window.
 
 mod app;
+mod background;
 mod bindings;
 mod bookmarks;
 mod error;

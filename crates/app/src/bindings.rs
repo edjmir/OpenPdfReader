@@ -545,7 +545,7 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     wire_print(window, state.clone(), cache.clone());
     wire_text_boxes(window, state.clone(), cache.clone());
     wire_links(window, state.clone(), cache.clone());
-    wire_close(window, state.clone());
+    wire_close(window, state.clone(), cache.clone());
     wire_redo(window, state.clone(), cache.clone());
     wire_export(window, state.clone());
     wire_presentation(window, state.clone(), cache.clone());
@@ -4193,26 +4193,94 @@ fn build_pending_edits(state_ref: &AppState) -> Option<(std::path::PathBuf, pdf_
     Some((document.path().to_path_buf(), edits))
 }
 
-/// Writes the pending edits back onto the currently-open file (temp file +
-/// atomic rename, like every write). Returns the saved path, or an error
-/// string. No-op error when there is nothing to save.
-fn save_to_current_file(state: &SharedAppState) -> Result<std::path::PathBuf, String> {
+/// Runs `work`, which writes a document, off the UI thread. Meanwhile the
+/// window answers and shows `text`, but takes no changes: they would not be
+/// in the file. It does not close either, see [`leave_after_writing`].
+async fn write_in_background<T: Send + 'static, E: std::fmt::Display + Send + 'static>(
+    window: &AppWindow,
+    text: String,
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, String> {
+    window.invoke_focus_document();
+    window.set_writing(text.into());
+    let result = crate::background::run(work).await;
+    window.set_writing(Default::default());
+    match result {
+        Some(result) => result.map_err(|error| error.to_string()),
+        None => Err("the program that writes the file stopped".to_owned()),
+    }
+}
+
+/// Closes the window if that was asked for while a document was being
+/// written, and says whether it did. After a failure, or with changes that
+/// were not part of what was written, the window stays.
+fn leave_after_writing(window: &AppWindow, written: bool, all_saved: bool) -> bool {
+    if !window.get_close_after_writing() {
+        return false;
+    }
+    window.set_close_after_writing(false);
+    if !written {
+        return false;
+    }
+    if all_saved {
+        let _ = window.hide();
+    } else {
+        window.invoke_quit_requested();
+    }
+    all_saved
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+}
+
+/// Writes the pending edits back onto the open file, then reopens it: the
+/// edits are now part of the file and the pending state resets, so that
+/// saving again never applies them twice.
+fn save_in_place(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     let (source, edits) = {
         let state_ref = state.borrow();
         if !state_ref.has_unsaved_edits() {
-            return Err("nothing to save".to_owned());
+            return;
         }
-        build_pending_edits(&state_ref).ok_or_else(|| "no document open".to_owned())?
+        let Some(snapshot) = build_pending_edits(&state_ref) else { return };
+        snapshot
     };
-    pdf_write::save_with_edits(&source, &source, &edits)
-        .map(|()| source)
-        .map_err(|error| error.to_string())
+    let weak = window.as_weak();
+    let state = state.clone();
+    let cache = cache.clone();
+    let job = async move {
+        let Some(window) = weak.upgrade() else { return };
+        let target = source.clone();
+        let written = write_in_background(&window, format!("Saving {}…", file_name_of(&source)), move || {
+            pdf_write::save_with_edits(&target, &target, &edits)
+        })
+        .await;
+        if leave_after_writing(&window, written.is_ok(), true) {
+            return;
+        }
+        match written {
+            Ok(()) => {
+                // The file has the pages as they are on screen now, so the
+                // view stays where it is.
+                let place = window.get_scroll_y();
+                open_document_at(&window, &state, &cache, &source);
+                window.set_scroll_y(place);
+                render_visible(&window, &state, &cache);
+                window.notify(format!("Saved to {}", source.display()));
+            }
+            Err(error) => window.notify_error(format!(
+                "Could not save: {error}. Your changes are still here: try Save As…, in another folder."
+            )),
+        }
+    };
+    if let Err(error) = slint::spawn_local(job) {
+        eprintln!("failed to spawn save task: {error}");
+    }
 }
 
 fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
-    // Toolbar "Save" / Ctrl+S: write the pending edits back onto the current
-    // file (atomic replace), then reopen it — the edits are now native and
-    // the pending state resets, so re-saving never double-applies.
+    // Save / Ctrl+S.
     let weak = window.as_weak();
     let state_save = state.clone();
     let cache_save = cache.clone();
@@ -4220,24 +4288,7 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         let Some(window) = weak.upgrade() else { return };
         // A box still being typed is part of what is being saved.
         commit_text_box(&window, &state_save, &cache_save);
-        if !state_save.borrow().has_unsaved_edits() {
-            return;
-        }
-        let position = state_save.borrow().current_page();
-        match save_to_current_file(&state_save) {
-            Ok(source) => {
-                open_document_at(&window, &state_save, &cache_save, &source);
-                // The saved arrangement is the file's own order now, so the
-                // display position maps to the same visual page.
-                state_save.borrow_mut().set_current_page(position);
-                scroll_to_current_page(&window, &state_save, &cache_save);
-                update_current_page_indicator(&window, &state_save, &cache_save);
-                window.notify(format!("Saved to {}", source.display()));
-            }
-            Err(error) => window.notify_error(format!(
-                "Could not save: {error}. Your changes are still here: try Save As…, in another folder."
-            )),
-        }
+        save_in_place(&window, &state_save, &cache_save);
     });
 
     // The markup tool's settings: its kind, and a palette swatch for the
@@ -4397,9 +4448,16 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             } else {
                 saved.join(" and ")
             };
-            // Synchronous on the UI thread, like rendering (same known
-            // simplification): acceptable while documents stay moderate.
-            match pdf_write::save_with_edits(&source, picked.path(), &edits) {
+            let target = picked.path().to_path_buf();
+            let text = format!("Saving {}…", file_name_of(&target));
+            let written = write_in_background(&window, text, move || {
+                pdf_write::save_with_edits(&source, &target, &edits)
+            })
+            .await;
+            if leave_after_writing(&window, written.is_ok(), true) {
+                return;
+            }
+            match written {
                 Ok(()) => {
                     // Continue reading in the saved copy: both edits show
                     // natively there, and the pending state resets.
@@ -4750,8 +4808,15 @@ fn wire_print(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
 
         let weak = window.as_weak();
         let job = async move {
-            let outcome = crate::print::print(request).await;
+            let preparing = weak.clone();
+            let outcome = crate::print::print(request, move |text| {
+                if let Some(window) = preparing.upgrade() {
+                    window.set_writing(text.into());
+                }
+            })
+            .await;
             let Some(window) = weak.upgrade() else { return };
+            leave_after_writing(&window, outcome.is_ok(), false);
             match outcome {
                 Ok(crate::print::PrintOutcome::Sent { what }) => {
                     window.notify(format!("Sent {what} to the printer"));
@@ -4769,13 +4834,18 @@ fn wire_print(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
 /// Intercepts the window's close button: with unsaved edits, raises the
 /// in-app "Unsaved changes" prompt (Save / Save As… / Discard / Cancel);
 /// otherwise closes right away.
-fn wire_close(window: &AppWindow, state: SharedAppState) {
+fn wire_close(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
     let weak = window.as_weak();
     let state_req = state.clone();
     window.window().on_close_requested(move || {
         let Some(window) = weak.upgrade() else {
             return slint::CloseRequestResponse::HideWindow;
         };
+        // Half a document is worse than a window that takes its time.
+        if !window.get_writing().is_empty() {
+            window.set_close_after_writing(true);
+            return slint::CloseRequestResponse::KeepWindowShown;
+        }
         if !state_req.borrow().has_unsaved_edits() {
             return slint::CloseRequestResponse::HideWindow;
         }
@@ -4819,12 +4889,12 @@ fn wire_close(window: &AppWindow, state: SharedAppState) {
     window.on_close_save(move || {
         let Some(window) = weak.upgrade() else { return };
         window.set_close_prompt(false);
-        match save_to_current_file(&state_save) {
-            Ok(_) => {
-                let _ = window.hide();
-            }
-            Err(error) => window.notify_error(format!("Not closed, because the changes could not be saved: {error}. Try Save As…")),
+        if !state_save.borrow().has_unsaved_edits() {
+            let _ = window.hide();
+            return;
         }
+        window.set_close_after_writing(true);
+        save_in_place(&window, &state_save, &cache);
     });
 
     // Save As…: pick a path, write there, then close (cancel of the file
@@ -4856,11 +4926,16 @@ fn wire_close(window: &AppWindow, state: SharedAppState) {
             let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
-            match pdf_write::save_with_edits(&source, picked.path(), &edits) {
-                Ok(()) => {
-                    let _ = window.hide();
-                }
-                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
+            let target = picked.path().to_path_buf();
+            let text = format!("Saving {}…", file_name_of(&target));
+            window.set_close_after_writing(true);
+            let written = write_in_background(&window, text, move || {
+                pdf_write::save_with_edits(&source, &target, &edits)
+            })
+            .await;
+            leave_after_writing(&window, written.is_ok(), true);
+            if let Err(error) = written {
+                window.notify_error(format!("{error}. Nothing was written: try another name or folder."));
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4915,7 +4990,14 @@ fn wire_extract(window: &AppWindow, state: SharedAppState) {
                 source_password: password,
                 ..pdf_write::Edits::default()
             };
-            match pdf_write::save_with_edits(&source, picked.path(), &edits) {
+            let target = picked.path().to_path_buf();
+            let text = format!("Writing {}…", file_name_of(&target));
+            let written = write_in_background(&window, text, move || {
+                pdf_write::save_with_edits(&source, &target, &edits)
+            })
+            .await;
+            leave_after_writing(&window, written.is_ok(), false);
+            match written {
                 Ok(()) => window.notify(
                     format!("Extracted page {label} to {}", picked.path().display()),
                 ),
@@ -5062,7 +5144,14 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
             let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
-            match pdf_write::save_encrypted(&source, picked.path(), &edits, &encryption) {
+            let target = picked.path().to_path_buf();
+            let text = format!("Writing {}…", file_name_of(&target));
+            let written = write_in_background(&window, text, move || {
+                pdf_write::save_encrypted(&source, &target, &edits, &encryption)
+            })
+            .await;
+            leave_after_writing(&window, written.is_ok(), false);
+            match written {
                 Ok(()) => window.notify(
                     format!("Saved protected copy to {}", picked.path().display()),
                 ),
@@ -5383,9 +5472,16 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
             };
 
             let count = edits.merge_with.len();
-            // Synchronous on the UI thread, like rendering (same known
-            // simplification): acceptable while documents stay moderate.
-            match pdf_write::save_with_edits(&source, target.path(), &edits) {
+            let merged = target.path().to_path_buf();
+            let text = format!("Writing {}…", file_name_of(&merged));
+            let written = write_in_background(&window, text, move || {
+                pdf_write::save_with_edits(&source, &merged, &edits)
+            })
+            .await;
+            if leave_after_writing(&window, written.is_ok(), true) {
+                return;
+            }
+            match written {
                 Ok(()) => {
                     // Continue reading in the merged result.
                     open_document_at(&window, &state, &cache, target.path());
@@ -5981,7 +6077,14 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState) {
                 source_password: password,
                 ..pdf_write::Edits::default()
             };
-            match pdf_write::save_with_edits(&source, picked.path(), &edits) {
+            let target = picked.path().to_path_buf();
+            let text = format!("Writing {}…", file_name_of(&target));
+            let written = write_in_background(&window, text, move || {
+                pdf_write::save_with_edits(&source, &target, &edits)
+            })
+            .await;
+            leave_after_writing(&window, written.is_ok(), false);
+            match written {
                 Ok(()) => window.notify(
                     format!("Extracted {count} page(s) to {}", picked.path().display()),
                 ),

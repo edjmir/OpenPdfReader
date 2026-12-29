@@ -105,10 +105,11 @@ fn spool(request: &PrintRequest) -> Result<std::fs::File, AppError> {
     Ok(file)
 }
 
-/// Runs the whole print conversation. Errors carry a message meant for the
-/// status bar.
+/// Runs the whole print conversation. `preparing` is told what is going on
+/// while the pages are written, and an empty text when they are. Errors carry
+/// a message meant for the user.
 #[cfg(unix)]
-pub async fn print(mut request: PrintRequest) -> Result<PrintOutcome, AppError> {
+pub async fn print(mut request: PrintRequest, preparing: impl Fn(&str)) -> Result<PrintOutcome, AppError> {
     use ashpd::desktop::print::{
         PageSetup, PreparePrintOptions, PrintOptions, PrintPages, PrintProxy, Settings,
     };
@@ -168,11 +169,17 @@ pub async fn print(mut request: PrintRequest) -> Result<PrintOutcome, AppError> 
         request.edits.page_order = keep;
     }
 
-    let file = spool(&request)?;
+    preparing("Preparing the pages to print…");
+    let title = request.title.clone();
+    let file = crate::background::run(move || spool(&request)).await;
+    preparing("");
+    let file = file.unwrap_or_else(|| {
+        Err(AppError::Print { reason: "could not prepare the pages".to_owned() })
+    })?;
     proxy
         .print(
             None,
-            &request.title,
+            &title,
             &file,
             PrintOptions::default().set_token(prepared.token),
         )
@@ -202,7 +209,7 @@ fn portal_error(error: ashpd::Error) -> AppError {
 }
 
 #[cfg(not(unix))]
-pub async fn print(_request: PrintRequest) -> Result<PrintOutcome, AppError> {
+pub async fn print(_request: PrintRequest, _preparing: impl Fn(&str)) -> Result<PrintOutcome, AppError> {
     Err(AppError::Print {
         reason: "the system print dialog comes from the XDG desktop portal, \
                  which this platform does not provide yet"
