@@ -265,7 +265,7 @@ El foco y el estado activo deben distinguirse entre sí.
 | Text | Texto |
 | Image | Imagen |
 | Stamp | Sello |
-| Bookmarks / Bookmark this page | Marcadores / Marcar esta página |
+| Bookmarks / Add bookmark | Marcadores / Agregar marcador |
 | Contents | Índice |
 | Organize pages | Organizar páginas |
 
@@ -293,33 +293,33 @@ En todas: `cargo build`, `cargo clippy -- -D warnings` y las pruebas pasan sin a
 **Fase 0. Auditoría (sin código).** Entrega: versión de Slint; árbol de componentes `.slint`; inventario de cada acción con su ubicación actual, su atajo y su ubicación nueva; respuesta a cada **[verificar]**; riesgos. Detente.
 
 **Fase 1. Base visual.** `theme.slint`, iconos SVG y componentes reutilizables (botón de icono, botón conmutable, campo, muestra de color, pestaña, separador).
-- [ ] Sin colores literales fuera de `theme.slint`, salvo los de anotación.
-- [ ] Una prueba automática calcula los contrastes de la sección 5.1 y falla si bajan del requisito.
-- [ ] Sin caracteres Unicode usados como iconos.
-- [ ] Claro y oscuro funcionan y siguen al sistema.
+- [x] Sin colores literales fuera de `theme.slint`, salvo los de anotación.
+- [x] Una prueba automática calcula los contrastes de la sección 5.1 y falla si bajan del requisito.
+- [x] Sin caracteres Unicode usados como iconos.
+- [x] Claro y oscuro funcionan y siguen al sistema.
 
 **Entre las fases 1 y 2. Prototipo de menú (D5).** Se enseña el resultado antes de empezar la fase 2.
 
 **Fase 2. Disposición.** Barra principal, riel, barra de opciones, panel; se elimina la barra de estado.
-- [ ] Ningún control de la barra principal o del riel cambia de posición al cambiar entre las cinco herramientas.
-- [ ] Con Seleccionar, menú y barra suman como máximo 84 px lógicos (76 si D5 acaba en un menú propio de 32 px).
-- [ ] La página no salta al mostrar u ocultar la barra de opciones.
-- [ ] Sin recortes a 900, 1280 y 1920 px lógicos de ancho.
+- [x] Ningún control de la barra principal o del riel cambia de posición al cambiar entre las cinco herramientas.
+- [x] Con Seleccionar, menú y barra suman como máximo 84 px lógicos (76 si D5 acaba en un menú propio de 32 px).
+- [x] La página no salta al mostrar u ocultar la barra de opciones.
+- [x] Sin recortes a 900, 1280 y 1920 px lógicos de ancho.
 
 **Fase 3. Búsqueda, Organizar y prevención de errores.**
-- [ ] El contador y los controles de búsqueda solo aparecen al buscar.
-- [ ] Se puede reordenar páginas sin arrastrar.
-- [ ] Restablecer orden y páginas confirma con el texto de la sección 4.6.
+- [x] El contador y los controles de búsqueda solo aparecen al buscar.
+- [x] Se puede reordenar páginas sin arrastrar.
+- [x] Restablecer orden y páginas confirma con el texto de la sección 4.6.
 
 **Fase 4. Teclado y accesibilidad.**
-- [ ] Abrir, navegar, buscar, marcar, reordenar y guardar sin ratón.
-- [ ] Foco siempre visible en ambos temas.
-- [ ] Preferencia para desactivar atajos de una tecla.
-- [ ] Orca (Linux) lee nombre, función y estado de cada control. Si no puedes probarlo, dilo y dame los pasos para hacerlo yo.
+- [x] Abrir, navegar, buscar, marcar, reordenar y guardar sin ratón.
+- [x] Foco siempre visible en ambos temas.
+- [x] Preferencia para desactivar atajos de una tecla.
+- [x] Orca (Linux) lee nombre, función y estado de cada control. Los tres se declaran y se comprueban en pruebas automáticas; el usuario lo probó con Orca (29 de diciembre de 2026).
 
 **Fase 5. Textos y nitidez.**
-- [ ] Interfaz completa en español e inglés, sin cadenas fuera de `@tr()`.
-- [ ] Página nítida con escala 100 %, 125 %, 150 % y 200 %, si B4 se confirma.
+- [x] Interfaz completa en español e inglés, sin cadenas fuera de `@tr()`.
+- [x] Página nítida con escala 100 %, 125 %, 150 % y 200 %, si B4 se confirma.
 
 Al cerrar cada fase, actualiza `CLAUDE.md` con las decisiones tomadas y lo pendiente.
 
@@ -355,3 +355,67 @@ La auditoría está en `AUDITORIA.md`. Si otra sección contradice esta, manda e
 | D7 | Edición > Preferencias, también con `Ctrl+,`. Los atajos configurables van después del rediseño; la opción de desactivar los de una sola tecla sigue en la fase 4 |
 | D8 | Miniaturas de Organizar en tres tamaños, mediano por defecto; se recuerda la elección. Entra en la fase 3 |
 | Restablecer | Se llama "Restablecer orden y páginas…". Confirmación: "Se recuperarán el orden original y las páginas eliminadas. Los giros no cambiarán." |
+
+### Precisiones para la fase 2 (2026-12-28, al aprobar la fase 1)
+
+- El panel lateral mide 240 px por defecto y sus tres pestañas llevan texto:
+  Páginas, Índice y Marcadores.
+- El Índice se muestra aunque esté vacío, con su mensaje.
+- Los controles de texto se alcanzan con Tab sin cerrar el cuadro.
+- La ventana funciona desde 900 px lógicos de ancho.
+
+### Decisiones al cerrar la fase 2 (2026-12-28)
+
+| Tema | Decisión |
+|---|---|
+| Riel | Empieza debajo de la barra principal |
+| Cuadro de texto | Un clic fuera solo lo cierra; no crea otro |
+| Ventana | Mínimo de 900 × 480 px lógicos |
+| Zoom | Se cuenta a 96 ppp: al 100 %, 1 pt = 96/72 px lógicos. "Tamaño real" y `Ctrl+1` son el 100 %. Máximo, 600 % |
+| Memoria | Ninguna página se rasteriza por encima de 128 megapíxeles. El aumento por la escala de la pantalla llega como máximo a 32. Si una página pasa de 32, solo la más visible conserva su resolución y las vecinas se quedan en 32 |
+| Sitio de la barra de opciones | 40 px al inicio del documento, que se desplazan con él. A mitad del documento, la barra se superpone y la página no se mueve |
+| Guardar | Ocurre fuera del hilo de la interfaz, sin botón Cancelar. Mientras tanto se puede leer, pero no editar, y la ventana no se cierra hasta que termine |
+| Barra de opciones | Siempre a la derecha del panel. Si falta espacio se quitan, en este orden, la ayuda, el nombre del color y las seis muestras, que pasan a un botón con el color actual y una lista |
+| Resaltado | Se multiplica con la página, en pantalla y en el PDF: el texto sigue negro. Los resaltados que ya existen en los documentos no cambian |
+
+### Decisiones de la fase 4 (2026-12-28)
+
+| Tema | Decisión |
+|---|---|
+| Búsqueda | Las coincidencias se multiplican con la página, como el resaltado. La actual lleva además un borde. Sin resultados, el contador dice "No results" |
+| Barra flotante de selección | Nunca tapa el texto seleccionado y se oculta con el menú contextual |
+| Organizar | Número debajo de la miniatura. Al arrastrar cerca de un borde, la cuadrícula se desplaza; Esc cancela |
+| Restablecer | Se puede deshacer, y la confirmación lo dice |
+| Exportar y OCR | Pueden superar los 128 megapíxeles, que son solo para la pantalla. Una página cada vez; si falta memoria, un error claro |
+| Zonas de F6 | Barra principal, opciones, riel, panel, documento, búsqueda y avisos; se saltan las que no están |
+| Listas | Páginas, Índice y Marcadores son una sola parada de Tab; dentro, flechas |
+| Una tecla | "Use single-key shortcuts", activada por defecto. Incluye las letras, F P, F W, + y - |
+| Marcar sin ratón | Desde una coincidencia de búsqueda, con Mayús+F10. No hay cursor para seleccionar texto |
+| Texto del documento | Orca no puede leerlo; será un proyecto posterior al rediseño |
+
+### Aprobación de la fase 5 (29 de diciembre de 2026)
+
+El usuario aprobó la fase 5. Sus pruebas salieron bien: escribir con acentos, Orca, y un PDF guardado aquí y abierto en otro lector. Con ella termina el rediseño.
+
+### Decisiones de la revisión final (2026-12-29)
+
+| Tema | Decisión |
+|---|---|
+| Tamaño con el teclado | Alt+Mayús+flechas mueven 8 pt el borde derecho o el inferior del cuadro de texto o del sello seleccionado. Un cuadro nunca queda más bajo que su texto; un sello conserva sus proporciones. Mover y cambiar el tamaño seguidos son un solo paso de Deshacer |
+| Rehacer al escribir | Los botones Deshacer y Rehacer de la barra responden por las palabras del cuadro que se escribe. Cualquier cambio, también el de tamaño o aspecto, vacía lo que se podía rehacer |
+| Teclas sueltas en los menús | En la columna de atajos, tras una barra: `F8 / O`, `Ctrl+0 / F, P`. Desactivadas, no se muestran |
+| Proteger documento | Cada campo lleva su etiqueta encima |
+| Firmas digitales | Primero la advertencia. Ninguna firma lleva marca verde: saber si un certificado fue revocado exige consultar Internet, y el programa no lo hace. "El documento no cambió desde la firma" solo si la firma es correcta y cubre todo el archivo salvo ella misma |
+
+### Decisiones de la fase 5 (2026-12-29)
+
+| Tema | Decisión |
+|---|---|
+| Anotaciones e imágenes | Alt+↓ y Alt+↑ pasan a la siguiente y a la anterior; con la herramienta Imagen, recorren las imágenes. Enter abre las opciones, Mayús+F10 el menú y Supr elimina la anotación |
+| Cuadros de texto y sellos | Enter coloca uno en el centro de lo visible. Las flechas lo mueven 4 pt, y con Mayús 40 pt. En un cuadro, Enter otra vez empieza a escribir. Esc termina |
+| Ancho del panel | El borde es una parada de Tab: ← y → lo mueven 16 px; Inicio y Fin, a los límites |
+| Idioma | Sigue al sistema; Preferencias lo cambia al instante, sin reiniciar. Un idioma no disponible usa inglés. Las ventanas del sistema (abrir, guardar, imprimir) siguen el idioma del sistema |
+| Alt+letra | Inglés: F, E, V, P, T, H. Español: A, E, V, P, H, Y |
+| Números | "93%" en inglés y "93 %" en español, con espacio que no se separa. Los decimales llevan punto, como en México |
+| Errores | Se explican con palabras sencillas; el detalle técnico va al registro, en inglés |
+| Organizar a 900 px | Girar, Mover, Extraer y Eliminar quedan en iconos con tooltip; el resto conserva su texto |

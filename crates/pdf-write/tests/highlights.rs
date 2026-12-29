@@ -231,6 +231,53 @@ fn the_chosen_colour_is_written_and_rendered() {
     std::fs::remove_file(target).unwrap();
 }
 
+#[test]
+fn a_highlight_multiplies_with_the_text_and_leaves_older_ones_alone() {
+    let first = temp_target("multiply-first");
+    let second = temp_target("multiply-second");
+    save_with_edits(&corpus("text.pdf"), &first, &Edits { markups: vec![sample_highlight()], ..Edits::default() }).unwrap();
+    // As another program may have written it: with no look of its own.
+    let mut older = Document::load(&first).unwrap();
+    let id = |document: &Document, index: usize| {
+        let page = document.get_dictionary(document.get_pages()[&1]).unwrap();
+        page.get(b"Annots").unwrap().as_array().unwrap()[index].as_reference().unwrap()
+    };
+    let older_id = id(&older, 0);
+    older.get_dictionary_mut(older_id).unwrap().remove(b"AP");
+    older.save(&first).unwrap();
+    let before = Document::load(&first).unwrap().get_dictionary(older_id).unwrap().clone();
+
+    let below = Markup {
+        rects: vec![PageRect { x: 20.0, y: 60.0, width: 70.0, height: 12.0 }],
+        ..sample_highlight()
+    };
+    save_with_edits(&first, &second, &Edits { markups: vec![below], ..Edits::default() }).unwrap();
+    let written = Document::load(&second).unwrap();
+    assert_eq!(written.get_dictionary(id(&written, 0)).unwrap(), &before);
+
+    // The new one says how it blends.
+    let appearance = written.get_dictionary(id(&written, 1)).unwrap().get(b"AP").unwrap().as_dict().unwrap();
+    let form = written.get_object(appearance.get(b"N").unwrap().as_reference().unwrap()).unwrap();
+    let resources = form.as_stream().unwrap().dict.get(b"Resources").unwrap().as_dict().unwrap();
+    let states = resources.get(b"ExtGState").unwrap().as_dict().unwrap();
+    let state = states.get(b"Multiply").unwrap().as_dict().unwrap();
+    assert_eq!(state.get(b"BM").unwrap().as_name().unwrap(), b"Multiply");
+
+    // Highlighted text is as black as it was, on paper of the full colour.
+    let target = temp_target("multiply-text");
+    let hit = PopplerDocument::open(&corpus("text.pdf")).unwrap().find_text(0, "hello").unwrap()[0];
+    let over = Markup { rects: vec![hit], ..sample_highlight() };
+    save_with_edits(&corpus("text.pdf"), &target, &Edits { markups: vec![over], ..Edits::default() }).unwrap();
+    let page = PopplerDocument::open(&target).unwrap().render_page(0, 4.0, Rotation::R0).unwrap();
+    let pixels: Vec<&[u8]> = page.pixels.chunks_exact(4).collect();
+    assert!(pixels.iter().any(|pixel| pixel[..3] == [0xff, 0xe6, 0x00]));
+    assert!(pixels.iter().any(|pixel| pixel[..3] == [0, 0, 0]));
+
+    for file in [first, second, target] {
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
 /// Counts the rows of `rect` (page points at `scale`) holding at least one
 /// pixel that is clearly red — the colour the line markups below are made in.
 /// Returns `(rows in the upper half, rows in the lower half)`.

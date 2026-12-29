@@ -143,11 +143,26 @@ impl TextDraft {
 
     /// Chooses the look of what is typed next at the caret.
     pub fn set_next_look(&mut self, look: TextLook) {
+        self.redo.clear();
         if self.now.text.is_empty() {
             self.now.runs = vec![TextRun { len: 0, look }];
         } else {
             self.next = Some(look);
         }
+    }
+
+    /// Something about the box itself changed, such as its size of letter:
+    /// what was undone belongs to how it was.
+    pub fn forget_undone(&mut self) {
+        self.redo.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
     }
 
     /// Takes back (or with `redo`, brings back) one step. Returns whether
@@ -325,7 +340,32 @@ mod tests {
         assert_eq!(draft.text(), "");
         assert!(!draft.step_history(false));
         // A new edit forgets what was undone.
+        assert!(draft.can_redo() && !draft.can_undo());
         draft.sync("z", 1, 1);
+        assert!(!draft.can_redo() && draft.can_undo());
         assert!(!draft.step_history(true));
+    }
+
+    #[test]
+    fn every_change_forgets_what_was_undone() {
+        type Change = fn(&mut TextDraft);
+        let changes: [(&str, Change); 5] = [
+            ("typing", |draft| draft.sync("ax", 2, 2)),
+            ("deleting", |draft| draft.sync("", 0, 0)),
+            ("the look of words", |draft| draft.set_runs(vec![TextRun { len: 1, look: bold() }])),
+            ("the look of what comes next", |draft| draft.set_next_look(bold())),
+            ("the size", TextDraft::forget_undone),
+        ];
+        for (what, change) in changes {
+            let mut draft = draft("");
+            draft.sync("a", 1, 1);
+            draft.sync("a ", 2, 2);
+            assert!(draft.step_history(false) && draft.can_redo());
+            // Going about with the caret changes nothing.
+            draft.sync("a", 0, 0);
+            assert!(draft.can_redo());
+            change(&mut draft);
+            assert!(!draft.can_redo(), "{what}");
+        }
     }
 }

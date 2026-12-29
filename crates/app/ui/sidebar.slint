@@ -1,9 +1,12 @@
-// Left sidebar: page thumbnails and, when the document has an outline, a
-// table-of-contents panel behind a small tab bar. Structure/style only —
-// thumbnail rendering and outline data live in Rust.
+// The side panel: page thumbnails, the document's contents and the bookmarks,
+// one tab each. Structure/style only — thumbnail rendering and outline data
+// live in Rust.
 
 import { ScrollView } from "std-widgets.slint";
 import { PageSlot } from "canvas.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { BadgeButton, FocusRing, Keyboard, Pressable, ScrollBar, Tab, ToolButton } from "controls.slint";
 
 // One row of the contents panel, precomputed by Rust from the PDF outline
 // (flat pre-order list; nesting expressed as depth).
@@ -13,9 +16,57 @@ export struct OutlineRow {
     has-page: bool,
 }
 
+component EmptyText inherits Text {
+    x: 12px;
+    y: 14px;
+    color: Theme.text-secondary;
+    font-size: Theme.text-size;
+    wrap: word-wrap;
+}
+
+// A row of the contents or of the bookmarks. One of them is a stop for Tab;
+// the arrows go through the rest.
+component PanelRow inherits Pressable {
+    in property <string> text;
+    in property <length> indent;
+    in property <bool> muted;
+    // The row with the keyboard, or that would get it.
+    in property <bool> here;
+    // The keyboard is in this list.
+    in property <bool> list-focused;
+    in property <int> index;
+    in property <int> count;
+
+    tab-stop: root.here;
+    ring-radius: 2px;
+    changed here => { if (self.here && root.list-focused) { self.focus(); } }
+    init => { if (root.here && root.list-focused) { self.focus(); } }
+
+    accessible-role: list-item;
+    accessible-label: root.text;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
+
+    border-radius: Theme.radius;
+    background: root.has-hover ? Theme.hover : transparent;
+    Text {
+        x: root.indent;
+        width: max(0px, parent.width - self.x - 14px);
+        height: 100%;
+        vertical-alignment: center;
+        text: root.text;
+        color: root.muted ? Theme.text-secondary : Theme.text;
+        font-size: Theme.tab-text-size;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
 export component Sidebar inherits Rectangle {
-    // Thumbnails (fixed width, per-page height); images filled in lazily.
+    // Thumbnails (fixed width, per-page height), placed by Rust down the
+    // column; images filled in lazily.
     in property <[PageSlot]> thumbnails: [];
+    in property <length> thumbnails-height;
     // 1-based display position shown in the main view; 0 when none (the
     // canvas and this column share the pending page order).
     in property <int> current-page;
@@ -23,18 +74,49 @@ export component Sidebar inherits Rectangle {
     // and the insertion line's column y (< 0 hides it).
     in property <int> dragged-thumb: -1;
     in property <length> drop-indicator-y: -1px;
-    // Document outline; empty when the document has none (hides its tab).
+    // Document outline; empty when the document has none.
     in property <[OutlineRow]> outline: [];
     // Bookmarked pages of the open document (0-based, ascending).
     in property <[int]> bookmarks: [];
-    // 0 = thumbnails, 1 = contents, 2 = bookmarks; reset to 0 by Rust on open.
+    // 0 = thumbnails, 1 = contents, 2 = bookmarks.
     in-out property <int> active-tab: 0;
+    out property <length> list-height: content.height;
 
     in-out property <length> scroll-y <=> thumbs-flick.viewport-y;
 
     callback page-clicked(int);
     // Hover ✕ on a thumbnail: delete that slot from the pending view.
     callback page-deleted(int);
+    // A right click on a thumbnail (window coordinates).
+    callback page-menu(int, length, length);
+    // The same, from the keyboard.
+    callback page-menu-by-key(int, length, length);
+    // The arrows, on the list of pages: -1 up, 1 down.
+    callback page-step(int);
+    public function focus-pages() { root.pages-request += 1; }
+    property <int> pages-request;
+    // A dialog is open: a request that arrives late must not take its focus.
+    in property <bool> covered;
+    // The keyboard is on one of the pages, or rows, of a tab.
+    property <bool> pages-focused;
+    property <bool> outline-focused;
+    property <bool> bookmarks-focused;
+    // The row it is on, or goes to.
+    property <int> outline-at;
+    property <int> bookmark-at;
+    changed outline => { root.outline-at = 0; }
+    // The last bookmark went, and the keyboard with it.
+    callback emptied();
+    function remove-bookmark(index: int) {
+        if (root.bookmarks.length == 1) {
+            root.bookmarks-focused = false;
+            root.bookmark-removed(root.bookmarks[index]);
+            root.emptied();
+        } else {
+            root.bookmark-at = min(index, root.bookmarks.length - 2);
+            root.bookmark-removed(root.bookmarks[index]);
+        }
+    }
     // Thumbnail reorder drag: slot picked up / pointer at column y / drop.
     callback reorder-started(int);
     callback reorder-moved(length);
@@ -45,325 +127,367 @@ export component Sidebar inherits Rectangle {
     callback bookmark-removed(int);
     callback scrolled();
 
-    property <bool> show-outline: root.active-tab == 1 && root.outline.length > 0;
-    property <bool> show-bookmarks: root.active-tab == 2;
-    property <length> tabs-height: 28px;
+    // Where the current page is in the column.
+    property <length> current-top: root.thumbnails[root.current-page - 1].y;
+    property <length> tabs-height: 40px;
+    // The three names, or three icons: never a mixture.
+    property <bool> as-icons: root.width < 228px;
 
-    background: #333333;
+    pure function on-pixel(position: length) -> length {
+        return round(position / 1phx) * 1phx;
+    }
+
+    background: Theme.panel;
     clip: true;
 
-    // Tab bar: Pages, Contents (only when an outline exists), Bookmarks.
-    Rectangle {
-        y: 0;
+    HorizontalLayout {
+        accessible-role: tab-list;
+        accessible-label: @tr("Side panel");
+        y: 0px;
         height: root.tabs-height;
-        background: #2b2b2b;
-
-        HorizontalLayout {
-            padding: 3px;
-            spacing: 3px;
-
-            Rectangle {
-                border-radius: 3px;
-                background: !root.show-outline && !root.show-bookmarks
-                    ? #525252
-                    : (pages-touch.has-hover ? #3f3f3f : transparent);
-
-                pages-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.active-tab = 0; }
-                }
-
-                Text {
-                    width: 100%;
-                    height: 100%;
-                    text: "Pages";
-                    color: #e8e8e8;
-                    font-size: 11px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            if root.outline.length > 0: Rectangle {
-                border-radius: 3px;
-                background: root.show-outline
-                    ? #525252
-                    : (contents-touch.has-hover ? #3f3f3f : transparent);
-
-                contents-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.active-tab = 1; }
-                }
-
-                Text {
-                    width: 100%;
-                    height: 100%;
-                    text: "Contents";
-                    color: #e8e8e8;
-                    font-size: 11px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            Rectangle {
-                // Star tab: label kept to a glyph so three tabs fit 160px.
-                width: 26px;
-                border-radius: 3px;
-                background: root.show-bookmarks
-                    ? #525252
-                    : (bookmarks-touch.has-hover ? #3f3f3f : transparent);
-
-                bookmarks-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.active-tab = 2; }
-                }
-
-                Text {
-                    width: 100%;
-                    height: 100%;
-                    text: "★";
-                    color: #e8e8e8;
-                    font-size: 11px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
+        padding: 4px;
+        spacing: 4px;
+        Tab {
+            icon: Icons.files;
+            text: @tr("Pages");
+            as-icon: root.as-icons;
+            active: root.active-tab == 0;
+            clicked => { root.active-tab = 0; }
+        }
+        Tab {
+            icon: Icons.list;
+            text: @tr("Contents");
+            as-icon: root.as-icons;
+            active: root.active-tab == 1;
+            clicked => { root.active-tab = 1; }
+        }
+        Tab {
+            icon: Icons.bookmark;
+            text: @tr("Bookmarks");
+            as-icon: root.as-icons;
+            active: root.active-tab == 2;
+            clicked => { root.active-tab = 2; }
         }
     }
 
     content := Rectangle {
         y: root.tabs-height;
         width: 100%;
-        height: parent.height - root.tabs-height;
+        height: parent.height - self.y;
+        clip: true;
 
-        thumbs-flick := ScrollView {
-            visible: !root.show-outline && !root.show-bookmarks;
-            // No drag-panning here: dragging a thumbnail *reorders* it
-            // (the wheel and the scrollbar still scroll).
-            changed viewport-y => { root.scrolled(); }
+        // The list of pages is one stop for Tab: the arrows go from page to
+        // page, and what opens a menu elsewhere opens it here.
+        pages-keys := FocusScope {
+            enabled: false;
+            visible: root.active-tab == 0;
+            accessible-role: AccessibleRole.list;
+            accessible-label: @tr("Pages");
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                    root.page-step(event.text == Key.UpArrow ? -1 : 1);
+                    return accept;
+                }
+                if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) {
+                    root.page-menu-by-key(root.current-page - 1, self.absolute-position.x + root.width / 2,
+                        self.absolute-position.y + max(8px, root.current-top + thumbs-flick.viewport-y + 24px));
+                    return accept;
+                }
+                return reject;
+            }
 
-            // Padding and spacing must match PAGE_SPACING in app.rs — the
-            // Rust thumbnail layout mirrors this geometry.
-            VerticalLayout {
-                padding: 10px;
-                spacing: 10px;
+            thumbs-flick := Flickable {
+                width: parent.width;
+                height: parent.height;
+                visible: root.active-tab == 0;
+                // Dragging a thumbnail *reorders* it (the wheel and the
+                // scrollbar scroll).
+                interactive: false;
+                viewport-width: self.width;
+                viewport-height: max(self.height, root.thumbnails-height);
+                changed viewport-y => { root.scrolled(); }
+
+                // See the reading canvas: pictures on whole pixels.
+                property <length> scroll-correction:
+                    root.on-pixel(content.absolute-position.y + self.viewport-y)
+                    - content.absolute-position.y - self.viewport-y;
 
                 for slot[index] in root.thumbnails: row := Rectangle {
+                    property <bool> current: index + 1 == root.current-page;
+                    accessible-role: list-item;
+                    accessible-label: row.current ? @tr("Page {} of {}, selected", index + 1, root.thumbnails.length)
+                        : @tr("Page {} of {}", index + 1, root.thumbnails.length);
+                    accessible-item-index: index;
+                    accessible-item-count: root.thumbnails.length;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.current;
+                    accessible-action-default => { root.page-clicked(index); }
+                    x: root.on-pixel(root.absolute-position.x + (root.width - slot.width) / 2) - root.absolute-position.x;
+                    y: slot.y + thumbs-flick.scroll-correction;
+                    width: slot.width;
                     height: slot.height;
+                    background: Theme.page;
                     // The picked-up page floats as a dimmed ghost until
                     // dropped.
                     opacity: index == root.dragged-thumb ? 0.4 : 1;
 
+                    keys := FocusScope {
+                        property <bool> here: row.current;
+                        property <int> request: root.pages-request;
+                        focus-on-click: false;
+                        focus-on-tab-navigation: self.here && !Keyboard.modal;
+                        focus-gained => {
+                            Keyboard.last = 0;
+                            root.pages-focused = true;
+                        }
+                        focus-lost => { root.pages-focused = false; }
+                        changed here => { if (self.here && root.pages-focused) { self.focus(); } }
+                        changed request => { if (self.here && !root.covered) { self.focus(); } }
+                        init => { if (self.here && root.pages-focused) { self.focus(); } }
+                    }
+
+                    Image {
+                        source: slot.image;
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    // Around the picture, not over it.
                     Rectangle {
-                        x: (parent.width - self.width) / 2;
-                        width: slot.width;
-                        height: slot.height;
-                        background: white;
-
-                        Image {
-                            source: slot.image;
-                            width: 100%;
-                            height: 100%;
+                        property <length> edge: row.current ? 4px : 1px;
+                        x: -self.edge;
+                        y: -self.edge;
+                        width: parent.width + 2 * self.edge;
+                        height: parent.height + 2 * self.edge;
+                        border-width: row.current ? 2px : 1px;
+                        border-radius: row.current ? 4px : 0px;
+                        border-color: row.current ? Theme.accent : Theme.divider;
+                        if keys.has-focus: FocusRing {
+                            radius: 5px;
+                            control-width: parent.width;
+                            control-height: parent.height;
                         }
+                    }
 
-                        // Border overlay (drawn above the image): blue for
-                        // the current page, subtle outline otherwise.
-                        Rectangle {
-                            width: 100%;
-                            height: 100%;
-                            background: transparent;
-                            border-width: index + 1 == root.current-page ? 2px : 1px;
-                            border-color: index + 1 == root.current-page ? #4a90d9 : #202020;
-                        }
+                    Text {
+                        y: parent.height + 6px;
+                        width: 100%;
+                        text: index + 1;
+                        color: row.current ? Theme.text : Theme.text-secondary;
+                        font-size: Theme.small-text-size;
+                        font-weight: row.current ? Theme.strong : 400;
+                        horizontal-alignment: center;
+                        accessible-role: none;
+                    }
 
-                        // Page number badge, bottom-right.
-                        Rectangle {
-                            x: parent.width - self.width - 4px;
-                            y: parent.height - self.height - 4px;
-                            width: badge.preferred-width + 8px;
-                            height: badge.preferred-height + 4px;
-                            background: #000000aa;
-                            border-radius: 3px;
+                    // Click jumps to the page; dragging past a small
+                    // threshold turns into a reorder instead (reported
+                    // in column coordinates).
+                    touch := TouchArea {
+                        property <length> press-y;
+                        property <bool> dragging: false;
+                        // An open hand says "this can be dragged"; it
+                        // closes while a page is being carried.
+                        mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.grab;
 
-                            badge := Text {
-                                x: 4px;
-                                y: 2px;
-                                text: index + 1;
-                                color: white;
-                                font-size: 11px;
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down
+                                && event.button == PointerEventButton.left) {
+                                self.press-y = self.mouse-y;
+                                self.dragging = false;
                             }
-                        }
-
-                        // Click jumps to the page; dragging past a small
-                        // threshold turns into a reorder instead (reported
-                        // in column coordinates: row.y + local mouse y).
-                        touch := TouchArea {
-                            property <length> press-y;
-                            property <bool> dragging: false;
-                            // An open hand says "this can be dragged"; it
-                            // closes while a page is being carried.
-                            mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.grab;
-
-                            pointer-event(event) => {
-                                if (event.kind == PointerEventKind.down
-                                    && event.button == PointerEventButton.left) {
-                                    self.press-y = self.mouse-y;
-                                    self.dragging = false;
-                                }
-                                if (event.kind == PointerEventKind.up
-                                    && event.button == PointerEventButton.left) {
-                                    if (self.dragging) {
-                                        root.reorder-dropped();
-                                    } else {
-                                        root.page-clicked(index);
-                                    }
-                                    self.dragging = false;
-                                }
+                            if (event.kind == PointerEventKind.down
+                                && event.button == PointerEventButton.right) {
+                                root.page-clicked(index);
+                                root.page-menu(index, self.absolute-position.x + self.mouse-x,
+                                    self.absolute-position.y + self.mouse-y);
                             }
-                            moved => {
-                                if (!self.dragging
-                                    && (self.mouse-y - self.press-y > 6px
-                                        || self.press-y - self.mouse-y > 6px)) {
-                                    self.dragging = true;
-                                    root.reorder-started(index);
-                                }
+                            if (event.kind == PointerEventKind.up
+                                && event.button == PointerEventButton.left) {
                                 if (self.dragging) {
-                                    root.reorder-moved(row.y + self.mouse-y);
+                                    root.reorder-dropped();
+                                } else {
+                                    root.page-clicked(index);
                                 }
+                                self.dragging = false;
                             }
                         }
-
-                        // Delete button, revealed on hover (top-right;
-                        // hidden on the last remaining page). Being on
-                        // top, its click never reaches the drag area.
-                        delete-touch := TouchArea {
-                            x: parent.width - 22px;
-                            y: 2px;
-                            width: 20px;
-                            height: 20px;
-                            visible: (touch.has-hover || self.has-hover)
-                                && root.thumbnails.length > 1;
-                            mouse-cursor: pointer;
-                            clicked => { root.page-deleted(index); }
-
-                            Rectangle {
-                                background: #000000aa;
-                                border-radius: 3px;
-
-                                Text {
-                                    width: 100%;
-                                    height: 100%;
-                                    text: "✕";
-                                    color: delete-touch.has-hover ? #ff8a8a : #e0e0e0;
-                                    font-size: 11px;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
+                        moved => {
+                            if (!self.dragging
+                                && (self.mouse-y - self.press-y > 6px
+                                    || self.press-y - self.mouse-y > 6px)) {
+                                self.dragging = true;
+                                root.reorder-started(index);
+                            }
+                            if (self.dragging) {
+                                root.reorder-moved(slot.y + self.mouse-y);
                             }
                         }
                     }
-                }
-            }
 
-            // Insertion line shown while a drag hovers a valid drop gap.
-            if root.drop-indicator-y >= 0px: Rectangle {
-                y: root.drop-indicator-y - 1px;
-                height: 3px;
-                width: 100%;
-                background: #4a90d9;
+                    // Delete button, revealed on hover (hidden on the last
+                    // remaining page). Being on top, its click never reaches
+                    // the drag area.
+                    BadgeButton {
+                        x: parent.width - 26px;
+                        y: 2px;
+                        icon: Icons.x;
+                        tip: @tr("Delete page");
+                        focusable: false;
+                        visible: (touch.has-hover || self.has-hover)
+                            && root.thumbnails.length > 1;
+                        clicked => { root.page-deleted(index); }
+                    }
+                }
+
+                // Insertion line shown while a drag hovers a valid drop gap.
+                if root.drop-indicator-y >= 0px: Rectangle {
+                    y: root.drop-indicator-y - 1px;
+                    height: 3px;
+                    width: 100%;
+                    background: Theme.accent;
+                }
             }
         }
 
-        outline-flick := ScrollView {
-            visible: root.show-outline;
+        outline-keys := FocusScope {
+            enabled: false;
+            visible: root.active-tab == 1;
+            accessible-role: AccessibleRole.list;
+            accessible-label: @tr("Contents");
+            function to(index: int) { root.outline-at = clamp(index, 0, root.outline.length - 1); }
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) { self.to(root.outline-at - 1); return accept; }
+                if (event.text == Key.DownArrow) { self.to(root.outline-at + 1); return accept; }
+                if (event.text == Key.Home) { self.to(0); return accept; }
+                if (event.text == Key.End) { self.to(root.outline.length - 1); return accept; }
+                return reject;
+            }
 
-            VerticalLayout {
-                padding: 4px;
-                spacing: 2px;
+            outline-flick := ScrollView {
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
 
-                for row[index] in root.outline: Rectangle {
-                    height: 24px;
-                    border-radius: 3px;
-                    background: row-touch.has-hover ? #4a4a4a : transparent;
+                VerticalLayout {
+                    alignment: start;
+                    padding: 4px;
+                    spacing: 2px;
 
-                    row-touch := TouchArea {
-                        clicked => { root.outline-clicked(index); }
-                    }
-
-                    Text {
-                        x: 6px + row.depth * 12px;
-                        width: max(0px, parent.width - self.x - 4px);
-                        height: 100%;
-                        vertical-alignment: center;
+                    for row[index] in root.outline: PanelRow {
+                        height: 28px;
                         text: row.title;
+                        indent: 8px + row.depth * 12px;
                         // Entries without an in-document target are muted.
-                        color: row.has-page ? #e8e8e8 : #909090;
-                        font-size: 12px;
-                        overflow: elide;
-                    }
-                }
-            }
-        }
-
-        bookmarks-flick := ScrollView {
-            visible: root.show-bookmarks;
-
-            VerticalLayout {
-                padding: 4px;
-                spacing: 2px;
-
-                for page[index] in root.bookmarks: Rectangle {
-                    height: 26px;
-                    border-radius: 3px;
-                    background: bookmark-touch.has-hover ? #4a4a4a : transparent;
-
-                    bookmark-touch := TouchArea {
-                        clicked => { root.bookmark-clicked(page); }
-                    }
-
-                    Text {
-                        x: 8px;
-                        width: max(0px, parent.width - 30px);
-                        height: 100%;
-                        vertical-alignment: center;
-                        text: "Page " + (page + 1);
-                        color: #e8e8e8;
-                        font-size: 12px;
-                        overflow: elide;
-                    }
-
-                    // Remove button, revealed on row hover. Being on top,
-                    // its click does not bubble into the row's jump.
-                    remove-touch := TouchArea {
-                        x: parent.width - 24px;
-                        width: 20px;
-                        height: 100%;
-                        visible: bookmark-touch.has-hover || self.has-hover;
-                        clicked => { root.bookmark-removed(page); }
-
-                        Text {
-                            width: 100%;
-                            height: 100%;
-                            text: "✕";
-                            color: remove-touch.has-hover ? #ff8a8a : #a0a0a0;
-                            font-size: 11px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        muted: !row.has-page;
+                        accessible-enabled: row.has-page;
+                        here: index == root.outline-at;
+                        index: index;
+                        count: root.outline.length;
+                        list-focused: root.outline-focused;
+                        focus-gained => { root.outline-focused = true; }
+                        focus-lost => { root.outline-focused = false; }
+                        clicked => {
+                            root.outline-at = index;
+                            root.outline-clicked(index);
                         }
                     }
                 }
             }
         }
 
-        if root.show-bookmarks && root.bookmarks.length == 0: Text {
-            x: 10px;
-            y: 12px;
-            width: parent.width - 20px;
-            text: "No bookmarks yet.\n\nCtrl+D (or ☆ in the toolbar) bookmarks the current page.";
-            color: #a8a8a8;
-            font-size: 11px;
-            wrap: word-wrap;
+        bookmarks-keys := FocusScope {
+            enabled: false;
+            visible: root.active-tab == 2;
+            accessible-role: AccessibleRole.list;
+            accessible-label: @tr("Bookmarks");
+            function to(index: int) { root.bookmark-at = clamp(index, 0, root.bookmarks.length - 1); }
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) { self.to(root.bookmark-at - 1); return accept; }
+                if (event.text == Key.DownArrow) { self.to(root.bookmark-at + 1); return accept; }
+                if (event.text == Key.Home) { self.to(0); return accept; }
+                if (event.text == Key.End) { self.to(root.bookmarks.length - 1); return accept; }
+                if (event.text == Key.Delete && root.bookmarks-focused) {
+                    root.remove-bookmark(root.bookmark-at);
+                    return accept;
+                }
+                return reject;
+            }
+
+            bookmarks-flick := ScrollView {
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+
+                VerticalLayout {
+                    alignment: start;
+                    padding: 4px;
+                    spacing: 2px;
+
+                    for page[index] in root.bookmarks: Rectangle {
+                        height: 32px;
+                        bookmark := PanelRow {
+                            text: @tr("Page {}", page + 1);
+                            accessible-description: @tr("Delete removes the bookmark");
+                            indent: 8px;
+                            here: index == min(root.bookmark-at, root.bookmarks.length - 1);
+                            index: index;
+                            count: root.bookmarks.length;
+                            list-focused: root.bookmarks-focused;
+                            focus-gained => { root.bookmarks-focused = true; }
+                            focus-lost => { root.bookmarks-focused = false; }
+                            clicked => {
+                                root.bookmark-at = index;
+                                root.bookmark-clicked(page);
+                            }
+                        }
+
+                        // Being on top, its click does not reach the row.
+                        ToolButton {
+                            x: parent.width - self.width - 12px;
+                            width: 32px;
+                            height: 100%;
+                            icon: Icons.x;
+                            tip: @tr("Remove bookmark");
+                            focusable: false;
+                            visible: bookmark.has-hover || self.has-hover || bookmark.has-focus;
+                            clicked => { root.remove-bookmark(index); }
+                        }
+                    }
+                }
+            }
         }
+
+        if root.active-tab == 1 && root.outline.length == 0: EmptyText {
+            width: parent.width - 24px;
+            text: @tr("This document has no table of contents.");
+        }
+        if root.active-tab == 2 && root.bookmarks.length == 0: EmptyText {
+            width: parent.width - 24px;
+            text: @tr("No bookmarks yet. Use Ctrl+D to bookmark a page.");
+        }
+
+        ScrollBar {
+            viewport-y <=> thumbs-flick.viewport-y;
+            viewport-height: thumbs-flick.viewport-height;
+            visible-height: thumbs-flick.height;
+            visible: root.active-tab == 0 && self.viewport-height > self.visible-height;
+        }
+
+        ScrollBar {
+            viewport-y <=> outline-flick.viewport-y;
+            viewport-height: outline-flick.viewport-height;
+            visible-height: outline-flick.visible-height;
+            visible: root.active-tab == 1 && self.viewport-height > self.visible-height;
+        }
+
+        ScrollBar {
+            viewport-y <=> bookmarks-flick.viewport-y;
+            viewport-height: bookmarks-flick.viewport-height;
+            visible-height: bookmarks-flick.visible-height;
+            visible: root.active-tab == 2 && self.viewport-height > self.visible-height;
+        }
+    }
+
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.divider;
     }
 }

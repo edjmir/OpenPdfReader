@@ -1,0 +1,222 @@
+// The main bar: the file and its history at the start, the view in the
+// middle, search and modes at the end. Always the same controls in the same
+// places: what depends on the tool goes in the options bar.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Texts } from "texts.slint";
+import { Divider, Field, ToolButton } from "controls.slint";
+
+export component MainBar inherits Rectangle {
+    // 1-based page shown; 0 while no document is open.
+    in property <int> current-page;
+    in property <int> page-count;
+    in property <int> zoom-percent;
+    in property <bool> bookmarked;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <bool> panel-shown;
+    in property <bool> searching;
+    in property <bool> organizer;
+    out property <bool> page-focused: page-field.has-focus;
+
+    // The id of a menu entry, see `AppWindow.run`.
+    callback command(string);
+    // What was typed in the page field.
+    callback page-entered(string);
+    // Gives the keyboard back to the document.
+    callback leave();
+    // Asks for the list of zooms, at that place of the window. True when the
+    // keyboard asked.
+    callback zoom-list-requested(length, length, bool);
+
+    in property <bool> zoom-list-open;
+    // Keys without Ctrl or Alt work.
+    in property <bool> single-keys: true;
+
+    property <bool> reading: root.page-count > 0 && !root.organizer;
+    // The texts that an icon can stand for go when they do not fit.
+    property <bool> narrow: root.width < 1060px;
+    property <length> gap: 4px;
+
+    // The page field shows the page in view, unless it is being typed in.
+    changed current-page => { root.show-page(); }
+    changed page-count => { root.show-page(); }
+    init => { root.show-page(); }
+    function show-page() {
+        if (!page-field.has-focus) { root.reset-page(); }
+    }
+    function reset-page() {
+        page-field.text = root.page-count > 0 ? root.current-page : "";
+    }
+
+    height: 44px;
+    min-width: 0px;
+    background: Theme.chrome;
+
+    start := HorizontalLayout {
+        x: 6px;
+        y: 6px;
+        width: self.preferred-width;
+        height: Theme.control-size;
+        spacing: root.gap;
+
+        ToolButton {
+            icon: Icons.panel-left;
+            tip: root.panel-shown ? @tr("Hide side panel (F9)") : @tr("Show side panel (F9)");
+            enabled: root.reading;
+            toggle: true;
+            active: root.panel-shown && root.reading;
+            clicked => { root.command("panel"); }
+        }
+        ToolButton {
+            icon: Icons.folder-open;
+            text: root.narrow ? "" : @tr("Open…");
+            tip: @tr("Open… (Ctrl+O)");
+            clicked => { root.command("open"); }
+        }
+        Divider {}
+        ToolButton {
+            icon: Icons.undo-2;
+            tip: @tr("Undo (Ctrl+Z)");
+            enabled: root.can-undo;
+            clicked => { root.command("undo"); }
+        }
+        ToolButton {
+            icon: Icons.redo-2;
+            tip: @tr("Redo (Ctrl+Y)");
+            enabled: root.can-redo;
+            clicked => { root.command("redo"); }
+        }
+    }
+
+    middle := HorizontalLayout {
+        // In the middle of the window, or as near as the ends allow.
+        x: round(clamp((root.width - self.width) / 2,
+            start.x + start.width + 8px, max(start.x + start.width + 8px, end.x - self.width - 8px)) / 1px) * 1px;
+        y: 6px;
+        width: self.preferred-width;
+        height: Theme.control-size;
+        spacing: root.gap;
+
+        ToolButton {
+            icon: Icons.chevron-up;
+            tip: @tr("Previous page (Page Up)");
+            enabled: root.reading && root.current-page > 1;
+            clicked => { root.command("previous-page"); }
+        }
+        page-field := Field {
+            width: 52px;
+            in-dialog: false;
+            label: root.page-count > 0 ? @tr("Page number, from 1 to {}", root.page-count) : @tr("Page number");
+            enabled: root.reading;
+            accepted(text) => {
+                root.page-entered(text);
+                root.reset-page();
+                page-field.select-all();
+            }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.leave();
+                    return accept;
+                }
+                return reject;
+            }
+            changed has-focus => {
+                if (self.has-focus) { self.select-all(); } else { root.reset-page(); }
+            }
+        }
+        Text {
+            width: 56px;
+            text: root.page-count > 0 ? @tr("of {}", root.page-count) : "";
+            color: Theme.text;
+            opacity: root.reading ? 1 : 0.45;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+        ToolButton {
+            icon: Icons.chevron-down;
+            tip: @tr("Next page (Page Down)");
+            enabled: root.reading && root.current-page < root.page-count;
+            clicked => { root.command("next-page"); }
+        }
+        ToolButton {
+            icon: Icons.bookmark;
+            tip: root.bookmarked ? @tr("Remove bookmark (Ctrl+D)") : @tr("Add bookmark (Ctrl+D)");
+            toggle: true;
+            active: root.bookmarked && root.reading;
+            enabled: root.reading;
+            clicked => { root.command("bookmark"); }
+        }
+        Divider {}
+        ToolButton {
+            icon: Icons.minus;
+            tip: @tr("Zoom out (Ctrl+-)");
+            enabled: root.reading;
+            clicked => { root.command("zoom-out"); }
+        }
+        zoom-button := ToolButton {
+            width: 88px;
+            text: root.page-count > 0 ? Texts.percent(root.zoom-percent) : "–";
+            tip: @tr("Zoom");
+            opens-list: true;
+            list-open: root.zoom-list-open;
+            border-width: 1px;
+            border-color: Theme.control-border.with-alpha(self.enabled ? 1 : 0.45);
+            enabled: root.reading;
+            accessible-label: @tr("Zoom, {}", self.text);
+            clicked => {
+                root.zoom-list-requested(self.absolute-position.x,
+                    self.absolute-position.y + self.height + 4px, self.has-focus);
+            }
+        }
+        ToolButton {
+            icon: Icons.plus;
+            tip: @tr("Zoom in (Ctrl++)");
+            enabled: root.reading;
+            clicked => { root.command("zoom-in"); }
+        }
+    }
+
+    end := HorizontalLayout {
+        x: root.width - self.width - 6px;
+        y: 6px;
+        width: self.preferred-width;
+        height: Theme.control-size;
+        spacing: root.gap;
+
+        ToolButton {
+            icon: Icons.search;
+            text: root.narrow ? "" : @tr("Search");
+            tip: @tr("Search (Ctrl+F)");
+            toggle: true;
+            active: root.searching;
+            enabled: root.reading;
+            clicked => { root.command(root.searching ? "close-search" : "find"); }
+        }
+        Divider {}
+        ToolButton {
+            icon: Icons.layout-grid;
+            text: root.narrow ? "" : @tr("Organize");
+            tip: root.single-keys ? @tr("Organize pages (F8, O)") : @tr("Organize pages (F8)");
+            toggle: true;
+            active: root.organizer;
+            enabled: root.page-count > 0;
+            clicked => { root.command("organize"); }
+        }
+        ToolButton {
+            icon: Icons.presentation;
+            text: root.narrow ? "" : @tr("Present");
+            tip: @tr("Present (F5)");
+            enabled: root.page-count > 0;
+            clicked => { root.command("present"); }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.divider;
+    }
+}

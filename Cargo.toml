@@ -21,10 +21,12 @@ rust-version = "1.85"
 # Each member still justifies *why* it pulls a dep in its own Cargo.toml.
 [workspace.dependencies]
 slint = "1.17"        # Declarative native UI toolkit (see CLAUDE.md stack table)
+i-slint-backend-testing = "=1.17.1"  # Tests only: lists the controls of a window with what a screen reader is told of them. Internal to Slint, hence the exact version, that of `slint`; same licence, already in the lock
 slint-build = "1.17"  # Build-time .slint compiler
 thiserror = "2"       # Ergonomic error types; no unwrap/expect in production code
 rfd = "0.17"          # Native file dialogs (MIT); XDG portal backend on Linux
 dirs = "6"            # Platform config-dir resolution (MIT/Apache-2.0); avoids hardcoding XDG
+sys-locale = "0.3.2"  # The language of the system (MIT/Apache-2.0). Slint reads it with this crate too, but only once, so going back to "same as the system" needs it; already in the lock
 arboard = "3"         # OS clipboard for copy (MIT/Apache-2.0); Slint exposes no clipboard API
 # The system print dialog via org.freedesktop.portal.Print (MIT). Verified
 # 0.13.13 on crates.io. `default-features = false` drops its tokio default:
@@ -39,3 +41,10 @@ lopdf = "0.44"        # Pure-Rust PDF object model (MIT) — the write path's en
 # default features would pull a dozen formats we don't ship.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 leptess = "0.14"      # Tesseract + Leptonica bindings (MIT) — the OCR engine (verified 2026-07-19)
+
+# The interface tests look through the whole window after every key; without
+# this that alone takes minutes.
+[profile.dev.package.i-slint-core]
+opt-level = 2
+[profile.dev.package.i-slint-backend-testing]
+opt-level = 2

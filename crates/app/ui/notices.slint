@@ -1,0 +1,173 @@
+// What the app has to say, floating over the document. Nothing here takes the
+// keyboard; assistive technology announces it.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Icon, PushButton, Tip, ToolButton } from "controls.slint";
+
+export component Notice inherits Rectangle {
+    in property <string> text;
+    // More about it, when the pointer rests on the text.
+    in property <string> tip;
+    // Stays until closed, and says what to do.
+    in property <bool> error;
+    // A second line of buttons, by their text; empty for none.
+    in property <string> action;
+    in property <string> second-action;
+    // The longest line it may have.
+    in property <length> width-limit;
+    callback closed();
+    callback action-clicked();
+    callback second-action-clicked();
+
+    width: min(root.width-limit, layout.preferred-width);
+    height: layout.preferred-height;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: root.error ? Theme.error : Theme.control-border;
+    border-radius: Theme.popup-radius;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: Theme.shadow;
+
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-live-region: root.error ? AccessibleLiveness.assertive : AccessibleLiveness.polite;
+
+    TouchArea {}
+    layout := HorizontalLayout {
+        padding: 6px;
+        padding-left: 14px;
+        spacing: 10px;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: root.error ? Icons.triangle-alert : Icons.info;
+                tint: root.error ? Theme.error : Theme.text;
+            }
+        }
+        // The text alone decides the width, up to the limit.
+        VerticalLayout {
+            alignment: center;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.text;
+                color: Theme.text;
+                font-size: Theme.text-size;
+                wrap: word-wrap;
+                accessible-role: none;
+                if root.tip != "": Rectangle {
+                    Tooltip { Tip { text: root.tip; } }
+                }
+            }
+        }
+        if root.action != "": VerticalLayout {
+            alignment: center;
+            PushButton {
+                in-dialog: false;
+                text: root.action;
+                clicked => { root.action-clicked(); }
+            }
+        }
+        if root.second-action != "": VerticalLayout {
+            alignment: center;
+            PushButton {
+                in-dialog: false;
+                text: root.second-action;
+                clicked => { root.second-action-clicked(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
+                icon: Icons.x;
+                tip: @tr("Close");
+                clicked => { root.closed(); }
+            }
+        }
+    }
+}
+
+// A long task, across the bottom while it lasts.
+export component TaskStrip inherits Rectangle {
+    in property <string> text;
+    // From 0 to 1, or negative when it is not known.
+    in property <float> progress: -1;
+    in property <bool> can-cancel: false;
+    callback cancelled();
+    // Appears only if the task takes a moment.
+    in property <bool> late: false;
+    property <bool> waited: false;
+    Timer {
+        interval: 400ms;
+        running: root.late && !root.waited;
+        triggered => { root.waited = true; }
+    }
+    visible: !root.late || root.waited;
+
+    // What a screen reader says: the start and every quarter, not each page.
+    property <string> spoken: "";
+    property <int> quarter: floor(max(0, root.progress) * 4);
+    changed quarter => { root.spoken = root.text; }
+    init => { root.spoken = root.text; }
+
+    height: 40px;
+    background: Theme.chrome;
+
+    Rectangle {
+        y: 0px;
+        height: 1px;
+        background: Theme.divider;
+    }
+    TouchArea {}
+    HorizontalLayout {
+        padding: 4px;
+        padding-left: 14px;
+        padding-right: 8px;
+        spacing: 12px;
+
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            accessible-role: AccessibleRole.text;
+            accessible-label: root.spoken;
+            accessible-live-region: polite;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 60px;
+            accessible-role: progress-indicator;
+            accessible-label: root.text;
+            accessible-value: root.progress;
+            accessible-value-minimum: 0;
+            accessible-value-maximum: 1;
+            track := Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.field;
+                border-width: 1px;
+                border-color: Theme.control-border;
+            }
+            Rectangle {
+                property <float> part: root.progress < 0 ? 0.25 : clamp(root.progress, 0, 1);
+                x: root.progress < 0
+                    ? (track.width - self.width) * (0.5 - 0.5 * cos(animation-tick() / 2s * 360deg))
+                    : 0px;
+                width: track.width * self.part;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.accent;
+            }
+        }
+        if root.can-cancel: PushButton {
+            in-dialog: false;
+            text: @tr("Cancel");
+            clicked => { root.cancelled(); }
+        }
+    }
+}

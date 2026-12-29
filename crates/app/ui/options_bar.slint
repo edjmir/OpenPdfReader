@@ -1,0 +1,503 @@
+// What the active tool offers. A selected annotation has the options of the
+// tool that made it, whichever is active. While organizing pages, what can be
+// done with the selected ones.
+//
+// A text box being typed stays open while the keyboard is here: Tab goes from
+// the box to the first control and back from the last.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { ActiveColorName, ColorButton, Divider, PaletteColor, Swatch, ToolButton } from "controls.slint";
+
+// How to use the tool. Never cut: in a narrow window it takes a second line.
+component Hint inherits Text {
+    color: Theme.text-secondary;
+    font-size: Theme.small-text-size;
+    vertical-alignment: center;
+    wrap: word-wrap;
+    horizontal-stretch: 1;
+    min-width: 0px;
+}
+
+export component OptionsBar inherits Rectangle {
+    // `app::Tool`: 0 select, 1 markup, 2 image, 3 text box, 4 stamp.
+    in property <int> tool;
+    in property <bool> organizer;
+
+    // The markup tool's settings: the kind it makes (0 highlight,
+    // 1 underline, 2 strikethrough), that kind's colours and the one in use.
+    in property <int> markup-kind;
+    in property <[PaletteColor]> markup-palette;
+    in property <int> markup-color-index;
+    callback markup-kind-selected(int);
+    callback markup-color-selected(int);
+
+    // What is selected: 0 nothing, or a stamp of the file, which can only be
+    // deleted; 1 markup; 2 a text box; 3 a stamp not saved yet.
+    in property <bool> annotation-selected;
+    in property <int> annotation-kind;
+    in property <int> annotation-markup-kind;
+    in property <[PaletteColor]> annotation-palette;
+    // -1: not known, or not of the palette.
+    in property <int> annotation-color-index;
+    callback annotation-color-selected(int);
+    callback annotation-markup-kind-selected(int);
+
+    // The text controls: they show and change the box being typed, else the
+    // selected one, else what new boxes will be like.
+    in property <bool> textbox-editing;
+    out property <bool> text-controls: !root.organizer
+        && (root.textbox-editing || root.tool == 3 || (root.tool == 0 && root.annotation-kind == 2));
+    in property <string> textbox-size-label;
+    in property <string> textbox-font-label;
+    in property <bool> textbox-bold;
+    in property <bool> textbox-italic;
+    in property <bool> textbox-underline;
+    in property <[PaletteColor]> textbox-palette;
+    in property <int> textbox-color-index;
+    callback textbox-size-step(int);
+    // 0 bold, 1 italic, 2 underline.
+    callback textbox-style-toggled(int);
+    callback textbox-color-selected(int);
+    // Asks for the font list, below the button (window coordinates).
+    callback font-picker-requested(length, length);
+    in property <bool> font-list-open;
+    in property <bool> color-list-open;
+    in property <bool> size-list-open;
+    // The letters of the tools work.
+    in property <bool> single-keys: true;
+    // Whether it has any control now, and not just a text.
+    out property <bool> usable: root.organizer || root.marking || root.text-controls || root.stamping
+        || root.annotation-selected || root.image-selected;
+    // The keyboard goes back to the box being typed.
+    callback back-to-typing();
+    // Raised to bring the keyboard to the first text control.
+    in property <int> focus-request;
+
+    in property <bool> image-selected;
+
+    in property <string> active-stamp-name;
+    in property <image> active-stamp-image;
+    callback stamp-resize-clicked(int);
+
+    in property <int> selected-pages;
+    in property <int> page-count;
+    in property <bool> reordered;
+    // While organizing, what fits: the words of what is done with the pages,
+    // then those of "Reset…" and then those of the rotations. Sizes from hidden copies, as below.
+    count-size := Text { visible: false; text: root.pages-text; font-size: Theme.text-size; font-weight: Theme.strong; }
+    all-size := ToolButton { visible: false; focusable: false; outlined: true; text: @tr("Select all"); }
+    clear-size := ToolButton { visible: false; focusable: false; outlined: true; text: @tr("Clear selection"); }
+    left-size := ToolButton { visible: false; focusable: false; icon: Icons.rotate-ccw; text: @tr("Rotate left"); }
+    right-size := ToolButton { visible: false; focusable: false; icon: Icons.rotate-cw; text: @tr("Rotate right"); }
+    move-size := ToolButton { visible: false; focusable: false; icon: Icons.move-horizontal; text: @tr("Move to…"); }
+    extract-size := ToolButton { visible: false; focusable: false; icon: Icons.file-output; text: @tr("Extract…"); }
+    remove-size := ToolButton { visible: false; focusable: false; icon: Icons.trash-2; text: @tr("Delete"); }
+    reset-size := ToolButton { visible: false; focusable: false; icon: Icons.list-restart; text: @tr("Reset page order and pages…"); }
+    property <string> pages-text: root.selected-pages == 0
+        ? @tr("Select pages to rotate, move, extract or delete them")
+        : @tr("{n} page selected" | "{n} pages selected" % root.selected-pages);
+    // With icons alone for the rotations and "Reset…".
+    property <length> pages-size: 16px + count-size.preferred-width + all-size.preferred-width
+        + 54px + Theme.control-size + 4 * root.gap
+        + (root.selected-pages == 0 ? 0px : clear-size.preferred-width + 9px + 2 * Theme.control-size
+            + move-size.preferred-width + extract-size.preferred-width + remove-size.preferred-width + 7 * root.gap);
+    property <length> with-reset: root.pages-size + reset-size.preferred-width - Theme.control-size;
+    property <bool> page-words: root.width >= root.pages-size;
+    property <bool> reset-words: root.width >= root.with-reset;
+    property <bool> spacious: root.width >= root.with-reset
+        + left-size.preferred-width + right-size.preferred-width - 2 * Theme.control-size;
+    // Asks for the list of sizes, as `color-list-requested`.
+    callback size-list-requested(length, length, bool);
+
+    // The id of a menu entry, see `AppWindow.run`.
+    callback command(string);
+
+    property <bool> selecting: !root.organizer && !root.text-controls && root.tool == 0;
+    property <bool> marking: !root.organizer && !root.text-controls
+        && (root.tool == 1 || (root.tool == 0 && root.annotation-kind == 1));
+    // The selected markup's, not the tool's.
+    property <bool> of-selected: root.tool == 0;
+    property <int> shown-kind: root.of-selected ? root.annotation-markup-kind : root.markup-kind;
+    property <bool> stamping: !root.organizer && !root.text-controls
+        && (root.tool == 4 || (root.tool == 0 && root.annotation-kind == 3));
+    property <bool> roomy: root.width >= 1000px;
+
+    // What fits. The bar gives up, in this order, how to use the tool, the
+    // name of the colour, the row of colours (for one button with a list) and
+    // the words on its buttons. The room each thing takes comes from hidden
+    // copies: it depends on the font and on the language.
+    property <length> gap: 4px;
+    highlight-size := ToolButton { visible: false; focusable: false; icon: Icons.highlighter; text: @tr("Highlight"); }
+    underline-size := ToolButton { visible: false; focusable: false; icon: Icons.underline; text: @tr("Underline"); }
+    strike-size := ToolButton { visible: false; focusable: false; icon: Icons.strikethrough; text: @tr("Strikethrough"); }
+    edit-size := ToolButton { visible: false; focusable: false; icon: Icons.pen-line; text: @tr("Edit text"); }
+    delete-size := ToolButton { visible: false; focusable: false; icon: Icons.trash-2; text: @tr("Delete"); }
+    manage-size := ToolButton { visible: false; focusable: false; icon: Icons.stamp; text: @tr("Manage stamps…"); }
+    smaller-size := ToolButton { visible: false; focusable: false; icon: Icons.minus; text: @tr("Smaller"); }
+    larger-size := ToolButton { visible: false; focusable: false; icon: Icons.plus; text: @tr("Larger"); }
+    hint-size := Hint { visible: false; wrap: no-wrap; text: root.hint; }
+    name-size := ActiveColorName { visible: false; palette: root.shown-palette; index: root.shown-color; }
+
+    property <string> hint: root.text-controls
+        ? (root.textbox-editing ? @tr("Esc or a click outside finishes it") : @tr("Drag or click on the page, then type"))
+        : @tr("Click to place it, or drag to choose the size");
+    property <[PaletteColor]> shown-palette: root.text-controls ? root.textbox-palette
+        : (root.of-selected ? root.annotation-palette : root.markup-palette);
+    property <int> shown-color: root.text-controls ? root.textbox-color-index
+        : (root.of-selected ? root.annotation-color-index : root.markup-color-index);
+
+    property <length> icon-size: Theme.control-size + root.gap;
+    property <length> color-size: 52px + root.gap;
+    property <length> swatches-size: 6 * root.icon-size;
+    property <length> name-room: max(48px, name-size.preferred-width) + root.gap;
+    // Font, three styles, two dividers, the size and its two buttons.
+    property <length> text-size: 16px + 128px + 5 * Theme.control-size + 2 * 9px + 52px + 9 * root.gap;
+    property <length> kinds-size: highlight-size.preferred-width + underline-size.preferred-width
+        + strike-size.preferred-width + 3 * root.gap;
+    property <length> base-size: root.text-controls ? root.text-size
+        : 16px + 9px + root.gap + root.kinds-size;
+    // The buttons at the end, with their words.
+    property <length> end-size: !root.annotation-selected || root.textbox-editing ? 0px
+        : delete-size.preferred-width + root.gap
+            + (root.annotation-kind == 2 ? edit-size.preferred-width + root.gap : 0px);
+    property <length> room: root.width - root.base-size - root.end-size;
+    property <bool> with-swatches: root.room >= root.swatches-size;
+    property <bool> with-color-name: root.room >= root.swatches-size + root.name-room;
+    property <bool> with-hint: root.room >= root.swatches-size + root.name-room + hint-size.preferred-width + root.gap;
+    property <bool> end-words: root.room >= root.color-size;
+    property <bool> kind-words: root.width >= root.base-size + root.color-size
+        + (root.end-size > 0px ? root.icon-size : 0px);
+    property <length> stamp-size: 16px + 44px + 200px + manage-size.preferred-width + 9px + 7 * root.gap
+        + smaller-size.preferred-width + larger-size.preferred-width + delete-size.preferred-width;
+
+    // The narrowest bar that holds the controls of every tool.
+    out property <length> least-width: root.text-size + root.color-size + 2 * root.icon-size;
+
+    // Asks for the list of colours, at that place of the window. True when
+    // the keyboard asked.
+    callback color-list-requested(length, length, bool);
+    // The palette on show, and the colour in use, for that list.
+    out property <[PaletteColor]> list-palette: root.shown-palette;
+    out property <int> list-color: root.shown-color;
+
+    public function choose-color(index: int) {
+        if (root.text-controls) {
+            root.textbox-color-selected(index);
+        } else if (root.of-selected) {
+            root.annotation-color-selected(index);
+        } else {
+            root.markup-color-selected(index);
+        }
+    }
+
+    function choose-kind(kind: int) {
+        if (root.of-selected) {
+            root.annotation-markup-kind-selected(kind);
+        } else {
+            root.markup-kind-selected(kind);
+        }
+    }
+
+    height: 40px;
+    min-width: 0px;
+    background: Theme.chrome;
+    accessible-role: groupbox;
+    accessible-label: @tr("Options");
+
+    // Under the controls: the ring around the one with the focus reaches it.
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.divider;
+    }
+
+    // Clicks here are not for the page behind.
+    TouchArea { scroll-event(event) => { return accept; } }
+
+    // The keyboard passes here on its way out of the text controls.
+    before := FocusScope {
+        width: 0px;
+        enabled: root.textbox-editing;
+        changed has-focus => { if (self.has-focus) { root.back-to-typing(); } }
+    }
+
+    HorizontalLayout {
+        padding: 4px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 4px;
+
+        // Markup: what the drag makes, and in which colour.
+        if root.marking: ToolButton {
+            icon: Icons.highlighter;
+            text: root.kind-words ? @tr("Highlight") : "";
+            tip: root.single-keys ? @tr("Highlight (H)") : @tr("Highlight");
+            toggle: true;
+            active: root.shown-kind == 0;
+            clicked => { root.choose-kind(0); }
+        }
+        if root.marking: ToolButton {
+            icon: Icons.underline;
+            text: root.kind-words ? @tr("Underline") : "";
+            tip: root.single-keys ? @tr("Underline (U)") : @tr("Underline");
+            toggle: true;
+            active: root.shown-kind == 1;
+            clicked => { root.choose-kind(1); }
+        }
+        if root.marking: ToolButton {
+            icon: Icons.strikethrough;
+            text: root.kind-words ? @tr("Strikethrough") : "";
+            tip: root.single-keys ? @tr("Strikethrough (K)") : @tr("Strikethrough");
+            toggle: true;
+            active: root.shown-kind == 2;
+            clicked => { root.choose-kind(2); }
+        }
+        if root.marking: Divider {}
+        // Text.
+        if root.text-controls: font-button := ToolButton {
+            property <int> request: root.focus-request;
+            changed request => { self.focus(); }
+            width: root.roomy ? 150px : 128px;
+            text: root.textbox-font-label;
+            tip: @tr("Font");
+            opens-list: true;
+            list-open: root.font-list-open;
+            accessible-label: @tr("Font, {}", root.textbox-font-label);
+            clicked => {
+                root.font-picker-requested(
+                    self.absolute-position.x, self.absolute-position.y + self.height + 4px);
+            }
+        }
+        if root.text-controls: ToolButton {
+            icon: Icons.bold;
+            tip: @tr("Bold (Ctrl+B)");
+            toggle: true;
+            active: root.textbox-bold;
+            clicked => { root.textbox-style-toggled(0); }
+        }
+        if root.text-controls: ToolButton {
+            icon: Icons.italic;
+            tip: @tr("Italic (Ctrl+I)");
+            toggle: true;
+            active: root.textbox-italic;
+            clicked => { root.textbox-style-toggled(1); }
+        }
+        if root.text-controls: ToolButton {
+            icon: Icons.underline;
+            tip: @tr("Underline (Ctrl+U)");
+            toggle: true;
+            active: root.textbox-underline;
+            clicked => { root.textbox-style-toggled(2); }
+        }
+        if root.text-controls: Divider {}
+        if root.text-controls: ToolButton {
+            icon: Icons.a-arrow-down;
+            tip: @tr("Smaller text");
+            clicked => { root.textbox-size-step(-1); }
+        }
+        if root.text-controls: Text {
+            text: @tr("{} pt", root.textbox-size-label);
+            color: Theme.text;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            min-width: 44px;
+        }
+        if root.text-controls: ToolButton {
+            icon: Icons.a-arrow-up;
+            tip: @tr("Larger text");
+            clicked => { root.textbox-size-step(1); }
+        }
+        if root.text-controls: Divider {}
+        // The colour, for either.
+        for swatch[index] in (root.marking || root.text-controls) && root.with-swatches ? root.shown-palette : []: Swatch {
+            swatch: swatch;
+            active: index == root.shown-color;
+            clicked => { root.choose-color(index); }
+        }
+        if (root.marking || root.text-controls) && root.with-color-name: ActiveColorName {
+            palette: root.shown-palette;
+            index: root.shown-color;
+            min-width: 48px;
+        }
+        if (root.marking || root.text-controls) && !root.with-swatches: ColorButton {
+            list-open: root.color-list-open;
+            palette: root.shown-palette;
+            index: root.shown-color;
+            clicked => {
+                root.color-list-requested(self.absolute-position.x,
+                    self.absolute-position.y + self.height + 4px, self.has-focus);
+            }
+        }
+        if root.text-controls && root.tool == 3 && root.with-hint: Hint {
+            text: root.hint;
+        }
+
+        // Image.
+        if !root.organizer && root.tool == 2 && !root.textbox-editing && root.image-selected: ToolButton {
+            icon: Icons.image-up;
+            text: @tr("Replace…");
+            tip: @tr("Replace the image…");
+            clicked => { root.command("replace-image"); }
+        }
+        if !root.organizer && root.tool == 2 && !root.textbox-editing && root.image-selected: ToolButton {
+            icon: Icons.download;
+            text: @tr("Save…");
+            tip: @tr("Save the image…");
+            clicked => { root.command("save-image"); }
+        }
+        if !root.organizer && root.tool == 2 && !root.textbox-editing && !root.image-selected: Hint {
+            text: @tr("Click an image on the page");
+        }
+
+        // Stamp: the one in use.
+        if root.stamping && root.tool == 4 && root.active-stamp-name != "": Rectangle {
+            width: 44px;
+            background: Theme.page;
+            border-width: 1px;
+            border-color: Theme.control-border;
+            border-radius: 4px;
+            Image {
+                x: 3px;
+                y: 3px;
+                width: parent.width - 6px;
+                height: parent.height - 6px;
+                source: root.active-stamp-image;
+                image-fit: contain;
+            }
+        }
+        if root.stamping && root.tool == 4: Text {
+            text: root.active-stamp-name;
+            color: Theme.text;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            overflow: elide;
+            max-width: 200px;
+            min-width: min(self.preferred-width, 60px);
+        }
+        if root.stamping: ToolButton {
+            icon: Icons.stamp;
+            text: @tr("Manage stamps…");
+            clicked => { root.command("stamps"); }
+        }
+        if root.stamping && root.annotation-kind == 3: Divider {}
+        if root.stamping && root.annotation-kind == 3: ToolButton {
+            icon: Icons.minus;
+            text: root.width >= root.stamp-size ? @tr("Smaller") : "";
+            tip: @tr("Make the stamp smaller");
+            clicked => { root.stamp-resize-clicked(-1); }
+        }
+        if root.stamping && root.annotation-kind == 3: ToolButton {
+            icon: Icons.plus;
+            text: root.width >= root.stamp-size ? @tr("Larger") : "";
+            tip: @tr("Make the stamp larger");
+            clicked => { root.stamp-resize-clicked(1); }
+        }
+        if root.stamping && root.tool == 4 && !root.annotation-selected: Hint {
+            text: root.hint;
+        }
+
+        // Pages, while organizing.
+        if root.organizer && root.selected-pages == 0: Text {
+            text: root.pages-text;
+            color: Theme.text-secondary;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+        if root.organizer && root.selected-pages > 0: Text {
+            text: root.pages-text;
+            color: Theme.text;
+            font-size: Theme.text-size;
+            font-weight: Theme.strong;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+        if root.organizer: ToolButton {
+            outlined: true;
+            text: @tr("Select all");
+            tip: @tr("Select all pages (Ctrl+A)");
+            enabled: root.selected-pages < root.page-count;
+            clicked => { root.command("select-all-pages"); }
+        }
+        if root.organizer && root.selected-pages > 0: ToolButton {
+            outlined: true;
+            text: @tr("Clear selection");
+            clicked => { root.command("clear-pages"); }
+        }
+        if root.organizer && root.selected-pages > 0: Divider {}
+        if root.organizer && root.selected-pages > 0: ToolButton {
+            icon: Icons.rotate-ccw;
+            text: root.spacious ? @tr("Rotate left") : "";
+            tip: @tr("Rotate left (Ctrl+←)");
+            clicked => { root.command("rotate-left"); }
+        }
+        if root.organizer && root.selected-pages > 0: ToolButton {
+            icon: Icons.rotate-cw;
+            text: root.spacious ? @tr("Rotate right") : "";
+            tip: @tr("Rotate right (Ctrl+→)");
+            clicked => { root.command("rotate-right"); }
+        }
+        if root.organizer && root.selected-pages > 0: ToolButton {
+            icon: Icons.move-horizontal;
+            text: root.page-words ? @tr("Move to…") : "";
+            tip: @tr("Move to…");
+            enabled: root.selected-pages < root.page-count;
+            clicked => { root.command("move-pages"); }
+        }
+        if root.organizer && root.selected-pages > 0: ToolButton {
+            icon: Icons.file-output;
+            text: root.page-words ? @tr("Extract…") : "";
+            tip: @tr("Extract as PDF…");
+            clicked => { root.command("extract"); }
+        }
+        if root.organizer && root.selected-pages > 0: ToolButton {
+            icon: Icons.trash-2;
+            text: root.page-words ? @tr("Delete") : "";
+            tip: root.selected-pages < root.page-count ? @tr("Delete the selected pages (Delete)")
+                : @tr("A document must keep at least one page");
+            enabled: root.selected-pages < root.page-count;
+            clicked => { root.command("delete-page"); }
+        }
+
+        Rectangle { horizontal-stretch: 0.001; }
+
+        // The selected annotation, whatever it is.
+        if root.selecting == false && !root.organizer && !root.textbox-editing && root.annotation-selected && root.annotation-kind == 2: ToolButton {
+            icon: Icons.pen-line;
+            text: root.end-words ? @tr("Edit text") : "";
+            tip: @tr("Edit this text box (double click)");
+            clicked => { root.command("edit-annotation"); }
+        }
+        if !root.organizer && !root.textbox-editing && root.annotation-selected: ToolButton {
+            icon: Icons.trash-2;
+            text: (root.stamping ? root.width >= root.stamp-size : root.end-words) ? @tr("Delete") : "";
+            tip: @tr("Delete annotation (Delete)");
+            clicked => { root.command("delete-annotation"); }
+        }
+        if root.organizer: ToolButton {
+            list-open: root.size-list-open;
+            icon: Icons.layout-grid;
+            tip: @tr("Page size");
+            opens-list: true;
+            clicked => {
+                root.size-list-requested(self.absolute-position.x,
+                    self.absolute-position.y + self.height + 4px, self.has-focus);
+            }
+        }
+        if root.organizer: ToolButton {
+            icon: Icons.list-restart;
+            text: root.reset-words ? @tr("Reset page order and pages…") : "";
+            tip: @tr("Reset page order and pages…");
+            enabled: root.reordered;
+            clicked => { root.command("reset-pages"); }
+        }
+    }
+
+    after := FocusScope {
+        width: 0px;
+        enabled: root.textbox-editing;
+        changed has-focus => { if (self.has-focus) { root.back-to-typing(); } }
+    }
+}

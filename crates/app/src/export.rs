@@ -9,7 +9,8 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use image::codecs::jpeg::JpegEncoder;
-use image::{DynamicImage, ImageFormat, RgbaImage};
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder};
 use pdf_core::RenderedPage;
 
 use crate::error::AppError;
@@ -74,11 +75,12 @@ pub fn export_page(
         reason,
     };
 
-    let buffer = RgbaImage::from_raw(page.width, page.height, page.pixels)
-        .ok_or_else(|| export_error("render buffer size mismatch".to_owned()))?;
+    if page.pixels.len() != page.width as usize * page.height as usize * 4 {
+        return Err(export_error("render buffer size mismatch".to_owned()));
+    }
 
     let temp = temp_path(target);
-    let result = encode_to(&DynamicImage::ImageRgba8(buffer), &temp, format)
+    let result = encode_to(page, &temp, format)
         .and_then(|()| std::fs::rename(&temp, target).map_err(|error| error.to_string()));
     if let Err(reason) = result {
         let _ = std::fs::remove_file(&temp);
@@ -87,22 +89,26 @@ pub fn export_page(
     Ok(())
 }
 
-/// Encodes `image` into the file at `path` (errors as plain strings — the
-/// caller wraps them with the target path for the user).
-fn encode_to(image: &DynamicImage, path: &Path, format: ExportFormat) -> Result<(), String> {
+/// Encodes `page` into the file at `path` (errors as plain strings — the
+/// caller wraps them with the target path for the user), from its own pixels:
+/// a second copy of a big page could be too much.
+fn encode_to(mut page: RenderedPage, path: &Path, format: ExportFormat) -> Result<(), String> {
     let file = File::create(path).map_err(|error| error.to_string())?;
     let mut writer = BufWriter::new(file);
     match format {
-        ExportFormat::Png => image
-            .write_to(&mut writer, ImageFormat::Png)
+        ExportFormat::Png => PngEncoder::new(&mut writer)
+            .write_image(&page.pixels, page.width, page.height, ExtendedColorType::Rgba8)
             .map_err(|error| error.to_string())?,
         ExportFormat::Jpeg => {
             // JPEG carries no alpha; pages are opaque (white background is
             // painted at render time), so dropping the channel is lossless.
-            let encoder = JpegEncoder::new_with_quality(&mut writer, JPEG_QUALITY);
-            image
-                .to_rgb8()
-                .write_with_encoder(encoder)
+            let pixels = page.pixels.len() / 4;
+            for pixel in 0..pixels {
+                page.pixels.copy_within(pixel * 4..pixel * 4 + 3, pixel * 3);
+            }
+            page.pixels.truncate(pixels * 3);
+            JpegEncoder::new_with_quality(&mut writer, JPEG_QUALITY)
+                .write_image(&page.pixels, page.width, page.height, ExtendedColorType::Rgb8)
                 .map_err(|error| error.to_string())?;
         }
     }

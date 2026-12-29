@@ -2,7 +2,10 @@
 // keeps. Pictures only — the *digital* signatures of a document are the
 // separate "Signatures" panel in app.slint.
 
-import { Button, LineEdit, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Dialog, DialogText, Field, PushButton, ScrollBar } from "controls.slint";
 
 // One stored signature picture, prepared by Rust.
 export struct StampRow {
@@ -32,8 +35,8 @@ component StampEntry inherits Rectangle {
     }
 
     height: 92px;
-    background: #383838;
-    border-radius: 6px;
+    background: Theme.chrome;
+    border-radius: Theme.radius;
 
     HorizontalLayout {
         padding: 10px;
@@ -42,8 +45,8 @@ component StampEntry inherits Rectangle {
         // On white, the way it will look on a page.
         Rectangle {
             width: 150px;
-            background: white;
-            border-radius: 4px;
+            background: Theme.page;
+            border-radius: Theme.radius;
             clip: true;
             Image {
                 width: parent.width - 8px;
@@ -57,10 +60,11 @@ component StampEntry inherits Rectangle {
             alignment: center;
             spacing: 3px;
             horizontal-stretch: 1;
-            if root.mode == 2: name-input := LineEdit {
+            if root.mode == 2: name-input := Field {
+                label: @tr("Name");
                 text: root.stamp.name;
                 init => {
-                    self.focus();
+                    self.take-focus();
                     self.select-all();
                 }
                 accepted(text) => { root.rename(text); }
@@ -75,28 +79,29 @@ component StampEntry inherits Rectangle {
             }
             if root.mode != 2: Text {
                 text: root.stamp.name;
-                color: #f0f0f0;
-                font-size: 13px;
+                color: Theme.text;
+                font-size: Theme.text-size;
                 overflow: elide;
             }
             Text {
                 text: root.stamp.detail;
-                color: #a8a8a8;
-                font-size: 11px;
+                color: Theme.text-secondary;
+                font-size: Theme.small-text-size;
                 overflow: elide;
             }
             if root.stamp.warning != "": Text {
                 text: root.stamp.warning;
-                color: #ffb300;
-                font-size: 11px;
+                color: Theme.warning;
+                font-size: Theme.small-text-size;
                 wrap: word-wrap;
             }
         }
 
         if root.can-place && root.mode == 0: VerticalLayout {
             alignment: center;
-            Button {
-                text: "Place";
+            PushButton {
+                text: @tr("Place");
+                accessible-label: @tr("Place {}", root.stamp.name);
                 primary: true;
                 clicked => { root.place(); }
             }
@@ -105,30 +110,32 @@ component StampEntry inherits Rectangle {
         VerticalLayout {
             alignment: center;
             spacing: 4px;
-            if root.mode == 0: Button {
-                text: "Rename";
+            if root.mode == 0: PushButton {
+                text: @tr("Rename");
+                accessible-label: @tr("Rename {}", root.stamp.name);
                 clicked => { root.mode = 2; }
             }
-            if root.mode == 0: Button {
-                text: "Remove";
+            if root.mode == 0: PushButton {
+                text: @tr("Remove");
+                accessible-label: @tr("Remove {}", root.stamp.name);
                 clicked => {
                     root.focus-released();
                     root.mode = 1;
                 }
             }
-            if root.mode == 1: Button {
-                text: "Delete it";
+            if root.mode == 1: PushButton {
+                text: @tr("Delete it");
                 primary: true;
                 clicked => { root.remove(); }
             }
-            if root.mode == 1: Button {
-                text: "Keep";
+            if root.mode == 1: PushButton {
+                text: @tr("Keep");
                 clicked => { root.back-to-idle(); }
             }
             if root.mode == 2: Text {
-                text: "Enter to save\nEsc to cancel";
-                color: #a8a8a8;
-                font-size: 11px;
+                text: @tr("Enter to save\nEsc to cancel");
+                color: Theme.text-secondary;
+                font-size: Theme.small-text-size;
             }
         }
     }
@@ -146,80 +153,68 @@ export component StampLibrary inherits Rectangle {
     callback rename-submitted(string, string);
     callback focus-released();
     callback closed();
+    // Raised when the control with the keyboard has gone.
+    in property <int> focus-request;
+    changed focus-request => { dialog.enter(); }
 
-    background: #000000aa;
-
-    // Swallows clicks meant for the document behind.
-    TouchArea {}
-
-    Rectangle {
-        width: min(640px, root.width - 40px);
-        height: min(480px, root.height - 40px);
-        background: #2f2f2f;
-        border-radius: 8px;
-        border-width: 1px;
-        border-color: #555555;
+    dialog := Dialog {
+        icon: Icons.stamp;
+        title: @tr("Signature stamps");
+        panel-width: 640px;
+        panel-height: 480px;
 
         VerticalLayout {
-            padding: 20px;
+            vertical-stretch: 1;
             spacing: 12px;
 
-            Text {
-                text: "Signature stamps";
-                color: #f0f0f0;
-                font-size: 15px;
+            DialogText {
+                text: @tr("Pictures of your signature, stored only on this computer. A picture is not a digital signature: it does not prove who signed.");
+                tone: 1;
             }
 
-            Text {
-                text: "Pictures of your signature, stored only on this computer. A picture is not a digital signature: it does not prove who signed.";
-                color: #a8a8a8;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-
-            if root.stamps.length == 0: Text {
-                text: "No signatures yet. Add a PNG with a transparent background for the best result.";
-                color: #d0d0d0;
-                font-size: 13px;
-                wrap: word-wrap;
+            if root.stamps.length == 0: DialogText {
+                text: @tr("No stamps yet. Add a PNG with a transparent background for the best result.");
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 vertical-stretch: 1;
             }
 
-            if root.stamps.length > 0: ScrollView {
+            if root.stamps.length > 0: Rectangle {
                 vertical-stretch: 1;
-                VerticalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    padding-right: 14px;
-                    for stamp in root.stamps: StampEntry {
-                        stamp: stamp;
-                        can-place: root.can-place;
-                        place => { root.place-clicked(stamp.name); }
-                        remove => { root.remove-clicked(stamp.name); }
-                        rename(name) => { root.rename-submitted(stamp.name, name); }
-                        focus-released => { root.focus-released(); }
+                list := ScrollView {
+                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        padding-right: 14px;
+                        for stamp in root.stamps: StampEntry {
+                            stamp: stamp;
+                            can-place: root.can-place;
+                            place => { root.place-clicked(stamp.name); }
+                            remove => { root.remove-clicked(stamp.name); }
+                            rename(name) => { root.rename-submitted(stamp.name, name); }
+                            focus-released => { root.focus-released(); }
+                        }
                     }
+                }
+                ScrollBar {
+                    viewport-y <=> list.viewport-y;
+                    viewport-height: list.viewport-height;
+                    visible-height: list.visible-height;
                 }
             }
 
-            if root.message != "": Text {
-                text: root.message;
-                color: #d0d0d0;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
+            if root.message != "": DialogText { text: root.message; spoken: true; }
 
             HorizontalLayout {
                 spacing: 8px;
-                Button {
-                    text: "Add signature…";
+                PushButton {
+                    text: @tr("Add stamp…");
                     clicked => { root.add-clicked(); }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                Button {
-                    text: "Close";
+                PushButton {
+                    text: @tr("Close");
                     clicked => { root.closed(); }
                 }
             }

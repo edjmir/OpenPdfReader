@@ -1,0 +1,173 @@
+// Search, floating over the top right of the document while it is in use.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Field, ToolButton } from "controls.slint";
+
+export component SearchBar inherits Rectangle {
+    // The match in use, from 1; 0 without results.
+    in property <int> current;
+    in property <int> total;
+    // There are more matches than `total`.
+    in property <bool> capped;
+    // The search found nothing.
+    in property <bool> missed;
+    // Nothing while the field holds something not searched for yet.
+    property <string> status: input.text != root.submitted-query ? ""
+        : root.missed ? @tr("No results")
+        : root.current == 0 ? ""
+        : root.capped ? @tr("{} of {}+", root.current, root.total)
+        : @tr("{} of {}", root.current, root.total);
+    // Whether there are results to step through.
+    in property <bool> active;
+    in-out property <bool> match-case;
+    in-out property <bool> whole-words;
+    in-out property <bool> ignore-accents;
+    out property <bool> has-focus: input.has-focus;
+
+    callback submitted(string);
+    callback options-changed();
+    // Asks for the list of options, at that place of the window. True when
+    // the keyboard asked.
+    callback options-requested(length, length, bool);
+    in property <bool> options-open;
+    // Asks for what can be done with the match in use, at that place.
+    callback match-menu-requested(length, length);
+    callback cleared();
+    callback previous();
+    callback next();
+    callback closed();
+
+    // Whatever was searched before is selected, so typing replaces it.
+    public function take-focus() {
+        input.take-focus();
+        input.select-all();
+    }
+
+    // The query behind the results: while the field still holds it, Enter
+    // and the arrows step through the hits instead of searching again.
+    property <string> submitted-query;
+
+    function step(forward: bool) {
+        if (root.active && input.text == root.submitted-query) {
+            if (forward) { root.next(); } else { root.previous(); }
+        } else {
+            root.run();
+        }
+    }
+    function run() {
+        root.submitted-query = input.text;
+        root.submitted(input.text);
+    }
+    // 0 match case, 1 whole words, 2 ignore accents.
+    public function toggle-option(which: int) {
+        if (which == 0) {
+            root.match-case = !root.match-case;
+        } else if (which == 1) {
+            root.whole-words = !root.whole-words;
+        } else {
+            root.ignore-accents = !root.ignore-accents;
+        }
+        root.option-toggled();
+    }
+    // A changed option means other matches: search again right away.
+    function option-toggled() {
+        root.options-changed();
+        if (input.text != "") { root.run(); }
+    }
+    // Searches again what the field holds, when the bar is opened again.
+    public function resume() {
+        if (input.text != "" && !root.active) { root.run(); }
+    }
+
+    height: 44px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.control-border;
+    border-radius: Theme.popup-radius;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: Theme.shadow;
+    accessible-role: AccessibleRole.search;
+    accessible-label: @tr("Search");
+
+    TouchArea { scroll-event(event) => { return accept; } }
+
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 6px;
+
+        input := Field {
+            horizontal-stretch: 1;
+            min-width: 130px;
+            in-dialog: false;
+            placeholder: @tr("Search");
+            // Enter and Down step forwards, Shift+Enter and Up backwards.
+            key-pressed(event) => {
+                if (event.text == Key.Return) {
+                    root.step(!event.modifiers.shift);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.step(true);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.step(false);
+                    return accept;
+                }
+                if (root.active && (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift))) {
+                    root.match-menu-requested(input.absolute-position.x,
+                        input.absolute-position.y + input.height + 8px);
+                    return accept;
+                }
+                return reject;
+            }
+            edited(text) => {
+                if (text == "") { root.cleared(); }
+            }
+        }
+        Text {
+            text: root.status;
+            color: Theme.text;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            overflow: elide;
+            // Always the same, and so is the field's.
+            width: 108px;
+            accessible-role: AccessibleRole.text;
+            accessible-label: self.text;
+            accessible-live-region: polite;
+        }
+        ToolButton {
+            icon: Icons.chevron-up;
+            tip: @tr("Previous match (Shift+F3)");
+            enabled: root.active;
+            clicked => { root.previous(); }
+        }
+        ToolButton {
+            icon: Icons.chevron-down;
+            tip: @tr("Next match (F3)");
+            enabled: root.active;
+            clicked => { root.next(); }
+        }
+        options-button := ToolButton {
+            icon: Icons.case-sensitive;
+            tip: @tr("Search options");
+            opens-list: true;
+            list-open: root.options-open;
+            toggle: true;
+            active: root.match-case || root.whole-words || root.ignore-accents;
+            clicked => {
+                root.options-requested(self.absolute-position.x,
+                    self.absolute-position.y + self.height + 4px, self.has-focus);
+            }
+        }
+        ToolButton {
+            icon: Icons.x;
+            tip: @tr("Close search (Esc)");
+            clicked => { root.closed(); }
+        }
+    }
+}

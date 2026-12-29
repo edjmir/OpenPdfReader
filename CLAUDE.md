@@ -78,9 +78,9 @@ sudo dnf install gcc gcc-c++ make pkg-config \
 > bindgen at the resource dir explicitly (versioned path — remove that
 > workaround once clang is in).
 > Signature *validation* needs a Poppler crypto backend (NSS/GnuTLS —
-> present in the Fedora poppler-glib build). Only *generating* the signed
-> test fixture (`tests/corpus/generate_signed.sh`) needs `nss-tools`
-> (certutil/pk12util), not installed by default.
+> present in the Fedora poppler-glib build). The signed files of the corpus are
+> checked in; `tests/corpus/generate_signed.py` remakes them with `openssl` and
+> `qpdf` alone.
 
 ---
 
@@ -96,36 +96,49 @@ OpenPdfReader/
 ├── .cargo/config.toml         ← bindgen clang workaround (see system deps)
 ├── .forgejo/workflows/ci.yml  ← Forgejo Actions CI
 ├── assets/
-│   └── icons/                 ← App icons (SVG source of truth)
+│   └── icons/                 ← App icon; `lucide/` = interface icons (ISC, licence beside them)
 ├── docs/redesign/             ← Specification of Phase 17
+├── docs/screenshots/          ← The ones of the README (a made-up document)
 ├── docs/PACKAGING.md          ← Per-distro build + Flatpak sketch
 ├── packaging/                 ← openpdfreader.desktop
 ├── crates/
 │   ├── pdf-core/              ← Traits + shared types (no engine code here)
 │   │   └── src/{lib.rs, text_runs.rs}
 │   ├── pdf-render/            ← Poppler-backed reading/rendering
-│   │   └── src/{lib.rs, document.rs, renderer.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
+│   │   └── src/{lib.rs, document.rs, renderer.rs, memory.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
 │   ├── pdf-write/             ← lopdf/qpdf-backed manipulation
-│   │   └── src/{lib.rs, annotations.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
+│   │   └── src/{lib.rs, annotations.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, signatures.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
 │   ├── pdf-ocr/               ← Tesseract-backed recognition (leptess)
 │   │   └── src/lib.rs
 │   └── app/                   ← The Slint application
 │       ├── build.rs           ← Slint compilation
+│       ├── lang/es/LC_MESSAGES/app.po ← The Spanish of the interface
 │       ├── ui/
 │       │   ├── app.slint      ← Root UI component
-│       │   ├── toolbar.slint
+│       │   ├── main_bar.slint    ← Panel, open, undo, page, zoom, search
+│       │   ├── tool_rail.slint   ← The five tools
+│       │   ├── options_bar.slint ← Options of the tool or of the selection
+│       │   ├── search_bar.slint
+│       │   ├── menu.slint        ← Menu bar and lists, usable from the keyboard
+│       │   ├── notices.slint     ← Floating notices, progress strip
+│       │   ├── dialogs.slint     ← Properties, shortcuts, about, preferences
 │       │   ├── sidebar.slint
 │       │   ├── canvas.slint
 │       │   ├── organizer.slint
-│       │   ├── password_field.slint
+│       │   ├── theme.slint    ← Every colour and size (`Theme`)
+│       │   ├── icons.slint    ← The icon set (`Icons`, Lucide)
+│       │   ├── controls.slint ← Buttons, fields, swatches, tabs, dialogs
 │       │   ├── stamp_library.slint
-│       │   ├── font_picker.slint
-│       │   └── statusbar.slint
+│       │   ├── texts.slint       ← What Rust says (`Texts`)
+│       │   ├── language_names.slint ← Names of the OCR languages
+│       │   └── font_picker.slint
 │       └── src/
 │           ├── main.rs        ← Entry point, app init
 │           ├── app.rs         ← App state, top-level logic
 │           ├── bindings.rs    ← Slint ↔ Rust data bridge
-│           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs / search_settings.rs / signature_stamps.rs  ← Config-dir persistence
+│           ├── bindings/page_items.rs ← Annotations, images, boxes and stamps from the keyboard
+│           ├── texts.rs       ← Errors as sentences, access to `Texts`
+│           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs / search_settings.rs / interface_settings.rs / signature_stamps.rs  ← Config-dir persistence
 │           ├── text_fonts.rs     ← Installed fonts for text boxes, loaded lazily
 │           ├── text_looks.rs     ← Changing how words of a box look (pure)
 │           ├── text_draft.rs     ← The box being typed: words, looks, caret, undo (pure)
@@ -134,10 +147,13 @@ OpenPdfReader/
 │           ├── export.rs      ← Page export as PNG/JPEG
 │           ├── links.rs       ← Link previews (geometry), openable-URI rules, launching
 │           ├── render_worker.rs ← Background page rendering (own Poppler document, own thread)
+│           ├── background.rs ← Writing files off the UI thread
+│           ├── multiply.rs   ← Highlights multiplied into the page picture
 │           ├── print.rs       ← System print dialog (XDG portal) + spooling
+│           ├── accessibility_tests.rs ← Names, states, Tab and F6 order, single keys
 │           └── error.rs       ← Unified error types (thiserror)
 └── tests/
-    ├── corpus/                ← Hand-built reference PDFs (`generate.py`) only — see "Corpus licensing"
+    ├── corpus/                ← Hand-built reference PDFs (`generate.py`, `generate_signed.py`) only — see "Corpus licensing"
     └── golden/                ← Reserved for golden render images (**empty** — see Testing)
 ```
 
@@ -176,6 +192,7 @@ OpenPdfReader/
 ```toml
 # crates/app and engine crates — each dependency justified in its Cargo.toml
 slint = "1.17"               # UI toolkit
+i-slint-backend-testing = "=1.17.1"  # tests only: the controls as a screen reader gets them; keep at the version of slint
 slint-build = "1.17"         # build-dependency for .slint compilation
 rfd = "0.17"                 # native file dialogs (MIT; XDG portal + Wayland on Linux)
 dirs = "6"                   # app only: per-user config dir (recent files, bookmarks, OCR languages)
@@ -190,6 +207,7 @@ ttf-parser = "0.25.1"        # pdf-write only: reads system fonts (char→glyph,
 subsetter = { version = "0.2.6", default-features = false, features = ["variable-fonts"] }  # pdf-write only: subsets embedded fonts to the glyphs drawn (Typst's crate). `variable-fonts` cuts the bold out of a variable font; its crates were already in the lock
 image = "0.25"               # PNG/JPEG codecs (default-features off, png+jpeg only): encoding for page export in `app`, decoding for image replacement in `pdf-write`
 unicode-normalization = "0.1.25"  # pdf-render only: strips accents from a search query; already in the lock (net cost zero)
+sys-locale = "0.3.2"         # app only: the language of the system; already in the lock through Slint
 leptess = "0.14"             # Tesseract + Leptonica OCR bindings (MIT; verified 0.14.0, 2026-07-19)
 # qpdf                       # encryption via the qpdf *CLI* (subprocess, not a crate) — see two-engine note
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "print"] }  # app only, and only on cfg(unix): the system print dialog via org.freedesktop.portal.Print. default-features off drops its tokio default; "async-io" reuses the zbus stack Slint already links and the per-portal "print" feature compiles one interface — **net cost in the lock is ashpd itself and nothing else**
@@ -448,18 +466,31 @@ lost; never claim that the app "complies" with WCAG or ISO.
       menu plus a one-time notice; Preferences (Ctrl+,); three thumbnail sizes;
       "Reset pages" becomes "Restablecer orden y páginas…", with a confirmation.
       Work happens on the branch `rediseno-ui`.
-- [ ] **Step 1. Visual base** — `theme.slint`, SVG icons, reusable controls,
-      light and dark, automatic contrast test.
-- [ ] **Between 1 and 2: menu prototype (D5)** — confirm by *running* the app
-      that the menu cannot be opened from the keyboard, build a minimal one that
-      can (F10, arrows, Enter, Esc, shortcuts shown, not clipped, exposed to
-      Orca), check whether the current one is native on macOS and Windows, and
-      show the result before step 2.
-- [ ] **Step 2. Layout** — one main bar, tool rail, options bar, side panel.
-- [ ] **Step 3. Search bar, Organize, error prevention.**
-- [ ] **Step 4. Keyboard and accessibility** — covers Phase 16's tooltips,
-      shortcut list, keyboard pass and single-key switch.
-- [ ] **Step 5. Texts and sharpness** — `@tr()`, Spanish and English, HiDPI.
+- [x] **Step 1. Visual base** — done 2026-12-28 on `rediseno-ui`, see the
+      snapshot. `theme.slint`, SVG icons, reusable controls, light and dark,
+      automatic contrast test.
+- [x] **Between 1 and 2: menu (D5)** — the toolkit's menu cannot be opened from
+      the keyboard; ours can. Done 2026-12-28, see the snapshot.
+- [x] **Step 2. Layout** — done 2026-12-28 on `rediseno-ui`, see the snapshot.
+- [x] **Step 3. Search bar, Organize, error prevention** — done 2026-12-28 on
+      `rediseno-ui`, see the snapshot.
+- [x] **Step 4. Keyboard and accessibility** — done 2026-12-28 on `rediseno-ui`,
+      see the snapshot; the user tried it with Orca on 2026-12-29.
+- [x] **Step 5. Texts and sharpness** — done 2026-12-29 on `rediseno-ui`, see the
+      snapshot. Approved by the user the same day, with Orca, accents and a saved PDF
+      in another reader tried; then reviewed ("Final review") and merged into `main`.
+
+### After the redesign — the next projects
+In this order, set by the user on 2026-12-29. Each is a project of its own.
+- [ ] **a. Text of the document readable with Orca**, starting with one accessible
+      element per line. Pages are pictures today.
+- [ ] **b. A caret to select text with the keyboard** in the document. Today only a
+      search match can be marked without a mouse.
+- [ ] **c. Rasterize only what is visible** of a page, plus a margin, at high zoom.
+      Today a page is rasterized whole, up to 128 megapixels, and its neighbours up
+      to 32: an A0 plan stays under 1.5 GB but is stretched beyond some 300 %.
+      `render_region` / `render_into` already draw a part of a page.
+- [ ] **d. Try Windows and macOS.** Neither has been built or tested.
 
 ### Phase 14 — Advanced search
 Asked for by the user on 2026-12-28; the scope below is a proposal, to be
@@ -504,12 +535,12 @@ when the phase starts.
       the other settings. Needs one table of actions and keys in Rust as the
       source for the menu, the key handler, tooltips and the shortcut list;
       check first whether Slint can take a `keys` value built at run time.
-- [ ] **Tooltips** on the toolbar buttons, naming the action and its key.
-- [ ] **Shortcut list** — a panel with every shortcut, opened with "?" or F1.
-- [ ] **Keyboard and screen-reader pass** — reach every control without the
+- [x] **Tooltips** on the toolbar buttons, naming the action and its key.
+- [x] **Shortcut list** — a panel with every shortcut, opened with "?" or F1.
+- [x] **Keyboard and screen-reader pass** — reach every control without the
       mouse, visible focus, `accessible-label` on icon-only controls. Today only
       a few custom controls have labels.
-- [ ] *(Optional)* **Switch to turn single keys off**, for people who press
+- [x] **Switch to turn single keys off**, for people who press
       keys by accident or use voice input (WCAG 2.1.4).
 
 ### Later / deferred
@@ -538,8 +569,9 @@ text boxes and recolour markup) done 2026-11-16 — **Phase 10 is complete.
 Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
 **Phase 12 (signature stamps) was completed on 2026-12-28.**
-**Phase 13 (text box typography) was completed the same day.** Next is **Phase 17
-(interface redesign, urgent), starting with its audit**, then Phase 14
+**Phase 13 (text box typography) was completed the same day.** **Phase 17
+(interface redesign) was completed and approved on 2026-12-29.** Next, the list
+"After the redesign", in its order; then Phase 14
 (advanced search), Phase 15 (custom markup colours) and Phase 16 (usability). None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
@@ -925,7 +957,7 @@ fabricated words): find_text/select_text hit the layer at its boxes,
 specials escape, out-of-bounds fails clean.
 Known simplifications to revisit: rendering is synchronous on the UI thread
 (scrolling fast through heavy pages will hitch; candidate for async render
-jobs); no hidpi handling (multiply render scale by the window scale factor);
+jobs); (screen scale: handled since 2026-12-28, see `app::raster_scale`);
 fit scales derive from the *current* page, so mixed-size documents shift
 slightly when the anchor page changes.
 Git: `main` is pushed to a self-hosted **Forgejo** remote
@@ -1179,16 +1211,10 @@ detail, kind}` — kind 0/1/2 = valid(green)/warning(amber)/error(red);
 "valid signature but untrusted/self-signed cert" is the amber middle
 case, digest-mismatch/invalid are red. A toolbar **"🔏 Signatures (N)"**
 button (only when `has-signatures`) opens a read-only modal listing them;
-`refresh_signatures` runs in `install_document`. Test fixture:
-`tests/corpus/generate_signed.sh` (self-signed cert via openssl + NSS db +
-`pdfsig -add-signature`) makes `signed.pdf` — **needs `nss-tools`
-(`certutil`/`pk12util`), not installed here**, so it is not committed yet;
-the integration test (`signed.pdf` → signature Valid, certificate
-Unknown/UntrustedIssuer) skips until the fixture exists. The no-signature
-path is pinned against the plain corpus.
+`refresh_signatures` runs in `install_document`. The wording, the coverage and the
+fixtures are of 2026-12-29: see "Final review".
 **Phase 6 complete** except **creating** signatures (deferred by roadmap).
-Still open: register a Forgejo Runner to get CI green (its apt list needs
-`libnss3-tools` too if the signed fixture is generated in CI);
+Still open: register a Forgejo Runner to get CI green;
 Windows/macOS CI jobs.
 **Form filling / AcroForm** (done — first Phase 7 item): fill text,
 checkbox and choice fields and save a filled copy. **Both reading and
@@ -2259,7 +2285,7 @@ clicked (it vanishes when the pointer leaves the link, unlike Evince's
 popover); named actions (NextPage/PrevPage…), Launch and remote links are
 listed but not followed; a link lying on one of *our* annotations still wins a
 click (so such an annotation can't be picked by clicking where it overlaps the
-link); no HiDPI scaling of the preview; destinations on a `/Rotate 180` page
+link); destinations on a `/Rotate 180` page
 are mirrored. **The hover/click interaction was not exercised on screen by
 Claude** (no virtual display here): engine and logic are tested, the app was
 launched on the fixture and on the real deck, and the preview *content* for a
@@ -2438,9 +2464,157 @@ has corners only and keeps its proportions, opposite corner fixed. The gesture
 is `TextBoxMove` with a `handle`, worked out in `frame`: the view the box's text
 reads upright in, so it is right on a page turned since. `hover-kind` 4–7 are
 the handle cursors. One undo step per drag. Limits: a stamp already in the file,
-or a text box that cannot be rewritten here, has no handles; a text box has no
-way yet to be resized from the keyboard. Checked with simulated drags: new and
+or a text box that cannot be rewritten here, has no handles; (from the keyboard:
+see "Final review"). Checked with simulated drags: new and
 saved boxes, turned page, stamps, undo, save.
+**Visual base** (2026-12-28 — Phase 17, step 1; positions unchanged, that is
+step 2). **Rules, enforced by `crates/app/tests/interface.rs`:** literal colours
+only in `ui/theme.slint`; every new foreground/background pair goes into that
+test's contrast table; no Unicode character as an icon (arrows naming a key are
+fine). `Theme.dark` is derived from the lightness of the toolkit's text colour,
+because `Palette.color-scheme` may say "unknown"; the `page-*` tokens do not
+change with the theme, since they lie on paper.
+*Controls* (`controls.slint`): `ToolButton`, `PushButton`, `BadgeButton`,
+`Swatch`, `Tab` (all on `Pressable`), `Field` (replaces `LineEdit` and the old
+`PasswordField`), `Dialog`, `DialogText`, `CheckBox`, `DropDown`, `ScrollBar`.
+The last three replace the toolkit's, whose colours follow the desktop's accent
+and not `Theme`; only `ScrollView` / `ListView` remain, with their own bar
+hidden, and the menus, which D5 replaces. A `TextInput` must set its selection
+colours for the same reason. A click never takes the focus; Tab
+does, unless `focusable: false`, which **every control shown while a text box is
+typed must keep** until step 2 (D4). `tip` = name + shortcut, as tooltip and
+accessible name. The tooltip lies *above* the `TouchArea`, or never shows.
+*Palettes* reach the UI as `[PaletteColor {color, name}]`
+(`markup_settings::color_name`), and the active name is written.
+*Theme choice*: View ▸ Theme, `interface_settings.rs`, wired by
+`bindings::wire_theme`, apart from `AppState`.
+*Narrow windows*: labels turn into icons (`fit-labels` in `toolbar.slint`; it is
+*set* on width changes, a binding would loop through the layout). With the text
+controls the window still cannot go below about 1160 px: step 2 solves it.
+**Layout** (2026-12-28 — Phase 17, step 2; replaces every "toolbar", "row 2" and
+"status bar" of the snapshots above).
+*Commands*: menu, context menus, bars and rail all go through `run(id)` in
+`app.slint`; the menu lists there are the one table of titles and shortcuts, which
+the shortcut dialog also reads.
+*Menu* (`menu.slint`): F10 or Alt+letter opens it. Drawn by us on Linux;
+`native-menu` keeps the system's on macOS and Windows, **still to be tried
+there**. Slint has no menu role, so entries are announced as buttons: an accepted
+limitation. Orca was not tried.
+*Rules*: menu 32 px + main bar 44 px. No control of the bar or the rail may move
+with the tool. **The page never jumps**: the pages always start 40 px down
+(`inset` in `canvas.slint`), and the options bar covers that strip; Rust's canvas
+height is the visible one, without it. The options bar starts at the right of the side panel, which gives way (see step 3).
+The window's minimum is 900×480; below 1060 px the bar shows icons only.
+*Options bar*: shows the active tool's options, or those of the selected
+annotation (D3), whose markup kind can change too. *Typing box*: transparent,
+accent border; Tab goes to the options and back. It ends with Esc, a click
+outside (which only ends it: a new box needs another click, or a drag), another
+tool, or focus in another field (`typing-over`); then the document has the
+keyboard again. A box from the file is hidden while it is being edited.
+*Notices*: `window.notify(…)` vanishes, `window.notify_error(…)` stays and must
+say what to do. They never take the focus. Long tasks show in the bottom strip
+with Cancel; saving runs in `background.rs`: no Cancel, and closing waits for it. OCR, one page
+or all, always runs as the batch job; scanned documents get one notice each.
+*Side panel*: 180–400 px, F9; width, tab and visibility persist in
+`interface_settings.rs`.
+*Checking on screen*: the window ignores a size set before it is shown; change the
+preferred size instead.
+**Search bar, Organize, error prevention** (2026-12-28 — Phase 17, step 3).
+*Before it*: zoom percentages are for 96 dpi (1 pt = 96/72 px at 100 %), converted
+in one place, maximum 600 %. No page is rasterized above 128 megapixels, and
+neighbours of a page above 32 are reduced. Export and OCR still use 300 dpi whole.
+*Highlights* are multiplied into the page picture by `multiply.rs` (Slint has no
+blend modes); new ones carry `/BM /Multiply`. Search matches are still painted over.
+*Options bar*: drops the hint, then the colour's name, then the swatches, which
+become one button with a list. The panel's width is limited so that it fits.
+*Errors opening*: `error.rs::OpenFailure`; the notice names the file, its tooltip the
+path, and a missing recent file can be removed from the list there.
+*Search*: `search_bar.slint` reports the area it covers and the current match is
+scrolled, or the page lowered, clear of it. Its options are list 8.
+*Lists* (`lists` / `show-list` in `app.slint`): every pop-up list, context menus
+included, is a row there. `return-focus` says where the keyboard goes afterwards.
+*Organize*: `organizer_cursor` is the page with the keyboard, `organizer_anchor`
+where a Shift range starts. The cell width is `PageSize`, kept in
+`interface-settings`. "Move to…" takes the new position of the first page.
+*Undo in a notice* (`offer-undo`) goes away at the next edit (`edit-serial`), or it
+would undo something other than what it names.
+*Menu key / Shift+F10*: `context-by-key`; the thumbnail list is one Tab stop.
+*Limits*: dragging does not scroll the grid at its edges ("Move to…" reaches any
+page); after a save, the file is still reopened on the UI thread; Orca not tried.
+**Keyboard and accessibility** (2026-12-28 — Phase 17, step 4; replaces what the
+snapshots above say about `key-handler` having the focus).
+*Focus*: `key-handler` only hears the keys nobody used. The focus of the document
+is `page-keys`, or the page `cursor` of the grid in Organize. **Tab follows the
+order of the elements in the file**, which is why `content-area` is written
+options, tools, panel, document; `z` would change it. A hidden part must be
+`visible: false`, or Tab reaches it.
+*Zones* (`Zone` in `controls.slint`): F6 goes through main bar, options, tools,
+panel, document, search and notices, skipping what is not there. `enter()` puts
+the focus on a disabled scope: Slint then hands it to the next that takes it.
+*Coming back*: every control numbers itself when it gets the focus
+(`Keyboard.last`); `focus-document()` returns to that one if it still exists, or to
+the document. Do not replace a model that did not change (`changed_palette`,
+`refresh_form_widgets`): it destroys the control with the focus.
+*Dialogs*: `Keyboard.modal` keeps Tab inside; a control outside a dialog that is a
+`PushButton`, `CheckBox` or `Field` needs `in-dialog: false`.
+*Lists* (pages, contents, bookmarks) are one Tab stop, gone through with the arrows.
+*Shortcuts*: the menu tables and `other-keys` in `app.slint` feed the shortcut list;
+`also` is a second key, answered by the key handler. `single-keys` turns off the
+letters, F P / F W and + / -.
+*Tests*: `accessibility_tests.rs` finds the focus by its ring. It needs Slint's debug
+information, which `build.rs` asks for in debug builds, and `opt-level = 2` for
+`i-slint-core`. New controls are covered by themselves; new dialogs must be added.
+*Not possible without a mouse yet*: selecting any text but a search match, and
+resizing a text box.
+*Orca*: **it cannot read the text of the document** (pages are pictures, and Slint
+1.17 gives AccessKit no text runs). The user tests it; do not try to work around
+the permission that stopped Orca here.
+
+**Without a mouse, languages and sharpness** (2026-12-29 — Phase 17, step 5).
+*Keys on the page* (`item-key` in `app.slint`, `bindings/page_items.rs`): Alt+↓/↑ go
+through the annotations, or the images with their tool; Enter opens the options.
+With the Text or Stamp tool, Enter places one (`Arranging`), the arrows move it 4 pt,
+40 with Shift, and Esc ends. The panel's edge is a Tab stop.
+*Texts*: every one is English inside `@tr()`, Rust's included: those are functions of
+the global `Texts` (`ui/texts.slint`), called through `texts(&window)`. Whole sentences
+only, never joined pieces. The Spanish is `crates/app/lang/es/LC_MESSAGES/app.po`,
+built into the program by `build.rs`. **To add a text**: write it in `@tr()`, add its
+entry to the `.po`, one line per text (`msgctxt` only for `@tr("context" => …)`,
+`msgid_plural` for plurals), « » in Spanish. `tests/interface.rs` fails on a text
+without `@tr()`, one without Spanish, an entry nothing uses, or a repeated Alt letter.
+*Errors*: `texts::reason` turns an `AppError` into a sentence; the detail is logged.
+*Language*: `InterfaceSettings` (`sys-locale` gives the system's) and
+`select_bundled_translation`, which changes it at once; Rust then renews what it had
+already written (`renew_texts`). **A `for` over a list of `@tr()` texts makes its rows
+anew when the language changes, and the focus is lost**: loop over a number instead.
+Tests must choose English themselves, since Slint starts in the system's language.
+*Room*: Spanish is longer. Bars measure hidden copies of their buttons and give up
+words for icons (`page-words` in `options_bar.slint`). Dialogs do not scroll: each must
+fit in 900×480.
+*Sharpness*: at 100, 125, 150 and 200 % the page on screen is pixel for pixel what
+Poppler draws, with both `winit-femtovg` and `winit-software`.
+*Checking on screen*: only one window at a time has the system's focus, so simulated
+keys need a `WindowActiveChanged(true)` first when several run at once.
+
+**Final review** (2026-12-29 — Phase 17, before the merge).
+*Digital signatures*: `pdf_write::signature_coverage` says how much of the file each
+signature covers: `WholeFile` only if its `/ByteRange` leaves out nothing but its own
+`/Contents` (Poppler's `pdfsig` accepts more: `signed_gap.pdf`). Without that, "The
+document has not changed" is not said. **None is shown green**: whether a certificate
+was revoked can only be asked over the Internet (OCSP), which is off; turning it on is
+the user's decision, because it tells the issuer who opens the file. `texts.rs` puts
+the warning first. Poppler crashes when two threads validate at once, hence the lock
+in `pdf-render/signatures.rs`.
+*Typing*: Undo and Redo of the bar are the ones of the box being typed
+(`textbox-can-undo` / `-redo`); any change empties what could be redone.
+*Alt+Shift+arrows* resize what is selected (`resize_selected`), 8 pt at a time, by its
+right or bottom edge as seen.
+*Menu*: `letters` of a `MenuRow` are its single keys, shown after the shortcut.
+*Protect*: `LabeledField` keeps its name above. The permissions password is the
+owner's (`asked_encryption`, checked with qpdf). **Known gap: the protected copy
+leaves out filled forms, replaced text and replaced images that are not saved yet.**
+*The page does not jump* is now a test, at the start, middle and end.
+
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming

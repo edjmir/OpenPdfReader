@@ -3,7 +3,7 @@
 //! keeps the *view cache*: which pages are rendered at which scale.
 
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -19,25 +19,50 @@ use std::path::Path;
 use pdf_core::{Rotation, TextLook, TextRun};
 
 use crate::app::{
-    fit_in_view, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout,
-    PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, MAX_SEARCH_HITS,
-    ORGANIZER_CELL_WIDTH, PAGE_SPACING,
+    fit_in_view, is_text_box_click, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout, GridStep,
+    PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, clear_of_cover,
+    ORGANIZER_NUMBER_HEIGHT, ORGANIZER_SPACING, PAGE_SPACING, nearby_raster_scale, percent_of_scale, raster_scale, scale_for_width, scale_of_percent,
 };
-use crate::error::AppError;
+use crate::error::{AppError, OpenFailure};
 use crate::export;
-use crate::markup_settings::{palette, LINE_PALETTE, MARKUP_KINDS};
+use crate::interface_settings::{LanguageChoice, InterfaceSettings, PageSize, SidePanel, ThemeChoice};
+use crate::markup_settings::{color_name, palette, LINE_PALETTE, MARKUP_KINDS};
 use crate::signature_stamps;
 use crate::text_draft::{word_around, TextDraft};
+use crate::print::{PrintOutcome, Printed};
 use crate::text_fonts::{TextFonts, BUILT_IN_FONT_NAME};
-use crate::text_looks::{cleaned, font_name, restyled, CommonLook, LookChange};
+use crate::text_looks::{cleaned, font_name, restyled, CommonLook, Lack, LookChange};
 use crate::resize_handles::{handle_at, handles, resized_stamp, resized_text_box, Handle};
 use crate::stamp_geometry::{default_stamp_size, stamp_view_rect};
-use crate::render_worker::{RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
+use crate::multiply::Ink;
+use crate::render_worker::{Picture, RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
 use crate::{
-    AppWindow, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PageSlot, RecentEntry,
+    AppWindow, MenuKeys, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PagePatch, PageSlot, RecentEntry,
     SearchHighlight, SelectionRect, SignatureRow, StampRow, TextEditRect,
-    ResizeHandle,
+    CopyKind, PaletteColor, ResizeHandle, StampProblem, Texts,
 };
+
+use crate::texts::{ocr_reason, reason, texts};
+
+mod page_items;
+
+use page_items::{stop_arranging, wire_page_items, Arranging};
+
+/// What the app has to say. A notice goes away by itself; an error stays until
+/// it is closed, and should say what to do.
+trait Notices {
+    fn notify(&self, text: impl Into<slint::SharedString>);
+    fn notify_error(&self, text: impl Into<slint::SharedString>);
+}
+
+impl Notices for AppWindow {
+    fn notify(&self, text: impl Into<slint::SharedString>) {
+        self.invoke_show_notice(text.into());
+    }
+    fn notify_error(&self, text: impl Into<slint::SharedString>) {
+        self.invoke_show_error(text.into());
+    }
+}
 
 /// Shared application state. UI-thread only (Poppler objects are
 /// thread-affine), hence `Rc<RefCell>` rather than anything `Send`.
@@ -47,12 +72,20 @@ pub type SharedAppState = Rc<RefCell<AppState>>;
 /// out is evicted so memory stays bounded on large documents.
 const RENDER_MARGIN: usize = 2;
 
-/// Same, for thumbnails — they are cheap, so keep a wider band.
+/// The longest side, in pixels of the screen, that the software renderer can
+/// draw: it counts in 16 bits. (The one that uses the graphics card has no
+/// such limit.)
+const SOFTWARE_LONGEST_SIDE: f64 = 32_000.0;
+
+/// As [`RENDER_MARGIN`], for thumbnails: they are cheap, so keep a wider band.
 const THUMB_RENDER_MARGIN: usize = 8;
 
 /// Thumbnail width in logical pixels; each page gets its own scale so all
-/// thumbnails share this width. Must fit the sidebar width in `app.slint`.
-const THUMBNAIL_WIDTH: f64 = 120.0;
+/// thumbnails share this width. Must fit the narrowest side panel (`app.slint`).
+const THUMBNAIL_WIDTH: f64 = 140.0;
+
+/// Room under a thumbnail for its number.
+const THUMBNAIL_LABEL: f64 = 26.0;
 
 /// Relative scale change below which a resize does not trigger re-rendering
 /// (avoids redundant Poppler work during continuous window resizing).
@@ -91,9 +124,12 @@ struct BatchOcr {
     done: usize,
     /// Words staged so far, for the final status message.
     words: usize,
-    /// Pages that yielded nothing: vanished mid-batch, failed to render
-    /// or recognize, or contained no readable text.
+    /// Pages that yielded nothing: vanished mid-batch, or without readable
+    /// text, or failed.
     skipped: usize,
+    /// How many of those failed, and why the last one did.
+    failed: usize,
+    problem: slint::SharedString,
     /// Language spec snapshot — toggles mid-run apply to the next batch.
     spec: String,
     sender: mpsc::Sender<BatchOcrResult>,
@@ -121,6 +157,11 @@ struct RenderTracker {
     /// What each slot of the current layout shows, and at which scale.
     keys: Vec<SlotKey>,
     scale: f64,
+    /// Where pages of one layout are drawn at different resolutions (see
+    /// [`Self::adjust`]): the one each pending slot was asked at, and the
+    /// one of each picture on screen.
+    asked: HashMap<usize, f64>,
+    shown: HashMap<usize, f64>,
 }
 
 impl RenderTracker {
@@ -139,7 +180,7 @@ impl RenderTracker {
         let same_scale = scale == self.scale;
         // Where each page with a picture used to be. A page occupies one
         // slot per layout, so a key names at most one old slot.
-        let previous: std::collections::HashMap<SlotKey, usize> = self
+        let previous: HashMap<SlotKey, usize> = self
             .keys
             .iter()
             .enumerate()
@@ -165,6 +206,12 @@ impl RenderTracker {
         *rendered = kept_rendered;
         self.stale = stale;
         self.pending.clear();
+        self.asked.clear();
+        self.shown = sources
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, old)| Some((slot, *self.shown.get(old.as_ref()?)?)))
+            .collect();
         self.generation += 1;
         self.keys = keys;
         self.scale = scale;
@@ -206,14 +253,37 @@ impl RenderTracker {
         for slot in &evicted {
             rendered.remove(slot);
             self.stale.remove(slot);
+            self.shown.remove(slot);
         }
         (wanted, evicted)
     }
 
-    /// Whether an outcome for `slot` of layout `generation` is still wanted;
-    /// consumes the pending mark.
-    fn accept(&mut self, generation: u64, slot: usize) -> bool {
-        generation == self.generation && self.pending.remove(&slot)
+    /// Before [`Self::plan`], says at which scale each slot is wanted now:
+    /// pictures of another one become stand-ins, and requests for another
+    /// one are forgotten.
+    fn adjust(&mut self, rendered: &mut HashSet<usize>, scales: &HashMap<usize, f64>) {
+        for (slot, scale) in scales {
+            if self.pending.contains(slot) && self.asked.get(slot) != Some(scale) {
+                self.pending.remove(slot);
+            }
+            if self.shown.get(slot) != Some(scale) && rendered.remove(slot) {
+                self.stale.insert(*slot);
+            }
+        }
+        self.asked = scales.clone();
+    }
+
+    /// Whether an outcome for `slot` of layout `generation`, drawn at
+    /// `scale`, is still wanted; consumes the pending mark.
+    fn accept(&mut self, generation: u64, slot: usize, scale: f64) -> bool {
+        if generation != self.generation || self.asked.get(&slot).is_some_and(|asked| *asked != scale) {
+            return false;
+        }
+        if !self.pending.remove(&slot) {
+            return false;
+        }
+        self.shown.insert(slot, scale);
+        true
     }
 }
 
@@ -225,6 +295,8 @@ struct TextBoxDrag {
     /// Press and current pointer, in that page's view space (points).
     start: (f64, f64),
     end: (f64, f64),
+    /// The press finished another box.
+    closing: bool,
 }
 
 /// The text box being typed into, before it becomes a pending edit.
@@ -308,11 +380,15 @@ const MOVE_THRESHOLD: f64 = 3.0;
 struct ViewCache {
     /// Rasterizes pages off the UI thread (see `render_worker.rs`).
     worker: RenderWorker,
+    /// Whether pages are drawn without the graphics card.
+    software_renderer: bool,
     canvas_jobs: RenderTracker,
     thumb_jobs: RenderTracker,
     grid_jobs: RenderTracker,
     layout: PageLayout,
     scale: f64,
+    /// Screen pixels per logical one, as the layout was made for.
+    pixel_ratio: f64,
     rendered: HashSet<usize>,
     slots: Rc<VecModel<PageSlot>>,
     // Thumbnail column (zoom-independent; rebuilt only on document change).
@@ -334,6 +410,8 @@ struct ViewCache {
     stamp_drag: Option<TextBoxDrag>,
     /// Each placed picture as a UI image, found by identity.
     stamp_images: Vec<(Arc<pdf_core::StampPicture>, Image)>,
+    /// What the arrows are moving.
+    arranging: Option<Arranging>,
     // Links (Select tool): what the pointer rests on, where it was, the
     // timer that turns resting into a preview, the preview being rendered
     // (the serial tells a stale outcome from the current one), previews
@@ -343,13 +421,15 @@ struct ViewCache {
     link_preview_timer: Timer,
     link_preview_serial: u64,
     link_preview_pending: Option<(PreviewKey, String)>,
-    link_previews: std::collections::HashMap<PreviewKey, Image>,
+    link_previews: HashMap<PreviewKey, Image>,
     link_back: Vec<ViewAnchor>,
     link_forward: Vec<ViewAnchor>,
     // Active thumbnail-reorder drag: (dragged slot, insertion position).
     thumb_drag: Option<(usize, usize)>,
     // Running batch-OCR job, if any (None = idle; dropping it cancels).
     batch_ocr: Option<BatchOcr>,
+    /// Documents whose scanned pages have been announced.
+    ocr_offered: HashSet<std::path::PathBuf>,
     // Organizer grid (mirrors the thumbnail column: lazy-rendered cells,
     // display order). Rebuilt on entering the mode and on page-set edits.
     grid_layout: GridLayout,
@@ -362,7 +442,7 @@ struct ViewCache {
     // file the user picked (`None` = that file would not decode). Rebuilding
     // the overlay happens on every zoom and relayout, so the decode is
     // memoized rather than repeated. Cleared with the document.
-    preview_images: std::collections::HashMap<std::path::PathBuf, Option<Image>>,
+    preview_images: HashMap<std::path::PathBuf, Option<Image>>,
     // Annotations currently hidden in the rendering documents (this one and
     // the render thread's) — the preview of pending deletions. Compared
     // with the app state's list to find what to hide or show next.
@@ -400,6 +480,9 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         grid_jobs: RenderTracker::default(),
         layout: PageLayout::default(),
         scale: 1.0,
+        pixel_ratio: 1.0,
+        // It is the one that does not tell when it draws.
+        software_renderer: window.window().set_rendering_notifier(|_, _| {}).is_err(),
         rendered: HashSet::new(),
         slots,
         thumb_layout: PageLayout::default(),
@@ -411,6 +494,7 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         text_box_drag: None,
         text_box_editing: None,
         text_box_move: None,
+        arranging: None,
         stamp_drag: None,
         stamp_images: Vec::new(),
         link_hover: None,
@@ -418,12 +502,13 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         link_preview_timer: Timer::default(),
         link_preview_serial: 0,
         link_preview_pending: None,
-        link_previews: std::collections::HashMap::new(),
+        link_previews: HashMap::new(),
         link_back: Vec::new(),
         link_forward: Vec::new(),
         thumb_drag: None,
         batch_ocr: None,
-        preview_images: std::collections::HashMap::new(),
+        ocr_offered: HashSet::new(),
+        preview_images: HashMap::new(),
         hidden_annotations: HashSet::new(),
         grid_layout: GridLayout::default(),
         grid_rendered: HashSet::new(),
@@ -433,13 +518,23 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     }));
 
     let weak = window.as_weak();
+    let state_ready = state.clone();
     let cache_ready = cache.clone();
     window.on_render_ready(move || {
         if let Some(window) = weak.upgrade() {
-            deliver_renders(&window, &cache_ready);
+            deliver_renders(&window, &state_ready, &cache_ready);
         }
     });
 
+    window.global::<MenuKeys>().on_next_with_letter(|rows, from, letter| {
+        let titles: Vec<String> = rows.iter().map(|row| row.title.into()).collect();
+        next_with_letter(&titles, from, &letter)
+    });
+    window.global::<MenuKeys>().on_next_name_with_letter(|names, from, letter| {
+        let names: Vec<String> = names.iter().map(Into::into).collect();
+        next_with_letter(&names, from, &letter)
+    });
+    wire_properties(window, state.clone());
     wire_open_dialog(window, state.clone(), cache.clone());
     wire_navigation(window, state.clone(), cache.clone());
     wire_zoom(window, state.clone(), cache.clone());
@@ -463,9 +558,17 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     wire_text_edit(window, state.clone(), cache.clone());
     wire_image_edit(window, state.clone(), cache.clone());
     wire_print(window, state.clone(), cache.clone());
+    let weak = window.as_weak();
+    let (state_texts, cache_texts) = (state.clone(), cache.clone());
+    window.on_texts_changed(move || {
+        if let Some(window) = weak.upgrade() {
+            renew_texts(&window, &state_texts, &cache_texts);
+        }
+    });
+    wire_page_items(window, state.clone(), cache.clone());
     wire_text_boxes(window, state.clone(), cache.clone());
     wire_links(window, state.clone(), cache.clone());
-    wire_close(window, state.clone());
+    wire_close(window, state.clone(), cache.clone());
     wire_redo(window, state.clone(), cache.clone());
     wire_export(window, state.clone());
     wire_presentation(window, state.clone(), cache.clone());
@@ -486,6 +589,21 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     }
 }
 
+/// The next menu row after `from` (-1: none yet), going round, whose title
+/// starts with `letter`; -1 when there is none.
+fn next_with_letter(titles: &[String], from: i32, letter: &str) -> i32 {
+    let letter = letter.to_lowercase();
+    if letter.trim().is_empty() {
+        return -1;
+    }
+    let start = usize::try_from(from + 1).unwrap_or(0);
+    (0..titles.len())
+        .map(|step| (start + step) % titles.len())
+        .find(|&index| titles[index].to_lowercase().starts_with(&letter))
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(-1)
+}
+
 fn wire_recent_files(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
     let weak = window.as_weak();
     let state_open = state.clone();
@@ -502,38 +620,24 @@ fn wire_recent_files(window: &AppWindow, state: SharedAppState, cache: SharedVie
         else {
             return;
         };
-        if path.exists() {
-            open_document_at(&window, &state_open, &cache, &path);
-            return;
-        }
-        // The file is gone (deleted, moved, unmounted drive): tell the
-        // user and drop the stale entry instead of failing into the
-        // status bar.
-        state_open.borrow_mut().remove_recent(&path);
-        refresh_recent_files(&window, &state_open);
-        let dialog = async move {
-            rfd::AsyncMessageDialog::new()
-                .set_level(rfd::MessageLevel::Warning)
-                .set_title("File not found")
-                .set_description(format!(
-                    "{}\n\nThe file no longer exists (deleted, moved or on an \
-                     unavailable drive). It was removed from the recent files list.",
-                    path.display()
-                ))
-                .show()
-                .await;
-        };
-        if let Err(error) = slint::spawn_local(dialog) {
-            eprintln!("failed to spawn message dialog task: {error}");
-        }
+        open_document_at(&window, &state_open, &cache, &path);
+    });
+
+    // Offered with the error when a recent file is no longer there.
+    let weak = window.as_weak();
+    let state_forget = state.clone();
+    window.on_forget_recent(move |path| {
+        let Some(window) = weak.upgrade() else { return };
+        state_forget.borrow_mut().remove_recent(Path::new(path.as_str()));
+        refresh_recent_files(&window, &state_forget);
     });
 
     // Hover 📌 on a recent row: pin it to the top of the list / unpin.
     let weak = window.as_weak();
     window.on_recent_pin_toggled(move |index| {
-        let Some(window) = weak.upgrade() else { return };
+        let Some(window) = weak.upgrade() else { return index };
         if index < 0 {
-            return;
+            return index;
         }
         let Some(path) = state
             .borrow()
@@ -541,10 +645,12 @@ fn wire_recent_files(window: &AppWindow, state: SharedAppState, cache: SharedVie
             .get(index as usize)
             .map(|entry| entry.path.clone())
         else {
-            return;
+            return index;
         };
         state.borrow_mut().toggle_recent_pin(&path);
         refresh_recent_files(&window, &state);
+        let moved = state.borrow().recent_files().iter().position(|entry| entry.path == path);
+        moved.and_then(|position| i32::try_from(position).ok()).unwrap_or(-1)
     });
 }
 
@@ -557,8 +663,25 @@ fn open_document_at(window: &AppWindow, state: &SharedAppState, cache: &SharedVi
         Err(AppError::Pdf(pdf_core::PdfError::PasswordRequired)) => {
             prompt_for_password(window, state, path, false);
         }
-        Err(error) => window.set_status_text(error.to_string().into()),
+        Err(error) => show_open_error(window, state, path, &error),
     }
+}
+
+/// Says that `path` did not open, and why. The recent list keeps it: a drive
+/// may only be unplugged, so forgetting it is the user's choice.
+fn show_open_error(window: &AppWindow, state: &SharedAppState, path: &Path, error: &AppError) {
+    let recent = state.borrow().recent_files().iter().any(|entry| entry.path == path);
+    let reason = match error.open_failure() {
+        OpenFailure::Missing => 0,
+        OpenFailure::Unreadable => 1,
+        OpenFailure::Forbidden => 2,
+    };
+    window.invoke_show_open_error(
+        reason,
+        file_name_of(path).into(),
+        path.display().to_string().into(),
+        recent,
+    );
 }
 
 /// Retries opening the pending encrypted document with `password`; on a
@@ -586,7 +709,7 @@ fn open_document_with_password(
         Err(error) => {
             window.set_password_prompt(false);
             state.borrow_mut().set_password_pending(None);
-            window.set_status_text(error.to_string().into());
+            show_open_error(window, state, &path, &error);
         }
     }
 }
@@ -614,6 +737,8 @@ fn install_document(
     cache: &SharedViewCache,
     document: Document,
 ) {
+    window.invoke_clear_open_error();
+    window.set_page_lowered(0.0);
     // A new document always starts in the regular reading view.
     if window.get_presentation() {
         window.set_presentation(false);
@@ -658,7 +783,6 @@ fn install_document(
     state.borrow_mut().set_document(document);
     window.set_scroll_y(0.0);
     window.set_thumbs_scroll_y(0.0);
-    window.set_sidebar_tab(0);
     refresh_view(window, state, cache);
     refresh_thumbnails(window, state, cache);
     refresh_outline(window, state);
@@ -666,6 +790,10 @@ fn install_document(
     refresh_recent_files(window, state);
     refresh_batch_ui(window, state, cache);
     refresh_signatures(window, state);
+    window.notify("");
+    window.notify_error("");
+    window.invoke_offer_back(0);
+    offer_ocr(window, state, cache);
 
     // List the form fields (positions + values) once, so the in-canvas
     // widgets can be built; overlay geometry is rebuilt with the view.
@@ -709,6 +837,22 @@ fn install_document(
     refresh_annotation_selection(window, state, cache);
 }
 
+/// Tells, once per document, that some pages are pictures of text.
+fn offer_ocr(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let state_ref = state.borrow();
+    let offer = match state_ref.document() {
+        Some(document) if document.image_only_count() > 0 => {
+            cache
+                .borrow_mut()
+                .ocr_offered
+                .insert(document.path().to_path_buf())
+                .then(|| texts(window).invoke_scanned_pages(document.image_only_count() as i32))
+        }
+        _ => None,
+    };
+    window.set_ocr_notice(offer.unwrap_or_default());
+}
+
 /// Brings the rendering documents in line with the pending deletions: an
 /// annotation marked for removal is hidden (in this thread's document and
 /// the render thread's), one whose removal was undone is shown again, and
@@ -720,8 +864,14 @@ fn sync_hidden_annotations(state: &SharedAppState, cache: &SharedViewCache) -> b
     let Some(document) = state_ref.document() else {
         return false;
     };
-    let wanted: HashSet<pdf_core::AnnotationId> =
+    let mut wanted: HashSet<pdf_core::AnnotationId> =
         state_ref.pending_deleted_annotations().iter().copied().collect();
+    // The box being typed again stands in for the one in the file.
+    if let Some(TextBoxDraft { replaces: Some(AnnotationTarget::Existing(id)), .. }) =
+        &cache.borrow().text_box_editing
+    {
+        wanted.insert(*id);
+    }
     let mut cache_ref = cache.borrow_mut();
     let cache_ref = &mut *cache_ref;
     if wanted == cache_ref.hidden_annotations {
@@ -782,9 +932,6 @@ fn pick_annotation_at(window: &AppWindow, state: &SharedAppState, cache: &Shared
     };
     if changed {
         refresh_annotation_selection(window, state, cache);
-        if state.borrow().selected_annotation().is_some() {
-            window.set_status_text("Annotation selected — press Delete to remove it".into());
-        }
     }
 }
 
@@ -845,12 +992,14 @@ fn refresh_annotation_selection(window: &AppWindow, state: &SharedAppState, cach
         Some(pdf_core::AnnotationKind::Stamp) => (0, Vec::new(), -1),
         None => (0, Vec::new(), -1),
     };
-    let swatches: Vec<slint::Color> = swatches
-        .iter()
-        .map(|color| slint::Color::from_rgb_u8(color.r, color.g, color.b))
-        .collect();
+    if let Some(pdf_core::AnnotationKind::Markup(markup_kind)) = kind {
+        let index = MARKUP_KINDS.iter().position(|&known| known == markup_kind).unwrap_or(0);
+        window.set_annotation_markup_kind(i32::try_from(index).unwrap_or(0));
+    }
     window.set_annotation_kind(kind_index);
-    window.set_annotation_palette(ModelRc::from(Rc::new(VecModel::from(swatches))));
+    if let Some(palette) = changed_palette(window, &window.get_annotation_palette(), &swatches) {
+        window.set_annotation_palette(palette);
+    }
     window.set_annotation_color_index(color_index);
     let resize_handles: Vec<ResizeHandle> = resizable_annotation(&state_ref, &cache_ref)
         .map(|(rect, corners_only)| handles(rect, corners_only))
@@ -861,11 +1010,20 @@ fn refresh_annotation_selection(window: &AppWindow, state: &SharedAppState, cach
             y: y as f32,
         })
         .collect();
+    let resize_handles_empty = resize_handles.is_empty();
     window.set_resize_handles(ModelRc::from(Rc::new(VecModel::from(resize_handles))));
+    window.set_annotation_movable(!resize_handles_empty);
     window.set_annotation_selected(!rects.is_empty());
+    if rects.is_empty() {
+        window.set_selected_item("".into());
+    }
+    window.set_annotation_bounds(bounds_of(&rects));
     window.set_annotation_selection(ModelRc::from(Rc::new(VecModel::from(rects))));
     drop(state_ref);
     drop(cache_ref);
+    if !window.get_annotation_selected() && matches!(cache.borrow().arranging, Some(Arranging::Selected { .. })) {
+        stop_arranging(window, cache);
+    }
     // The text controls show the selected box's size and colour.
     refresh_text_box_settings(window, state, cache);
 }
@@ -922,9 +1080,7 @@ fn text_box_move_pressed(window: &AppWindow, state: &SharedAppState, cache: &Sha
             })
     };
     if armed.is_none() {
-        window.set_status_text(
-            "This text box uses a font or characters that cannot be written on this computer: it can be deleted, not moved or edited".into(),
-        );
+        window.notify(texts(window).invoke_fixed_text_box());
     }
     cache.borrow_mut().text_box_move = armed;
     state.borrow_mut().clear_selection();
@@ -1109,9 +1265,7 @@ fn reedit_selected_text_box(window: &AppWindow, state: &SharedAppState, cache: &
         }
         let Some(free_text) = state_ref.free_text_of(target) else {
             drop(state_ref);
-            window.set_status_text(
-                "This text box uses a font or characters that cannot be written on this computer: it can be deleted, not moved or edited".into(),
-            );
+            window.notify(texts(window).invoke_fixed_text_box());
             return;
         };
         let Some(page_size) = state_ref
@@ -1138,9 +1292,9 @@ fn reedit_selected_text_box(window: &AppWindow, state: &SharedAppState, cache: &
     cache.borrow_mut().text_box_move = None;
     state.borrow_mut().clear_annotation_selection();
     refresh_annotation_selection(window, state, cache);
-    // Rebuilds the overlay without the box being edited and places the
-    // typing box over it.
-    rebuild_free_text_overlay(window, state, cache);
+    // Hides the box being edited, wherever it is, and places the typing box
+    // over it.
+    refresh_view(window, state, cache);
 }
 
 /// Rebuilds the signatures panel model + toolbar indicator from the open
@@ -1149,39 +1303,19 @@ fn refresh_signatures(window: &AppWindow, state: &SharedAppState) {
     let rows: Vec<SignatureRow> = state
         .borrow()
         .document()
-        .map(|document| document.signatures().iter().map(signature_row).collect())
+        .map(|document| {
+            document.signatures().iter().map(|signature| signature_row(&texts(window), signature)).collect()
+        })
         .unwrap_or_default();
     window.set_has_signatures(!rows.is_empty());
     window.set_signatures(ModelRc::from(Rc::new(VecModel::from(rows))));
 }
 
 /// Formats one validated signature for the panel: a signer line, a
-/// human-readable status with a severity `kind` (0 ok / 1 warning / 2
+/// human-readable status with a severity `kind` (1 warning / 2
 /// error), and a details line (signing time, issuer, expiry).
-fn signature_row(signature: &pdf_core::SignatureField) -> SignatureRow {
-    use pdf_core::{CertificateStatus as Cert, SignatureStatus as Sig};
-
-    let (status, kind) = match signature.signature_status {
-        Sig::Valid => match signature.certificate_status {
-            Cert::Trusted => ("Valid signature".to_owned(), 0),
-            Cert::UnknownIssuer | Cert::UntrustedIssuer => (
-                "Valid, but the signer's certificate is not trusted".to_owned(),
-                1,
-            ),
-            Cert::Expired => ("Valid, but the certificate has expired".to_owned(), 1),
-            Cert::Revoked => ("Valid, but the certificate was revoked".to_owned(), 2),
-            _ => ("Valid signature (certificate not verified)".to_owned(), 1),
-        },
-        Sig::DigestMismatch => ("The document was modified after signing".to_owned(), 2),
-        Sig::Invalid => ("Invalid signature".to_owned(), 2),
-        Sig::DecodingError | Sig::GenericError => {
-            ("The signature could not be verified".to_owned(), 2)
-        }
-        Sig::NotVerified => ("Not verified (no signature backend available)".to_owned(), 1),
-        Sig::NotFound => ("No signature data".to_owned(), 1),
-        Sig::Unknown => ("Unknown signature status".to_owned(), 1),
-    };
-
+fn signature_row(texts: &Texts, signature: &pdf_core::SignatureField) -> SignatureRow {
+    let (status, kind) = crate::texts::signature_status(texts, signature);
     let signer = signature
         .signer_name
         .clone()
@@ -1191,11 +1325,11 @@ fn signature_row(signature: &pdf_core::SignatureField) -> SignatureRow {
                 .as_ref()
                 .and_then(|cert| cert.subject_common_name.clone())
         })
-        .unwrap_or_else(|| "Unknown signer".to_owned());
+        .unwrap_or_else(|| texts.invoke_unknown_signer().into());
 
-    let mut details = Vec::new();
+    let mut details: Vec<String> = Vec::new();
     if let Some(signed_at) = &signature.signed_at {
-        details.push(format!("Signed {signed_at}"));
+        details.push(texts.invoke_signed_at(signed_at.into()).into());
     }
     if let Some(cert) = &signature.certificate {
         if let Some(issuer) = cert
@@ -1203,16 +1337,16 @@ fn signature_row(signature: &pdf_core::SignatureField) -> SignatureRow {
             .as_ref()
             .or(cert.issuer_organization.as_ref())
         {
-            details.push(format!("Issuer: {issuer}"));
+            details.push(texts.invoke_issued_by(issuer.into()).into());
         }
         if let Some(expires) = &cert.expires {
-            details.push(format!("Expires {expires}"));
+            details.push(texts.invoke_expires(expires.into()).into());
         }
     }
 
     SignatureRow {
         signer: signer.into(),
-        status: status.into(),
+        status,
         detail: details.join("  ·  ").into(),
         kind,
     }
@@ -1254,7 +1388,7 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: Share
                 window.invoke_stamps_closed();
                 select_tool(&window, &state_place, &cache_place, Tool::Stamp);
             }
-            Err(error) => window.set_stamps_message(error.into()),
+            Err(error) => window.set_stamps_message(reason(&texts(&window), &error)),
         }
     });
 
@@ -1309,8 +1443,8 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: Share
             }
         }
         window.set_stamps_message(match result {
-            Ok(()) => format!("Removed “{name}”.").into(),
-            Err(error) => error.to_string().into(),
+            Ok(()) => texts(&window).invoke_stamp_removed(name),
+            Err(error) => reason(&texts(&window), &error),
         });
         refresh_signature_stamps(&window, &state_remove);
         window.invoke_focus_document();
@@ -1333,16 +1467,16 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: Share
                     refresh_active_stamp(&window, &state_rename, &cache_rename);
                 }
                 let message = if renamed == name.as_str() {
-                    String::new()
+                    slint::SharedString::default()
                 } else {
-                    format!("Renamed “{name}” to “{renamed}”.")
+                    texts(&window).invoke_stamp_renamed(name, renamed.into())
                 };
-                window.set_stamps_message(message.into());
+                window.set_stamps_message(message);
                 refresh_signature_stamps(&window, &state_rename);
                 window.invoke_focus_document();
             }
             // The row keeps what was typed, to be corrected.
-            Err(error) => window.set_stamps_message(error.to_string().into()),
+            Err(error) => window.set_stamps_message(reason(&texts(&window), &error)),
         }
     });
 
@@ -1351,9 +1485,11 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: Share
         let weak = weak.clone();
         let state = state.clone();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let picked = rfd::AsyncFileDialog::new()
-                .set_title("Choose a picture of your signature")
-                .add_filter("Images", &["png", "jpg", "jpeg"])
+                .set_title(words.invoke_signature_title())
+                .add_filter(words.invoke_image_files(), &["png", "jpg", "jpeg"])
                 .pick_file()
                 .await;
             let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
@@ -1361,8 +1497,8 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: Share
             };
             let result = state.borrow_mut().signature_stamps_mut().add(picked.path());
             window.set_stamps_message(match result {
-                Ok(name) => format!("Added “{name}”.").into(),
-                Err(error) => error.to_string().into(),
+                Ok(name) => texts(&window).invoke_stamp_added(name.into()),
+                Err(error) => reason(&texts(&window), &error),
             });
             // Closed while the file dialog was up: nothing to redraw.
             if window.get_stamps_prompt() {
@@ -1384,7 +1520,8 @@ fn choose_stamp(
     state: &SharedAppState,
     cache: &SharedViewCache,
     name: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
+    let failed = |problem| AppError::Stamp { name: name.to_owned(), problem };
     let path = state
         .borrow()
         .signature_stamps()
@@ -1392,12 +1529,12 @@ fn choose_stamp(
         .iter()
         .find(|stamp| stamp.name == name)
         .map(|stamp| stamp.path.clone())
-        .ok_or_else(|| format!("“{name}” is no longer in the library"))?;
+        .ok_or_else(|| failed(StampProblem::Gone))?;
     let picture = signature_stamps::load_picture(&path)
-        .map_err(|error| format!("Could not read “{name}”: {error}"))?
+        .map_err(|_| failed(StampProblem::Unreadable))?
         .to_rgba8();
     if picture.width() == 0 || picture.height() == 0 {
-        return Err(format!("“{name}” is empty"));
+        return Err(failed(StampProblem::Empty));
     }
     let active = ActiveStamp {
         name: name.to_owned(),
@@ -1508,6 +1645,7 @@ fn stamp_pressed(window: &AppWindow, state: &SharedAppState, cache: &SharedViewC
             position,
             start: point,
             end: point,
+            closing: false,
         });
         cache_ref.text_box_move = grabbed;
     }
@@ -1538,7 +1676,7 @@ fn stamp_released(window: &AppWindow, state: &SharedAppState, cache: &SharedView
     rebuild_stamp_overlay(window, state, cache);
     refresh_annotation_selection(window, state, cache);
     refresh_edit_state(window, state);
-    window.set_status_text("Signature placed — drag it to move it, Delete removes it".into());
+    window.notify(texts(window).invoke_stamp_placed());
 }
 
 /// The stamp the current drag would place.
@@ -1604,6 +1742,7 @@ fn rebuild_stamp_overlay(window: &AppWindow, state: &SharedAppState, cache: &Sha
 
 /// Rebuilds the library's rows, decoding each picture into a small preview.
 fn refresh_signature_stamps(window: &AppWindow, state: &SharedAppState) {
+    let words = texts(window);
     let rows: Vec<StampRow> = state
         .borrow()
         .signature_stamps()
@@ -1614,18 +1753,18 @@ fn refresh_signature_stamps(window: &AppWindow, state: &SharedAppState) {
             let picture = match signature_stamps::load_picture(&stamp.path) {
                 Ok(picture) => picture,
                 // Still listed, so that it can be removed.
-                Err(error) => {
+                Err(_) => {
                     return StampRow {
                         name,
-                        warning: format!("Cannot be read: {error}").into(),
+                        warning: words.invoke_stamp_problem(StampProblem::Unreadable, stamp.name.as_str().into()),
                         ..StampRow::default()
                     }
                 }
             };
             let warning = if signature_stamps::has_transparency(&picture) {
-                ""
+                slint::SharedString::default()
             } else {
-                "No transparent background: it will cover what is under it."
+                words.invoke_stamp_opaque()
             };
             let preview = if picture.width().max(picture.height()) > STAMP_PREVIEW_SIZE {
                 picture.thumbnail(STAMP_PREVIEW_SIZE, STAMP_PREVIEW_SIZE)
@@ -1635,8 +1774,8 @@ fn refresh_signature_stamps(window: &AppWindow, state: &SharedAppState) {
             .to_rgba8();
             StampRow {
                 name,
-                detail: format!("{} × {} pixels", picture.width(), picture.height()).into(),
-                warning: warning.into(),
+                detail: words.invoke_stamp_size(picture.width() as i32, picture.height() as i32),
+                warning,
                 preview: Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
                     preview.as_raw(),
                     preview.width(),
@@ -1674,8 +1813,28 @@ fn refresh_form_widgets(window: &AppWindow, state: &SharedAppState, cache: &Shar
             .collect(),
         None => Vec::new(),
     };
+    // The same fields are changed in place, for the one with the keyboard to
+    // keep it.
+    let shown = window.get_form_widgets();
+    let same = shown.row_count() == widgets.len()
+        && shown.iter().zip(&widgets).all(|(old, new)| {
+            old.name == new.name
+                && old.kind == new.kind
+                && old.on_state == new.on_state
+                && old.options.iter().eq(new.options.iter())
+        });
+    if same {
+        for (index, (old, mut new)) in shown.iter().zip(widgets).enumerate() {
+            // Equal, but another model.
+            new.options = old.options.clone();
+            if new != old {
+                shown.set_row_data(index, new);
+            }
+        }
+        return;
+    }
     window.set_form_widgets(ModelRc::from(Rc::new(VecModel::from(widgets))));
-    // The rebuilt fields start unfocused, and the ones they replace can no
+    // The new fields start unfocused, and the ones they replace can no
     // longer report losing the focus.
     window.set_form_text_focused(false);
 }
@@ -1691,6 +1850,7 @@ fn form_widget(
 ) -> FormWidget {
     let mut widget = FormWidget {
         name: field.name.as_str().into(),
+        label: field.label.as_str().into(),
         x: (placement.x + rect.x * scale) as f32,
         y: (placement.y + rect.y * scale) as f32,
         width: (rect.width * scale) as f32,
@@ -1861,7 +2021,7 @@ fn wire_password(window: &AppWindow, state: SharedAppState, cache: SharedViewCac
         });
         state.borrow_mut().set_password_pending(None);
         if let Some(name) = name {
-            window.set_status_text(format!("Opening {name} was cancelled").into());
+            window.notify(texts(&window).invoke_opening_cancelled(name.into()));
         }
     });
 }
@@ -1873,12 +2033,7 @@ fn refresh_recent_files(window: &AppWindow, state: &SharedAppState) {
         .recent_files()
         .iter()
         .map(|entry| RecentEntry {
-            name: entry
-                .path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Untitled".to_owned())
-                .into(),
+            name: file_name_of(&entry.path).into(),
             path: entry.path.display().to_string().into(),
             pinned: entry.pinned,
         })
@@ -1915,10 +2070,10 @@ fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
                 if count > 0 {
                     scroll_to_current_hit(&window, &state_run, &cache_run);
                 } else if !query.is_empty() {
-                    window.set_search_status("0 hits".into());
+                    window.set_search_missed(true);
                 }
             }
-            Err(error) => window.set_status_text(error.to_string().into()),
+            Err(error) => window.notify_error(texts(&window).invoke_not_searched(reason(&texts(&window), &error))),
         }
     });
 
@@ -1928,7 +2083,20 @@ fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
     window.on_search_cleared(move || {
         let Some(window) = weak.upgrade() else { return };
         state_clear.borrow_mut().clear_search();
+        window.set_page_lowered(0.0);
         rebuild_search_highlights(&window, &state_clear, &cache_clear);
+    });
+
+    let weak = window.as_weak();
+    let state_pick = state.clone();
+    let cache_pick = cache.clone();
+    window.on_search_match_picked(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let picked = state_pick.borrow_mut().select_current_hit();
+        if let Err(error) = picked {
+            window.notify_error(texts(&window).invoke_not_selected(reason(&texts(&window), &error)));
+        }
+        rebuild_selection_overlay(&window, &state_pick, &cache_pick);
     });
 
     let weak = window.as_weak();
@@ -1938,6 +2106,7 @@ fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
         let Some(window) = weak.upgrade() else { return };
         if state_next.borrow_mut().go_to_next_hit().is_some() {
             rebuild_search_highlights(&window, &state_next, &cache_next);
+            rebuild_selection_overlay(&window, &state_next, &cache_next);
             scroll_to_current_hit(&window, &state_next, &cache_next);
         }
     });
@@ -1947,6 +2116,7 @@ fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
         let Some(window) = weak.upgrade() else { return };
         if state.borrow_mut().go_to_previous_hit().is_some() {
             rebuild_search_highlights(&window, &state, &cache);
+            rebuild_selection_overlay(&window, &state, &cache);
             scroll_to_current_hit(&window, &state, &cache);
         }
     });
@@ -1961,9 +2131,11 @@ fn wire_open_dialog(window: &AppWindow, state: SharedAppState, cache: SharedView
         // The async dialog keeps the Slint event loop responsive; the future
         // runs on the UI thread, so no synchronization is needed.
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let picked = rfd::AsyncFileDialog::new()
-                .set_title("Open PDF")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_open_title())
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .pick_file()
                 .await;
             let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
@@ -2000,6 +2172,22 @@ fn wire_navigation(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         }
     });
 
+    let weak = window.as_weak();
+    let state_typed = state.clone();
+    let cache_typed = cache.clone();
+    window.on_page_entered(move |text| {
+        let Some(window) = weak.upgrade() else { return };
+        let count = state_typed.borrow().page_count();
+        match typed_page(&text, count) {
+            Some(page) => {
+                state_typed.borrow_mut().set_current_page(page);
+                page_changed(&window, &state_typed, &cache_typed);
+            }
+            None if count == 1 => window.notify(texts(&window).invoke_only_page()),
+            None => window.notify(texts(&window).invoke_no_such_page(text.trim().into(), count as i32)),
+        }
+    });
+
     // Home / End: the first and last page of the pending view.
     for last in [false, true] {
         let weak = window.as_weak();
@@ -2030,6 +2218,11 @@ fn wire_navigation(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             window.on_first_page_requested(jump);
         }
     }
+}
+
+/// The page asked for in the page field, 0-based, when there is such a page.
+fn typed_page(text: &str, page_count: usize) -> Option<usize> {
+    text.trim().parse::<usize>().ok().filter(|page| (1..=page_count).contains(page)).map(|page| page - 1)
 }
 
 /// After prev/next: presenting shows the new page directly; otherwise the
@@ -2064,8 +2257,7 @@ fn wire_zoom(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
         let Some(window) = weak.upgrade() else { return };
         let on_screen = cache_in.borrow().scale;
         state_in.borrow_mut().zoom_in(on_screen);
-        refresh_view(&window, &state_in, &cache_in);
-        scroll_to_current_page(&window, &state_in, &cache_in);
+        relayout_at_current_page(&window, &state_in, &cache_in);
     });
 
     let weak = window.as_weak();
@@ -2075,8 +2267,7 @@ fn wire_zoom(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
         let Some(window) = weak.upgrade() else { return };
         let on_screen = cache_out.borrow().scale;
         state_out.borrow_mut().zoom_out(on_screen);
-        refresh_view(&window, &state_out, &cache_out);
-        scroll_to_current_page(&window, &state_out, &cache_out);
+        relayout_at_current_page(&window, &state_out, &cache_out);
     });
 
     // Ctrl+wheel: zoom anchored on the cursor — the document point under
@@ -2127,21 +2318,28 @@ fn wire_zoom(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
     });
 
     let weak = window.as_weak();
+    let state_to = state.clone();
+    let cache_to = cache.clone();
+    window.on_zoom_to_requested(move |percent| {
+        let Some(window) = weak.upgrade() else { return };
+        state_to.borrow_mut().set_zoom_mode(ZoomMode::Manual(scale_of_percent(f64::from(percent))));
+        relayout_at_current_page(&window, &state_to, &cache_to);
+    });
+
+    let weak = window.as_weak();
     let state_fp = state.clone();
     let cache_fp = cache.clone();
     window.on_fit_page_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         state_fp.borrow_mut().set_zoom_mode(ZoomMode::FitPage);
-        refresh_view(&window, &state_fp, &cache_fp);
-        scroll_to_current_page(&window, &state_fp, &cache_fp);
+        relayout_at_current_page(&window, &state_fp, &cache_fp);
     });
 
     let weak = window.as_weak();
     window.on_fit_width_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         state.borrow_mut().set_zoom_mode(ZoomMode::FitWidth);
-        refresh_view(&window, &state, &cache);
-        scroll_to_current_page(&window, &state, &cache);
+        relayout_at_current_page(&window, &state, &cache);
     });
 }
 
@@ -2268,6 +2466,7 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         }
         if state_slot.borrow_mut().delete_page(index as usize) {
             page_set_changed(&window, &state_slot, &cache_slot);
+            window.invoke_pages_deleted(1);
         }
     });
 
@@ -2279,6 +2478,9 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         let position = state_current.borrow().current_page();
         if state_current.borrow_mut().delete_page(position) {
             page_set_changed(&window, &state_current, &cache_current);
+            window.invoke_pages_deleted(1);
+        } else if state_current.borrow().document().is_some() {
+            window.invoke_refuse_deleting_all();
         }
     });
 
@@ -2296,6 +2498,10 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             state_ref.resync_search_order();
         }
         page_set_changed(&window, &state_reset, &cache_reset);
+        if window.get_organizer() {
+            refresh_organizer(&window, &state_reset, &cache_reset);
+        }
+        window.invoke_pages_reset();
     });
 
     // Toolbar "Undo" / Ctrl+Z: take back the last edit of any kind. The
@@ -2312,7 +2518,7 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             organizer_page_set_changed(&window, &state, &cache);
         }
         refresh_form_widgets(&window, &state, &cache);
-        window.set_status_text("Undid the last edit".into());
+        window.notify(texts(&window).invoke_undone());
         window.invoke_focus_document();
     });
 }
@@ -2331,7 +2537,7 @@ fn wire_redo(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
             organizer_page_set_changed(&window, &state, &cache);
         }
         refresh_form_widgets(&window, &state, &cache);
-        window.set_status_text("Redid the last undone edit".into());
+        window.notify(texts(&window).invoke_redone());
         window.invoke_focus_document();
     });
 }
@@ -2342,6 +2548,7 @@ fn wire_redo(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
 /// kind only has to call this.
 fn refresh_edit_state(window: &AppWindow, state: &SharedAppState) {
     let state_ref = state.borrow();
+    window.set_edit_serial(state_ref.edit_serial());
     window.set_can_undo(state_ref.can_undo());
     window.set_can_redo(state_ref.can_redo());
     window.set_has_unsaved_edits(state_ref.has_unsaved_edits());
@@ -2508,6 +2715,7 @@ fn select_tool(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCac
     // Leaving (or re-picking) a tool finishes the box being typed: the text
     // is never thrown away just because the user reached for something else.
     commit_text_box(window, state, cache);
+    stop_arranging(window, cache);
     cache.borrow_mut().text_box_drag = None;
     window.set_textbox_outline(ModelRc::default());
     cache.borrow_mut().stamp_drag = None;
@@ -2554,9 +2762,11 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         // A press anywhere on the page finishes the box being typed. (The
         // typing box also commits when it loses the focus, but that
         // notification arrives after this press has been handled.)
+        let typing = cache_start.borrow().text_box_editing.is_some();
+        stop_arranging(&window, &cache_start);
         commit_text_box(&window, &state_start, &cache_start);
         if state_start.borrow().tool() == Tool::TextBox {
-            text_box_pressed(&window, &state_start, &cache_start, x, y);
+            text_box_pressed(&window, &state_start, &cache_start, x, y, typing);
             return;
         }
         // The handles of what is selected come before anything under them.
@@ -2704,7 +2914,7 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         };
         let (page, start, end) = mapped;
         if let Err(error) = state_drag.borrow_mut().update_selection(page, start, end) {
-            window.set_status_text(error.to_string().into());
+            window.notify_error(texts(&window).invoke_not_selected(reason(&texts(&window), &error)));
             return;
         }
         rebuild_selection_overlay(&window, &state_drag, &cache_drag);
@@ -2720,9 +2930,10 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             None => return,
         };
         match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text)) {
-            Ok(()) => window.set_status_text("Copied selection to clipboard".into()),
+            Ok(()) => window.notify(texts(&window).invoke_copied()),
             Err(error) => {
-                window.set_status_text(format!("Could not copy: {error}").into());
+                eprintln!("could not copy: {error}");
+                window.notify_error(texts(&window).invoke_not_copied());
             }
         }
     });
@@ -2814,16 +3025,24 @@ fn text_box_point(
     Some((position, original, point))
 }
 
-/// Text-box tool, press: finish the box being typed (if any) and start
-/// dragging out a new one on the page under the pointer.
-fn text_box_pressed(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, x: f64, y: f64) {
-    commit_text_box(window, state, cache);
+/// Text-box tool, press: start dragging out a new box on the page under the
+/// pointer. `closing`: the press has just finished another box, so only a
+/// drag, not a click, makes a new one.
+fn text_box_pressed(
+    window: &AppWindow,
+    state: &SharedAppState,
+    cache: &SharedViewCache,
+    x: f64,
+    y: f64,
+    closing: bool,
+) {
     let pressed = text_box_point(window, &state.borrow(), &cache.borrow(), None, x, y);
     cache.borrow_mut().text_box_drag = pressed.map(|(position, page, point)| TextBoxDrag {
         page,
         position,
         start: point,
         end: point,
+        closing,
     });
 }
 
@@ -2855,6 +3074,24 @@ fn text_box_dragged(window: &AppWindow, state: &SharedAppState, cache: &SharedVi
     window.set_textbox_outline(ModelRc::from(Rc::new(VecModel::from(vec![outline]))));
 }
 
+/// The box that a drag, or a click, on a page makes with the tool's settings,
+/// in the page as it is turned now. See [`text_box_view_rect`].
+fn new_text_box(
+    state: &AppState,
+    page: usize,
+    start: (f64, f64),
+    end: (f64, f64),
+) -> Option<pdf_core::PageRect> {
+    let page_size = state.document()?.page_size(page).ok()?;
+    let runs = [TextRun { len: 0, look: state.text_box_look() }];
+    let font_size = f64::from(state.markup_settings().text_size());
+    let one_line = state
+        .text_fonts()
+        .layout("", &runs, font_size, pdf_write::FREE_TEXT_PADDING)
+        .height();
+    Some(text_box_view_rect(start, end, state.page_rotation(page).apply_to_size(page_size), one_line))
+}
+
 /// Text-box tool, release: the dragged rectangle (or, for a click, a
 /// default one) becomes the box to type in.
 fn text_box_released(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
@@ -2862,35 +3099,24 @@ fn text_box_released(window: &AppWindow, state: &SharedAppState, cache: &SharedV
     let Some(drag) = cache.borrow_mut().text_box_drag.take() else {
         return;
     };
+    if drag.closing && is_text_box_click(drag.start, drag.end) {
+        return;
+    }
     let draft = {
         let state_ref = state.borrow();
-        let Some(page_size) = state_ref
-            .document()
-            .and_then(|document| document.page_size(drag.page).ok())
-        else {
+        let Some(rect) = new_text_box(&state_ref, drag.page, drag.start, drag.end) else {
             return;
         };
-        let rotation = state_ref.page_rotation(drag.page);
-        let settings = state_ref.markup_settings();
-        let font_size = f64::from(settings.text_size());
-        let content =
-            TextDraft::new(String::new(), vec![TextRun { len: 0, look: state_ref.text_box_look() }]);
-        let one_line = state_ref
-            .text_fonts()
-            .layout("", content.runs(), font_size, pdf_write::FREE_TEXT_PADDING)
-            .height();
         TextBoxDraft {
             page: drag.page,
-            rect: text_box_view_rect(
-                drag.start,
-                drag.end,
-                rotation.apply_to_size(page_size),
-                one_line,
+            rect,
+            rotation: state_ref.page_rotation(drag.page),
+            content: TextDraft::new(
+                String::new(),
+                vec![TextRun { len: 0, look: state_ref.text_box_look() }],
             ),
-            rotation,
-            content,
             composing: String::new(),
-            font_size,
+            font_size: f64::from(state_ref.markup_settings().text_size()),
             replaces: None,
         }
     };
@@ -2969,6 +3195,8 @@ fn show_text_box_editor(
         Vec::new()
     };
     let (caret_line, caret_x) = layout.position_of(caret);
+    window.set_textbox_can_undo(content.can_undo());
+    window.set_textbox_can_redo(content.can_redo());
 
     window.set_textbox_x((placement.x + draft.rect.x * scale) as f32);
     window.set_textbox_y((placement.y + draft.rect.y * scale) as f32);
@@ -3094,12 +3322,7 @@ fn commit_text_box(window: &AppWindow, state: &SharedAppState, cache: &SharedVie
     // hidden natively as well as drawn as a pending one.
     refresh_view(window, state, cache);
     if let Some((font, characters)) = lacking.first() {
-        window.set_status_text(
-            format!(
-                "{font} cannot draw “{characters}”: replaced with \"?\" — choose another font for it"
-            )
-            .into(),
-        );
+        window.notify(texts(window).invoke_replaced_characters(font.into(), characters.into()));
     }
 }
 
@@ -3235,15 +3458,14 @@ fn toggle_text_style(window: &AppWindow, state: &SharedAppState, cache: &SharedV
 fn refresh_text_box_settings(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     let state_ref = state.borrow();
     let (size, look) = text_box_look(&state_ref, &cache.borrow());
-    let font = look.font.as_ref().map_or("Several fonts", |font| font_name(font.as_deref()));
-    window.set_textbox_font_label(font.into());
+    let font = look.font.as_ref().map_or_else(
+        || texts(window).invoke_several_fonts(),
+        |font| font_name(font.as_deref()).into(),
+    );
+    window.set_textbox_font_label(font);
     window.set_textbox_bold_active(look.style.bold);
     window.set_textbox_italic_active(look.style.italic);
     window.set_textbox_underline_active(look.underline);
-    let swatches: Vec<slint::Color> = LINE_PALETTE
-        .iter()
-        .map(|color| slint::Color::from_rgb_u8(color.r, color.g, color.b))
-        .collect();
     // The badge follows the Text tool's own setting: it announces what a
     // *new* box will look like.
     let tool_color = state_ref.markup_settings().text_color();
@@ -3256,13 +3478,196 @@ fn refresh_text_box_settings(window: &AppWindow, state: &SharedAppState, cache: 
         format!("{size:.1}")
     };
     window.set_textbox_size_label(label.into());
-    window.set_textbox_palette(ModelRc::from(Rc::new(VecModel::from(swatches))));
+    window.set_textbox_palette(palette_model(window, &LINE_PALETTE));
     let index = LINE_PALETTE
         .iter()
         .position(|&known| Some(known) == look.color)
         .and_then(|index| i32::try_from(index).ok())
         .unwrap_or(-1);
     window.set_textbox_color_index(index);
+}
+
+/// A palette as the swatches show it: colours with their names.
+fn palette_model(window: &AppWindow, colors: &[pdf_core::Rgb]) -> ModelRc<PaletteColor> {
+    let swatches: Vec<PaletteColor> = colors
+        .iter()
+        .map(|&color| PaletteColor {
+            color: slint::Color::from_rgb_u8(color.r, color.g, color.b),
+            name: texts(window).invoke_color_name(color_name(color).into()),
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(swatches)))
+}
+
+/// The palette to show, unless it is the one `shown`: replacing it would make
+/// the swatches anew, and the one with the keyboard would lose it.
+fn changed_palette(
+    window: &AppWindow,
+    shown: &ModelRc<PaletteColor>,
+    colors: &[pdf_core::Rgb],
+) -> Option<ModelRc<PaletteColor>> {
+    let palette = palette_model(window, colors);
+    (!shown.iter().eq(palette.iter())).then_some(palette)
+}
+
+/// How large the organizer shows the pages now.
+fn grid_page_size(window: &AppWindow) -> PageSize {
+    usize::try_from(window.get_grid_page_size())
+        .ok()
+        .and_then(|index| PageSize::ALL.get(index).copied())
+        .unwrap_or_default()
+}
+
+/// Applies the saved theme and wires View ▸ Theme.
+pub fn wire_interface(window: &AppWindow, settings: InterfaceSettings) {
+    show_theme(window, settings.theme());
+    show_language(window, settings.language());
+    let panel = settings.panel();
+    window.set_panel_shown(panel.shown);
+    window.set_panel_width(panel.width as f32);
+    window.set_sidebar_tab(panel.tab as i32);
+    let size = PageSize::ALL.iter().position(|&size| size == settings.page_size());
+    window.set_grid_page_size(size.unwrap_or(1) as i32);
+    window.set_single_keys(settings.single_keys());
+
+    let settings = Rc::new(RefCell::new(settings));
+    let weak = window.as_weak();
+    let settings_theme = settings.clone();
+    window.on_theme_selected(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        let chosen = usize::try_from(index)
+            .ok()
+            .and_then(|index| ThemeChoice::ALL.get(index).copied())
+            .unwrap_or_default();
+        if let Err(error) = settings_theme.borrow_mut().set_theme(chosen) {
+            eprintln!("could not save the interface settings: {error}");
+        }
+        show_theme(&window, chosen);
+    });
+
+    let weak = window.as_weak();
+    let settings_language = settings.clone();
+    window.on_language_selected(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        let chosen = usize::try_from(index)
+            .ok()
+            .and_then(|index| LanguageChoice::ALL.get(index).copied())
+            .unwrap_or_default();
+        if let Err(error) = settings_language.borrow_mut().set_language(chosen) {
+            eprintln!("could not save the interface settings: {error}");
+        }
+        show_language(&window, chosen);
+        window.invoke_texts_changed();
+    });
+
+    let weak = window.as_weak();
+    let settings_size = settings.clone();
+    window.on_grid_page_size_chosen(move || {
+        let Some(window) = weak.upgrade() else { return };
+        if let Err(error) = settings_size.borrow_mut().set_page_size(grid_page_size(&window)) {
+            eprintln!("could not save the interface settings: {error}");
+        }
+    });
+
+    let weak = window.as_weak();
+    let settings_keys = settings.clone();
+    window.on_single_keys_changed(move || {
+        let Some(window) = weak.upgrade() else { return };
+        if let Err(error) = settings_keys.borrow_mut().set_single_keys(window.get_single_keys()) {
+            eprintln!("could not save the interface settings: {error}");
+        }
+    });
+
+    let weak = window.as_weak();
+    window.on_panel_changed(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let panel = SidePanel {
+            shown: window.get_panel_shown(),
+            width: window.get_panel_width().round() as u32,
+            tab: u32::try_from(window.get_sidebar_tab()).unwrap_or(0),
+        };
+        if let Err(error) = settings.borrow_mut().set_panel(panel) {
+            eprintln!("could not save the interface settings: {error}");
+        }
+    });
+}
+
+/// File ▸ Properties, and About's version.
+fn wire_properties(window: &AppWindow, state: SharedAppState) {
+    window.set_app_version(env!("CARGO_PKG_VERSION").into());
+    let weak = window.as_weak();
+    let state_show = state.clone();
+    window.on_properties_requested(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let state_ref = state_show.borrow();
+        let Some(document) = state_ref.document() else { return };
+        let folder = document.path().parent().unwrap_or(document.path());
+        window.set_properties_folder(folder.display().to_string().into());
+        window.set_properties_size(
+            std::fs::metadata(document.path())
+                .map_or_else(|_| texts(&window).invoke_size_unknown(), |file| file_size(file.len()).into()),
+        );
+        window.set_properties_message("".into());
+        window.set_info_dialog(1);
+    });
+
+    let weak = window.as_weak();
+    window.on_open_folder_requested(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let state_ref = state.borrow();
+        let Some(folder) = state_ref.document().and_then(|document| document.path().parent()) else {
+            return;
+        };
+        if let Err(error) = crate::links::open_folder(folder) {
+            let error = AppError::Io { path: folder.to_owned(), source: error };
+            window.set_properties_message(texts(&window).invoke_folder_not_opened(reason(&texts(&window), &error)));
+        }
+    });
+}
+
+/// A file's size the way people read it.
+fn file_size(bytes: u64) -> String {
+    let kilobytes = bytes as f64 / 1000.0;
+    if kilobytes < 1000.0 {
+        format!("{kilobytes:.1} kB")
+    } else {
+        format!("{:.1} MB", kilobytes / 1000.0)
+    }
+}
+
+fn show_language(window: &AppWindow, language: LanguageChoice) {
+    let code = language.code(sys_locale::get_locale().as_deref());
+    if let Err(error) = slint::select_bundled_translation(code) {
+        eprintln!("the interface stays in English: {error}");
+    }
+    let index = LanguageChoice::ALL.iter().position(|&choice| choice == language);
+    window.set_language(index.unwrap_or(0) as i32);
+}
+
+/// Gives the texts that stay on screen again, in the language now in use.
+fn renew_texts(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    window.notify("");
+    window.notify_error("");
+    if !window.get_ocr_notice().is_empty() {
+        if let Some(document) = state.borrow().document() {
+            window.set_ocr_notice(texts(window).invoke_scanned_pages(document.image_only_count() as i32));
+        }
+    }
+    refresh_signatures(window, state);
+    refresh_markup_settings(window, state);
+    refresh_text_box_settings(window, state, cache);
+    refresh_annotation_selection(window, state, cache);
+    refresh_batch_ui(window, state, cache);
+}
+
+fn show_theme(window: &AppWindow, theme: ThemeChoice) {
+    let index = match theme {
+        ThemeChoice::System => 0,
+        ThemeChoice::Light => 1,
+        ThemeChoice::Dark => 2,
+    };
+    window.invoke_apply_theme(index);
+    window.set_theme(index);
 }
 
 /// Wires the text-box tool's own callbacks: the typing box losing the
@@ -3286,7 +3691,7 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             return;
         }
         refresh_view(&window, &state_delete, &cache_delete);
-        window.set_status_text("Annotation removed (Ctrl+Z brings it back)".into());
+        window.notify(texts(&window).invoke_annotation_deleted());
     });
 
     // Pointer moved over the page with the Select tool: tell the canvas
@@ -3386,6 +3791,31 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         let Some(color) = color else { return };
         if state_color.borrow_mut().recolor_selected_markup(color) {
             refresh_view(&window, &state_color, &cache_color);
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_kind = state.clone();
+    let cache_kind = cache.clone();
+    window.on_annotation_markup_kind_selected(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        let Some(&kind) = usize::try_from(index).ok().and_then(|index| MARKUP_KINDS.get(index)) else {
+            return;
+        };
+        if state_kind.borrow_mut().change_selected_markup_kind(kind) {
+            refresh_view(&window, &state_kind, &cache_kind);
+        }
+    });
+
+    // Right click: with nothing selected, the annotation there is.
+    let weak = window.as_weak();
+    let state_pick = state.clone();
+    let cache_pick = cache.clone();
+    window.on_context_pick(move |x, y| {
+        let Some(window) = weak.upgrade() else { return };
+        clear_link_hover(&window, &cache_pick);
+        if state_pick.borrow().selection().is_none() && state_pick.borrow().tool() == Tool::SelectText {
+            pick_annotation_at(&window, &state_pick, &cache_pick, f64::from(x), f64::from(y));
         }
     });
 
@@ -3497,8 +3927,8 @@ fn restyle_text_box(
         refresh_view(window, state, cache);
     }
     refresh_text_box_settings(window, state, cache);
-    if let Ok(Some(message)) | Err(message) = outcome {
-        window.set_status_text(message.into());
+    if let Ok(Some(lack)) | Err(lack) = outcome {
+        window.notify(crate::texts::lack(&texts(window), &lack));
     }
 }
 
@@ -3507,7 +3937,7 @@ fn restyle_typed_words(
     state: &SharedAppState,
     cache: &SharedViewCache,
     change: &TextBoxChange,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Lack>, Lack> {
     let mut cache_ref = cache.borrow_mut();
     let Some(draft) = cache_ref.text_box_editing.as_mut() else {
         return Ok(None);
@@ -3515,6 +3945,7 @@ fn restyle_typed_words(
     let new_box = draft.replaces.is_none();
     if let Some((size, steps)) = change.size {
         draft.font_size = size;
+        draft.content.forget_undone();
         if new_box {
             state.borrow_mut().step_text_box_size(steps);
         }
@@ -3549,7 +3980,7 @@ fn restyle_typed_words(
 fn change_text_box_setting(
     state: &SharedAppState,
     change: &TextBoxChange,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Lack>, Lack> {
     let mut state_ref = state.borrow_mut();
     if let Some((_, steps)) = change.size {
         state_ref.step_text_box_size(steps);
@@ -3670,6 +4101,22 @@ fn text_span(anchor: usize, cursor: usize) -> TextSpan {
     TextSpan { anchor: layout_offset(anchor), cursor: layout_offset(cursor) }
 }
 
+/// The rectangle around all of them.
+fn bounds_of(rects: &[SelectionRect]) -> SelectionRect {
+    let Some((first, rest)) = rects.split_first() else {
+        return SelectionRect::default();
+    };
+    rest.iter().fold(first.clone(), |all, rect| {
+        let (x, y) = (all.x.min(rect.x), all.y.min(rect.y));
+        SelectionRect {
+            x,
+            y,
+            width: (all.x + all.width).max(rect.x + rect.width) - x,
+            height: (all.y + all.height).max(rect.y + rect.height) - y,
+        }
+    })
+}
+
 /// Recomputes the selection overlay model at the current scale.
 fn rebuild_selection_overlay(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     let state_ref = state.borrow();
@@ -3707,6 +4154,7 @@ fn rebuild_selection_overlay(window: &AppWindow, state: &SharedAppState, cache: 
         _ => Vec::new(),
     };
     // Drives the toolbar's "Highlight" enablement.
+    window.set_selection_bounds(bounds_of(&rects));
     window.set_selection_active(!rects.is_empty());
     window.set_selection_rects(ModelRc::from(Rc::new(VecModel::from(rects))));
 }
@@ -3780,6 +4228,9 @@ fn refresh_image_selection(window: &AppWindow, state: &SharedAppState, cache: &S
         _ => Vec::new(),
     };
     window.set_image_selected(!rects.is_empty());
+    if rects.is_empty() && window.get_tool() == tool_index(Tool::PickImage) {
+        window.set_selected_item("".into());
+    }
     window.set_image_selection_rects(ModelRc::from(Rc::new(VecModel::from(rects))));
 }
 
@@ -3890,26 +4341,112 @@ fn build_pending_edits(state_ref: &AppState) -> Option<(std::path::PathBuf, pdf_
     Some((document.path().to_path_buf(), edits))
 }
 
-/// Writes the pending edits back onto the currently-open file (temp file +
-/// atomic rename, like every write). Returns the saved path, or an error
-/// string. No-op error when there is nothing to save.
-fn save_to_current_file(state: &SharedAppState) -> Result<std::path::PathBuf, String> {
+/// Runs `work`, which writes a document, off the UI thread. Meanwhile the
+/// window answers and shows `text`, but takes no changes: they would not be
+/// in the file. It does not close either, see [`leave_after_writing`].
+async fn write_in_background<T: Send + 'static, E: Into<AppError> + Send + 'static>(
+    window: &AppWindow,
+    text: slint::SharedString,
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, AppError> {
+    window.invoke_focus_document();
+    window.set_writing(text);
+    let result = crate::background::run(work).await;
+    window.set_writing(Default::default());
+    match result {
+        Some(result) => result.map_err(Into::into),
+        None => Err(AppError::Stopped),
+    }
+}
+
+/// Closes the window if that was asked for while a document was being
+/// written, and says whether it did. After a failure, or with changes that
+/// were not part of what was written, the window stays.
+fn leave_after_writing(window: &AppWindow, written: bool, all_saved: bool) -> bool {
+    if !window.get_close_after_writing() {
+        return false;
+    }
+    window.set_close_after_writing(false);
+    if !written {
+        return false;
+    }
+    if all_saved {
+        let _ = window.hide();
+    } else {
+        window.invoke_quit_requested();
+    }
+    all_saved
+}
+
+fn shown(path: &Path) -> slint::SharedString {
+    path.display().to_string().into()
+}
+
+/// The name of the open document without its extension, for the names of the
+/// files made from it.
+fn stem_of(window: &AppWindow, path: &Path) -> slint::SharedString {
+    match path.file_stem() {
+        Some(stem) => stem.to_string_lossy().into_owned().into(),
+        None => texts(window).invoke_untitled(),
+    }
+}
+
+/// A failure to write: `why`, and that there is no file.
+fn notify_nothing_written(window: &AppWindow, error: &AppError) {
+    window.notify_error(texts(window).invoke_nothing_written(reason(&texts(window), error)));
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+}
+
+/// Writes the pending edits back onto the open file, then reopens it: the
+/// edits are now part of the file and the pending state resets, so that
+/// saving again never applies them twice.
+fn save_in_place(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     let (source, edits) = {
         let state_ref = state.borrow();
         if !state_ref.has_unsaved_edits() {
-            return Err("nothing to save".to_owned());
+            return;
         }
-        build_pending_edits(&state_ref).ok_or_else(|| "no document open".to_owned())?
+        let Some(snapshot) = build_pending_edits(&state_ref) else { return };
+        snapshot
     };
-    pdf_write::save_with_edits(&source, &source, &edits)
-        .map(|()| source)
-        .map_err(|error| error.to_string())
+    let weak = window.as_weak();
+    let state = state.clone();
+    let cache = cache.clone();
+    let job = async move {
+        let Some(window) = weak.upgrade() else { return };
+        let target = source.clone();
+        let written = write_in_background(&window, texts(&window).invoke_saving(file_name_of(&source).into()), move || {
+            pdf_write::save_with_edits(&target, &target, &edits)
+        })
+        .await;
+        if leave_after_writing(&window, written.is_ok(), true) {
+            return;
+        }
+        match written {
+            Ok(()) => {
+                // The file has the pages as they are on screen now, so the
+                // view stays where it is.
+                let place = window.get_scroll_y();
+                open_document_at(&window, &state, &cache, &source);
+                window.set_scroll_y(place);
+                render_visible(&window, &state, &cache);
+                window.notify(texts(&window).invoke_saved(shown(&source)));
+            }
+            Err(error) => {
+                window.notify_error(texts(&window).invoke_not_saved(reason(&texts(&window), &error)));
+            }
+        }
+    };
+    if let Err(error) = slint::spawn_local(job) {
+        eprintln!("failed to spawn save task: {error}");
+    }
 }
 
 fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
-    // Toolbar "Save" / Ctrl+S: write the pending edits back onto the current
-    // file (atomic replace), then reopen it — the edits are now native and
-    // the pending state resets, so re-saving never double-applies.
+    // Save / Ctrl+S.
     let weak = window.as_weak();
     let state_save = state.clone();
     let cache_save = cache.clone();
@@ -3917,22 +4454,7 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         let Some(window) = weak.upgrade() else { return };
         // A box still being typed is part of what is being saved.
         commit_text_box(&window, &state_save, &cache_save);
-        if !state_save.borrow().has_unsaved_edits() {
-            return;
-        }
-        let position = state_save.borrow().current_page();
-        match save_to_current_file(&state_save) {
-            Ok(source) => {
-                open_document_at(&window, &state_save, &cache_save, &source);
-                // The saved arrangement is the file's own order now, so the
-                // display position maps to the same visual page.
-                state_save.borrow_mut().set_current_page(position);
-                scroll_to_current_page(&window, &state_save, &cache_save);
-                update_current_page_indicator(&window, &state_save, &cache_save);
-                window.set_status_text(format!("Saved to {}", source.display()).into());
-            }
-            Err(error) => window.set_status_text(error.into()),
-        }
+        save_in_place(&window, &state_save, &cache_save);
     });
 
     // The markup tool's settings: its kind, and a palette swatch for the
@@ -3977,6 +4499,21 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         refresh_edit_state(&window, &state_mark);
     });
 
+    let weak = window.as_weak();
+    let state_kind = state.clone();
+    let cache_kind = cache.clone();
+    window.on_mark_requested(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        let Some(&kind) = usize::try_from(index).ok().and_then(|index| MARKUP_KINDS.get(index)) else {
+            return;
+        };
+        if state_kind.borrow_mut().mark_current_selection(kind) {
+            rebuild_selection_overlay(&window, &state_kind, &cache_kind);
+            rebuild_pending_highlights(&window, &state_kind, &cache_kind);
+            refresh_edit_state(&window, &state_kind);
+        }
+    });
+
     // Toolbar "Save As…" / Ctrl+Shift+S: write a copy with the pending edits
     // to a chosen path, then open that copy.
     let weak = window.as_weak();
@@ -3990,48 +4527,47 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             let Some((source, edits)) = build_pending_edits(&state_ref) else {
                 return;
             };
-            let stem = source
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
-            let suffix = if !state_ref.has_unsaved_edits() {
-                "copy"
+            let stem = stem_of(&window, &source);
+            let kind = if !state_ref.has_unsaved_edits() {
+                CopyKind::Copy
             } else if !edits.form_values.is_empty() {
-                "filled"
+                CopyKind::Filled
             } else if !edits.ocr_text.is_empty() {
-                "searchable"
+                CopyKind::Searchable
             } else if edits.markups.iter().all(|markup| markup.kind == pdf_core::MarkupKind::Highlight)
                 && !edits.markups.is_empty()
             {
-                "highlighted"
+                CopyKind::Highlighted
             } else if !edits.markups.is_empty() {
-                "marked up"
+                CopyKind::Marked
             } else if !edits.free_texts.is_empty() {
-                "annotated"
+                CopyKind::Annotated
             } else if !edits.stamps.is_empty() {
-                "stamped"
+                CopyKind::Stamped
             } else if !edits.rotations.is_empty() {
-                "rotated"
+                CopyKind::Rotated
             } else if !edits.image_edits.is_empty() {
-                "images"
+                CopyKind::Images
             } else if !edits.text_edits.is_empty()
                 || !edits.deleted_annotations.is_empty()
                 || state_ref.pages_deleted()
             {
-                "edited"
+                CopyKind::Edited
             } else {
-                "reordered"
+                CopyKind::Reordered
             };
-            (source, edits, format!("{stem} ({suffix}).pdf"))
+            (source, edits, format!("{}.pdf", texts(&window).invoke_copy_name(kind, stem)))
         };
 
         let weak = window.as_weak();
         let state = state.clone();
         let cache = cache.clone();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Save edited copy")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_save_copy_title())
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
             if let Some(directory) = source.parent() {
                 picker = picker.set_directory(directory);
@@ -4041,54 +4577,23 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                 return; // dialog cancelled, or window already closed
             };
 
-            let mut saved = Vec::new();
-            if !edits.markups.is_empty() {
-                saved.push(format!("{} markup(s)", edits.markups.len()));
+            let target = picked.path().to_path_buf();
+            let text = texts(&window).invoke_saving(file_name_of(&target).into());
+            let written = write_in_background(&window, text, move || {
+                pdf_write::save_with_edits(&source, &target, &edits)
+            })
+            .await;
+            if leave_after_writing(&window, written.is_ok(), true) {
+                return;
             }
-            if !edits.free_texts.is_empty() {
-                saved.push(format!("{} text box(es)", edits.free_texts.len()));
-            }
-            if !edits.stamps.is_empty() {
-                saved.push(format!("{} signature stamp(s)", edits.stamps.len()));
-            }
-            if !edits.deleted_annotations.is_empty() {
-                saved.push(format!(
-                    "{} annotation(s) removed",
-                    edits.deleted_annotations.len()
-                ));
-            }
-            if !edits.rotations.is_empty() {
-                saved.push(format!("rotation on {} page(s)", edits.rotations.len()));
-            }
-            if !edits.page_order.is_empty() {
-                saved.push("the new page arrangement".to_owned());
-            }
-            if !edits.ocr_text.is_empty() {
-                saved.push(format!("OCR text for {} page(s)", edits.ocr_text.len()));
-            }
-            if !edits.text_edits.is_empty() {
-                saved.push(format!("{} text edit(s)", edits.text_edits.len()));
-            }
-            if !edits.image_edits.is_empty() {
-                saved.push(format!("{} image(s)", edits.image_edits.len()));
-            }
-            let what = if saved.is_empty() {
-                "a copy".to_owned()
-            } else {
-                saved.join(" and ")
-            };
-            // Synchronous on the UI thread, like rendering (same known
-            // simplification): acceptable while documents stay moderate.
-            match pdf_write::save_with_edits(&source, picked.path(), &edits) {
+            match written {
                 Ok(()) => {
                     // Continue reading in the saved copy: both edits show
                     // natively there, and the pending state resets.
                     open_document_at(&window, &state, &cache, picked.path());
-                    window.set_status_text(
-                        format!("Saved {what} to {}", picked.path().display()).into(),
-                    );
+                    window.notify(texts(&window).invoke_saved(shown(picked.path())));
                 }
-                Err(error) => window.set_status_text(error.to_string().into()),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4117,28 +4622,29 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             else {
                 return;
             };
-            let stem = document
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
+            let stem = stem_of(&window, document.path());
             // Numbered as the page indicator shows it.
             let shown = state_ref.order_position(image.page).unwrap_or(image.page) + 1;
             (
                 image.page,
                 image.rect,
                 document.path().parent().map(Path::to_path_buf),
-                format!("{stem} - image p{shown} {}x{}.png", image.width, image.height),
+                format!(
+                    "{}.png",
+                    texts(&window).invoke_image_name(stem, shown as i32, image.width as i32, image.height as i32)
+                ),
             )
         };
 
         let weak = window.as_weak();
         let state = state_save.clone();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Save image")
-                .add_filter("PNG image", &["png"])
-                .add_filter("JPEG image", &["jpg", "jpeg"])
+                .set_title(words.invoke_save_image_title())
+                .add_filter(words.invoke_png_files(), &["png"])
+                .add_filter(words.invoke_jpeg_files(), &["jpg", "jpeg"])
                 .set_file_name(&suggested);
             if let Some(directory) = directory {
                 picker = picker.set_directory(&directory);
@@ -4153,15 +4659,12 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                 let state_ref = state.borrow();
                 let Some(document) = state_ref.document() else { return };
                 document.extract_image(page, rect).and_then(|picture| {
-                    let size = (picture.width, picture.height);
-                    export::export_page(picture, &target, format).map(|()| size)
+                    export::export_page(picture, &target, format)
                 })
             };
             match result {
-                Ok((width, height)) => window.set_status_text(
-                    format!("Saved the {width}x{height} image to {}", target.display()).into(),
-                ),
-                Err(error) => window.set_status_text(error.to_string().into()),
+                Ok(()) => window.notify(texts(&window).invoke_image_saved(shown(&target))),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4174,24 +4677,19 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     window.on_image_replace_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         let Some((detail, warning)) = state_open.borrow().selected_image().map(|image| {
-            let detail = format!(
-                "{}x{} picture on page {}.",
-                image.width,
-                image.height,
-                image.page + 1
+            let detail = texts(&window).invoke_image_detail(
+                image.width as i32,
+                image.height as i32,
+                image.page as i32 + 1,
             );
-            let warning = (image.pages_used > 1).then(|| {
-                format!(
-                    "⚠ This picture is stored once and drawn on {} pages — replacing it changes all of them.",
-                    image.pages_used
-                )
-            });
+            let warning =
+                (image.pages_used > 1).then(|| texts(&window).invoke_image_shared(image.pages_used as i32));
             (detail, warning.unwrap_or_default())
         }) else {
             return; // nothing picked
         };
-        window.set_image_prompt_detail(detail.into());
-        window.set_image_prompt_warning(warning.into());
+        window.set_image_prompt_detail(detail);
+        window.set_image_prompt_warning(warning);
         window.set_image_prompt(true);
     });
 
@@ -4214,9 +4712,11 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         let state = state.clone();
         let cache = cache.clone();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let picked = rfd::AsyncFileDialog::new()
-                .set_title("Choose the replacement image")
-                .add_filter("Images", &["png", "jpg", "jpeg"])
+                .set_title(words.invoke_replacement_title())
+                .add_filter(words.invoke_image_files(), &["png", "jpg", "jpeg"])
                 .pick_file()
                 .await;
             let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
@@ -4233,9 +4733,7 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             });
             refresh_edit_state(&window, &state);
             refresh_view(&window, &state, &cache);
-            window.set_status_text(
-                format!("{name} will replace the picture — Save writes it").into(),
-            );
+            window.notify(texts(&window).invoke_image_staged(name.into()));
         };
         if let Err(error) = slint::spawn_local(dialog) {
             eprintln!("failed to spawn image dialog task: {error}");
@@ -4265,6 +4763,14 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         window.set_edit_text_error("".into());
         window.set_edit_text_fallback_warning(false);
         window.set_edit_text_prompt(true);
+    });
+
+    // The warning and the error were about the text as it was.
+    let weak = window.as_weak();
+    window.on_edit_text_changed(move || {
+        let Some(window) = weak.upgrade() else { return };
+        window.set_edit_text_error("".into());
+        window.set_edit_text_fallback_warning(false);
     });
 
     let weak = window.as_weak();
@@ -4337,33 +4843,22 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             }
             pdf_write::TextEditability::NotFound => {
                 window.set_edit_text_fallback_warning(false);
-                window.set_edit_text_error(
-                    "Couldn't find this exact text on the page. Try selecting a single line."
-                        .into(),
-                );
+                window.set_edit_text_error(texts(&window).invoke_text_not_found());
                 return;
             }
             pdf_write::TextEditability::UnsupportedChars => {
                 window.set_edit_text_fallback_warning(false);
-                window.set_edit_text_error(
-                    "The font here can't display some of those characters, so the change can't be saved."
-                        .into(),
-                );
+                window.set_edit_text_error(texts(&window).invoke_text_unsupported());
                 return;
             }
             pdf_write::TextEditability::SharedAcrossPages => {
                 window.set_edit_text_fallback_warning(false);
-                window.set_edit_text_error(
-                    "This text is part of a graphic shared by several pages and can't be edited yet."
-                        .into(),
-                );
+                window.set_edit_text_error(texts(&window).invoke_text_shared());
                 return;
             }
             pdf_write::TextEditability::UndecodableFont => {
                 window.set_edit_text_fallback_warning(false);
-                window.set_edit_text_error(
-                    "This text uses a font the editor can't read yet.".into(),
-                );
+                window.set_edit_text_error(texts(&window).invoke_text_undecodable());
                 return;
             }
         }
@@ -4405,13 +4900,10 @@ fn wire_print(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
                 return;
             };
             crate::print::PrintRequest {
-                title: format!(
-                    "Print {}",
-                    state_ref
-                        .document()
-                        .map(Document::file_name)
-                        .unwrap_or_default()
-                ),
+                title: texts(&window).invoke_printing_title(
+                    state_ref.document().map(Document::file_name).unwrap_or_default().into(),
+                )
+                .into(),
                 source,
                 edits,
                 page_order: state_ref.page_order().to_vec(),
@@ -4422,16 +4914,29 @@ fn wire_print(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
 
         let weak = window.as_weak();
         let job = async move {
-            let outcome = crate::print::print(request).await;
-            let Some(window) = weak.upgrade() else { return };
-            let status = match outcome {
-                Ok(crate::print::PrintOutcome::Sent { what }) => {
-                    format!("Sent {what} to the printer")
+            let preparing = weak.clone();
+            let outcome = crate::print::print(request, move |writing| {
+                if let Some(window) = preparing.upgrade() {
+                    let text = if writing { texts(&window).invoke_preparing_print() } else { Default::default() };
+                    window.set_writing(text);
                 }
-                Ok(crate::print::PrintOutcome::Cancelled) => "Printing cancelled".to_owned(),
-                Err(error) => error.to_string(),
-            };
-            window.set_status_text(status.into());
+            })
+            .await;
+            let Some(window) = weak.upgrade() else { return };
+            leave_after_writing(&window, outcome.is_ok(), false);
+            match outcome {
+                Ok(PrintOutcome::Sent(printed)) => {
+                    let texts = texts(&window);
+                    window.notify(match printed {
+                        Printed::Document => texts.invoke_printed_all(),
+                        Printed::Page(number) => texts.invoke_printed_page(number as i32),
+                        Printed::Selected(count) => texts.invoke_printed_pages(count as i32),
+                        Printed::Ranges(ranges) => texts.invoke_printed_ranges(ranges.into()),
+                    });
+                }
+                Ok(PrintOutcome::Cancelled) => {}
+                Err(error) => window.notify_error(texts(&window).invoke_not_printed(reason(&texts(&window), &error))),
+            }
         };
         if let Err(error) = slint::spawn_local(job) {
             eprintln!("failed to spawn print task: {error}");
@@ -4442,13 +4947,18 @@ fn wire_print(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
 /// Intercepts the window's close button: with unsaved edits, raises the
 /// in-app "Unsaved changes" prompt (Save / Save As… / Discard / Cancel);
 /// otherwise closes right away.
-fn wire_close(window: &AppWindow, state: SharedAppState) {
+fn wire_close(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
     let weak = window.as_weak();
     let state_req = state.clone();
     window.window().on_close_requested(move || {
         let Some(window) = weak.upgrade() else {
             return slint::CloseRequestResponse::HideWindow;
         };
+        // Half a document is worse than a window that takes its time.
+        if !window.get_writing().is_empty() {
+            window.set_close_after_writing(true);
+            return slint::CloseRequestResponse::KeepWindowShown;
+        }
         if !state_req.borrow().has_unsaved_edits() {
             return slint::CloseRequestResponse::HideWindow;
         }
@@ -4492,12 +5002,12 @@ fn wire_close(window: &AppWindow, state: SharedAppState) {
     window.on_close_save(move || {
         let Some(window) = weak.upgrade() else { return };
         window.set_close_prompt(false);
-        match save_to_current_file(&state_save) {
-            Ok(_) => {
-                let _ = window.hide();
-            }
-            Err(error) => window.set_status_text(format!("Not closed — {error}").into()),
+        if !state_save.borrow().has_unsaved_edits() {
+            let _ = window.hide();
+            return;
         }
+        window.set_close_after_writing(true);
+        save_in_place(&window, &state_save, &cache);
     });
 
     // Save As…: pick a path, write there, then close (cancel of the file
@@ -4514,13 +5024,15 @@ fn wire_close(window: &AppWindow, state: SharedAppState) {
         let suggested = source
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "document.pdf".to_owned());
+            .unwrap_or_else(|| format!("{}.pdf", texts(&window).invoke_untitled()));
 
         let weak = window.as_weak();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Save before closing")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_save_closing_title())
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
             if let Some(directory) = source.parent() {
                 picker = picker.set_directory(directory);
@@ -4529,11 +5041,16 @@ fn wire_close(window: &AppWindow, state: SharedAppState) {
             let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
-            match pdf_write::save_with_edits(&source, picked.path(), &edits) {
-                Ok(()) => {
-                    let _ = window.hide();
-                }
-                Err(error) => window.set_status_text(error.to_string().into()),
+            let target = picked.path().to_path_buf();
+            let text = texts(&window).invoke_saving(file_name_of(&target).into());
+            window.set_close_after_writing(true);
+            let written = write_in_background(&window, text, move || {
+                pdf_write::save_with_edits(&source, &target, &edits)
+            })
+            .await;
+            leave_after_writing(&window, written.is_ok(), true);
+            if let Err(error) = written {
+                notify_nothing_written(&window, &error);
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4553,26 +5070,24 @@ fn wire_extract(window: &AppWindow, state: SharedAppState) {
         let (label, original, source, password, suggested) = {
             let state_ref = state.borrow();
             let Some(document) = state_ref.document() else { return };
-            let stem = document
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
+            let stem = stem_of(&window, document.path());
             let position = state_ref.current_page();
             (
                 position + 1,
                 state_ref.original_page(position),
                 document.path().to_path_buf(),
                 document.password().map(str::to_owned),
-                format!("{stem} - page {}.pdf", position + 1),
+                format!("{}.pdf", texts(&window).invoke_page_name(stem, position as i32 + 1)),
             )
         };
 
         let weak = window.as_weak();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Extract page as PDF")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_extract_title(1))
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
             if let Some(directory) = source.parent() {
                 picker = picker.set_directory(directory);
@@ -4588,17 +5103,58 @@ fn wire_extract(window: &AppWindow, state: SharedAppState) {
                 source_password: password,
                 ..pdf_write::Edits::default()
             };
-            match pdf_write::save_with_edits(&source, picked.path(), &edits) {
-                Ok(()) => window.set_status_text(
-                    format!("Extracted page {label} to {}", picked.path().display()).into(),
-                ),
-                Err(error) => window.set_status_text(error.to_string().into()),
+            let target = picked.path().to_path_buf();
+            let text = texts(&window).invoke_saving(file_name_of(&target).into());
+            let written = write_in_background(&window, text, move || {
+                pdf_write::save_with_edits(&source, &target, &edits)
+            })
+            .await;
+            leave_after_writing(&window, written.is_ok(), false);
+            match written {
+                Ok(()) => window.notify(texts(&window).invoke_page_extracted(label as i32, shown(picked.path()))),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
             eprintln!("failed to spawn extract dialog task: {error}");
         }
     });
+}
+
+/// What the dialog asks for, as a PDF understands it, or what is wrong with it.
+///
+/// The permissions password is the owner's: whoever has it is above the
+/// limits, so it is needed, and different, as soon as there is one. Without
+/// limits it has nothing to do, and the password to open is both.
+fn asked_encryption(window: &AppWindow) -> Result<pdf_write::Encryption, slint::SharedString> {
+    let words = texts(window);
+    let open = window.get_encrypt_open_password().to_string();
+    let permissions = pdf_write::Permissions {
+        print: window.get_encrypt_allow_print(),
+        copy: window.get_encrypt_allow_copy(),
+        modify: window.get_encrypt_allow_modify(),
+        annotate: window.get_encrypt_allow_annotate(),
+    };
+    if open != window.get_encrypt_open_confirm().as_str() {
+        return Err(words.invoke_open_passwords_differ());
+    }
+    if !permissions.any_restricted() {
+        if open.is_empty() {
+            return Err(words.invoke_nothing_to_protect());
+        }
+        return Ok(pdf_write::Encryption { user_password: open.clone(), owner_password: open, permissions });
+    }
+    let owner = window.get_encrypt_owner_password().to_string();
+    if owner.is_empty() {
+        return Err(words.invoke_owner_password_missing());
+    }
+    if owner != window.get_encrypt_owner_confirm().as_str() {
+        return Err(words.invoke_owner_passwords_differ());
+    }
+    if owner == open {
+        return Err(words.invoke_owner_password_repeated());
+    }
+    Ok(pdf_write::Encryption { user_password: open, owner_password: owner, permissions })
 }
 
 fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
@@ -4637,45 +5193,13 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
     let weak = window.as_weak();
     window.on_encrypt_submitted(move || {
         let Some(window) = weak.upgrade() else { return };
-        // Validation lives in Rust; the modal only collects the fields.
-        let open = window.get_encrypt_open_password().to_string();
-        let owner = window.get_encrypt_owner_password().to_string();
-        let permissions = pdf_write::Permissions {
-            print: window.get_encrypt_allow_print(),
-            copy: window.get_encrypt_allow_copy(),
-            modify: window.get_encrypt_allow_modify(),
-            annotate: window.get_encrypt_allow_annotate(),
+        let encryption = match asked_encryption(&window) {
+            Ok(encryption) => encryption,
+            Err(problem) => {
+                window.set_encrypt_error(problem);
+                return;
+            }
         };
-        let restricting = permissions.any_restricted();
-
-        if open != window.get_encrypt_open_confirm().as_str() {
-            window.set_encrypt_error("The open passwords do not match.".into());
-            return;
-        }
-        if !restricting && open.is_empty() {
-            window.set_encrypt_error(
-                "Set an open password or restrict a permission.".into(),
-            );
-            return;
-        }
-        if restricting {
-            if owner.is_empty() {
-                window.set_encrypt_error(
-                    "Set a permissions password to enforce the restrictions.".into(),
-                );
-                return;
-            }
-            if owner != window.get_encrypt_owner_confirm().as_str() {
-                window.set_encrypt_error("The permissions passwords do not match.".into());
-                return;
-            }
-            if !open.is_empty() && owner == open {
-                window.set_encrypt_error(
-                    "The permissions password must differ from the open password.".into(),
-                );
-                return;
-            }
-        }
         window.set_encrypt_prompt(false);
         window.set_encrypt_error("".into());
 
@@ -4702,31 +5226,21 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
                 text_edits: Vec::new(),
                 image_edits: Vec::new(),
             };
-            let stem = document
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
+            let stem = stem_of(&window, document.path());
             (
                 document.path().to_path_buf(),
                 edits,
-                format!("{stem} (protected).pdf"),
+                format!("{}.pdf", texts(&window).invoke_copy_name(CopyKind::Protected, stem)),
             )
-        };
-        // Restrictions need a distinct owner password; plain protection uses
-        // the open password for both (qpdf's --allow-insecure path).
-        let owner_password = if restricting { owner } else { open.clone() };
-        let encryption = pdf_write::Encryption {
-            user_password: open,
-            owner_password,
-            permissions,
         };
 
         let weak = window.as_weak();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Save protected copy")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_save_protected_title())
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
             if let Some(directory) = source.parent() {
                 picker = picker.set_directory(directory);
@@ -4735,11 +5249,16 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
             let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
-            match pdf_write::save_encrypted(&source, picked.path(), &edits, &encryption) {
-                Ok(()) => window.set_status_text(
-                    format!("Saved protected copy to {}", picked.path().display()).into(),
-                ),
-                Err(error) => window.set_status_text(error.to_string().into()),
+            let target = picked.path().to_path_buf();
+            let text = texts(&window).invoke_saving(file_name_of(&target).into());
+            let written = write_in_background(&window, text, move || {
+                pdf_write::save_encrypted(&source, &target, &edits, &encryption)
+            })
+            .await;
+            leave_after_writing(&window, written.is_ok(), false);
+            match written {
+                Ok(()) => window.notify(texts(&window).invoke_protected_saved(shown(picked.path()))),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4749,120 +5268,27 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
 }
 
 fn wire_ocr(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
-    // Toolbar "OCR" (shown on image-only pages): rasterize the current
-    // page, recognize it, and stage the text layer for "Save As…".
-    // Synchronous on the UI thread (~a second at 300 dpi) — "OCR all"
-    // below is the asynchronous path.
+    // The page in view, or every page still lacking a text layer.
     let weak = window.as_weak();
-    let state_recognize = state.clone();
-    let cache_recognize = cache.clone();
+    let state_page = state.clone();
+    let cache_page = cache.clone();
     window.on_ocr_requested(move || {
         let Some(window) = weak.upgrade() else { return };
-        if cache_recognize.borrow().batch_ocr.is_some() {
-            return; // the running batch will cover this page
-        }
-        let scale = OCR_DPI / 72.0;
-        let rendered = {
-            let state_ref = state_recognize.borrow();
-            let Some(document) = state_ref.document() else { return };
-            let original = state_ref.original_page(state_ref.current_page());
-            if !document.is_image_only(original) || state_ref.has_ocr_text_for(original) {
-                return;
-            }
-            // Page space, no view rotation: the layer must use the same
-            // coordinates as the page's own content.
-            match document.render_page(original, scale, Rotation::R0) {
-                Ok(page) => (original, page, state_ref.ocr_languages().spec()),
-                Err(error) => {
-                    window.set_status_text(error.to_string().into());
-                    return;
-                }
-            }
+        let page = {
+            let state_ref = state_page.borrow();
+            let current = state_ref.original_page(state_ref.current_page());
+            state_ref.ocr_candidates().into_iter().filter(|&page| page == current).collect()
         };
-        let (original, page, spec) = rendered;
-
-        let words = match pdf_ocr::recognize(&page, scale, &spec) {
-            // A selected pack may be broken or gone; plain English beats
-            // failing outright.
-            Err(pdf_ocr::OcrError::Init { .. }) if spec != "eng" => {
-                pdf_ocr::recognize(&page, scale, "eng")
-            }
-            result => result,
-        };
-        match words {
-            Ok(words) if words.is_empty() => {
-                window.set_status_text("OCR found no readable text on this page".into());
-            }
-            Ok(words) => {
-                let count = words.len();
-                state_recognize.borrow_mut().add_ocr_text(pdf_core::PageText {
-                    page: original,
-                    words,
-                });
-                window.set_current_ocr_done(true);
-                refresh_batch_ui(&window, &state_recognize, &cache_recognize);
-                window.set_status_text(
-                    format!(
-                        "Recognized {count} word(s) — Save As… writes the searchable copy"
-                    )
-                    .into(),
-                );
-            }
-            Err(error) => window.set_status_text(error.to_string().into()),
-        }
+        start_ocr(&window, &state_page, &cache_page, page);
     });
 
-    // Toolbar "OCR all": recognize every page still lacking a text
-    // layer. See [`BatchOcr`] for the threading model; between pages the
-    // UI stays live (modulo the per-page rasterization hitch).
     let weak = window.as_weak();
     let state_batch = state.clone();
     let cache_batch = cache.clone();
     window.on_ocr_batch_requested(move || {
         let Some(window) = weak.upgrade() else { return };
-        if cache_batch.borrow().batch_ocr.is_some() {
-            return; // one batch at a time
-        }
-        let (candidates, spec) = {
-            let state_ref = state_batch.borrow();
-            (state_ref.ocr_candidates(), state_ref.ocr_languages().spec())
-        };
-        if candidates.is_empty() {
-            return;
-        }
-        let (sender, receiver) = mpsc::channel();
-        let mut batch = BatchOcr {
-            total: candidates.len(),
-            queue: candidates.into(),
-            done: 0,
-            words: 0,
-            skipped: 0,
-            spec,
-            sender,
-            receiver,
-            poll: Timer::default(),
-        };
-        // The cache owns the timer (through the batch), so the poll
-        // closure holds it weakly — same no-cycle rule as the debounce
-        // timers.
-        let poll_window = window.as_weak();
-        let poll_state = state_batch.clone();
-        let poll_cache = Rc::downgrade(&cache_batch);
-        batch
-            .poll
-            .start(TimerMode::Repeated, BATCH_OCR_POLL, move || {
-                let (Some(window), Some(cache)) = (poll_window.upgrade(), poll_cache.upgrade())
-                else {
-                    return;
-                };
-                poll_batch_results(&window, &poll_state, &cache);
-            });
-        window.set_status_text(
-            format!("Running OCR on {} page(s)…", batch.total).into(),
-        );
-        dispatch_next_batch_page(&state_batch, &mut batch);
-        cache_batch.borrow_mut().batch_ocr = Some(batch);
-        refresh_batch_ui(&window, &state_batch, &cache_batch);
+        let candidates = state_batch.borrow().ocr_candidates();
+        start_ocr(&window, &state_batch, &cache_batch, candidates);
     });
 
     // Toolbar "Cancel" while a batch runs: drop the job. Pages already
@@ -4876,9 +5302,7 @@ fn wire_ocr(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
         if cache_cancel.borrow_mut().batch_ocr.take().is_none() {
             return;
         }
-        window.set_status_text(
-            "OCR cancelled — pages already recognized stay staged for Save As…".into(),
-        );
+        window.notify(texts(&window).invoke_ocr_cancelled());
         refresh_batch_ui(&window, &state_cancel, &cache_cancel);
     });
 
@@ -4892,11 +5316,47 @@ fn wire_ocr(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
     });
 }
 
+/// Starts recognizing those pages, unless a recognition is under way. See
+/// [`BatchOcr`] for the threading model; between pages the UI stays live
+/// (modulo the per-page rasterization hitch).
+fn start_ocr(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, pages: Vec<usize>) {
+    if pages.is_empty() || cache.borrow().batch_ocr.is_some() {
+        return;
+    }
+    let (sender, receiver) = mpsc::channel();
+    let mut batch = BatchOcr {
+        total: pages.len(),
+        queue: pages.into(),
+        done: 0,
+        words: 0,
+        skipped: 0,
+        failed: 0,
+        problem: slint::SharedString::default(),
+        spec: state.borrow().ocr_languages().spec(),
+        sender,
+        receiver,
+        poll: Timer::default(),
+    };
+    // The cache owns the timer (through the batch), so the poll closure holds
+    // it weakly — same no-cycle rule as the debounce timers.
+    let poll_window = window.as_weak();
+    let poll_state = state.clone();
+    let poll_cache = Rc::downgrade(cache);
+    batch.poll.start(TimerMode::Repeated, BATCH_OCR_POLL, move || {
+        if let (Some(window), Some(cache)) = (poll_window.upgrade(), poll_cache.upgrade()) {
+            poll_batch_results(&window, &poll_state, &cache);
+        }
+    });
+    dispatch_next_batch_page(window, state, &mut batch);
+    cache.borrow_mut().batch_ocr = Some(batch);
+    refresh_batch_ui(window, state, cache);
+}
+
 /// Rasterizes the next queued page (UI thread — Poppler) and hands the
 /// pixels to a worker thread for recognition. Pages that left the
 /// pending set mid-batch (deleted) or fail to render are counted as
 /// skipped and the next one is tried; at most one worker runs at a time.
-fn dispatch_next_batch_page(state: &SharedAppState, batch: &mut BatchOcr) {
+fn dispatch_next_batch_page(window: &AppWindow, state: &SharedAppState, batch: &mut BatchOcr) {
     let scale = OCR_DPI / 72.0;
     while let Some(original) = batch.queue.pop_front() {
         let rendered = {
@@ -4930,14 +5390,18 @@ fn dispatch_next_batch_page(state: &SharedAppState, batch: &mut BatchOcr) {
                         }
                         result => result,
                     };
+                    // Before the next page is drawn: one picture at a time.
+                    drop(page);
                     // A failed send means the batch was cancelled.
                     let _ = sender.send((original, words));
                 });
                 return;
             }
-            Err(_) => {
+            Err(error) => {
                 batch.done += 1;
                 batch.skipped += 1;
+                batch.failed += 1;
+                batch.problem = reason(&texts(window), &error);
             }
         }
     }
@@ -4970,31 +5434,38 @@ fn poll_batch_results(window: &AppWindow, state: &SharedAppState, cache: &Shared
                 }
             }
             Ok(_) => batch.skipped += 1,  // no readable text
-            Err(_) => batch.skipped += 1, // engine failure on this page
+            Err(error) => {
+                batch.skipped += 1;
+                batch.failed += 1;
+                batch.problem = ocr_reason(&texts(window), &error);
+            }
         }
-        dispatch_next_batch_page(state, &mut batch);
+        dispatch_next_batch_page(window, state, &mut batch);
     }
-    if !progressed {
+    // All done without any news: not one page could be drawn.
+    if !progressed && batch.done < batch.total {
         cache.borrow_mut().batch_ocr = Some(batch);
         return;
     }
 
     let finished = batch.done >= batch.total;
-    let summary = format!(
-        "OCR finished: {} word(s) on {} page(s){}{}",
-        batch.words,
-        batch.total - batch.skipped,
-        if batch.skipped > 0 {
-            format!(", {} page(s) skipped", batch.skipped)
-        } else {
-            String::new()
-        },
-        if batch.words > 0 {
-            " — Save As… writes the searchable copy"
-        } else {
-            ""
-        },
-    );
+    // Whole sentences, one after another.
+    let words = texts(window);
+    let mut summary = Vec::new();
+    if batch.words > 0 {
+        summary.push(words.invoke_ocr_done((batch.total - batch.skipped) as i32));
+    }
+    let without_text = (batch.skipped - batch.failed) as i32;
+    if without_text > 0 && batch.words > 0 {
+        summary.push(words.invoke_ocr_without_text(without_text));
+    } else if batch.words == 0 && batch.failed == 0 {
+        summary.push(words.invoke_ocr_nothing());
+    }
+    if batch.failed > 0 {
+        summary.push(words.invoke_ocr_failed(batch.failed as i32, batch.problem.clone()));
+    }
+    let summary = summary.join(" ");
+    let failed = batch.failed > 0;
     cache.borrow_mut().batch_ocr = (!finished).then_some(batch);
 
     // Staged layers changed: sync Save As…, the current page's OCR ✓ and
@@ -5002,7 +5473,11 @@ fn poll_batch_results(window: &AppWindow, state: &SharedAppState, cache: &Shared
     update_current_page_indicator(window, state, cache);
     refresh_batch_ui(window, state, cache);
     if finished {
-        window.set_status_text(summary.into());
+        if failed {
+            window.notify_error(summary);
+        } else {
+            window.notify(summary);
+        }
     }
 }
 
@@ -5014,8 +5489,10 @@ fn refresh_batch_ui(window: &AppWindow, state: &SharedAppState, cache: &SharedVi
     match &cache_ref.batch_ocr {
         Some(batch) => {
             window.set_ocr_batch_running(true);
-            window
-                .set_ocr_batch_progress(format!("{} / {}", batch.done, batch.total).into());
+            window.set_ocr_batch_progress(
+                texts(window).invoke_ocr_progress((batch.done + 1).min(batch.total) as i32, batch.total as i32),
+            );
+            window.set_ocr_batch_fraction(batch.done as f32 / batch.total.max(1) as f32);
         }
         None => {
             window.set_ocr_batch_running(false);
@@ -5037,7 +5514,6 @@ fn refresh_ocr_languages(window: &AppWindow, state: &SharedAppState) {
             selected: languages.is_selected(code),
         })
         .collect();
-    window.set_ocr_language_spec(languages.spec().into());
     window.set_ocr_languages(ModelRc::from(Rc::new(VecModel::from(rows))));
 }
 
@@ -5071,15 +5547,11 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
                 text_edits: state_ref.pending_text_edits(),
                 image_edits: state_ref.image_edits().to_vec(),
             };
-            let stem = document
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
+            let stem = stem_of(&window, document.path());
             (
                 document.path().to_path_buf(),
                 edits,
-                format!("{stem} (merged).pdf"),
+                format!("{}.pdf", texts(&window).invoke_copy_name(CopyKind::Merged, stem)),
             )
         };
 
@@ -5087,9 +5559,11 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
         let state = state.clone();
         let cache = cache.clone();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Merge: choose PDFs to append")
-                .add_filter("PDF documents", &["pdf"]);
+                .set_title(words.invoke_merge_title())
+                .add_filter(words.invoke_pdf_files(), &["pdf"]);
             if let Some(directory) = source.parent() {
                 picker = picker.set_directory(directory);
             }
@@ -5105,8 +5579,8 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
             }
 
             let mut saver = rfd::AsyncFileDialog::new()
-                .set_title("Save merged copy")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_save_merged_title())
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
             if let Some(directory) = source.parent() {
                 saver = saver.set_directory(directory);
@@ -5117,21 +5591,22 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
             };
 
             let count = edits.merge_with.len();
-            // Synchronous on the UI thread, like rendering (same known
-            // simplification): acceptable while documents stay moderate.
-            match pdf_write::save_with_edits(&source, target.path(), &edits) {
+            let merged = target.path().to_path_buf();
+            let text = texts(&window).invoke_saving(file_name_of(&merged).into());
+            let written = write_in_background(&window, text, move || {
+                pdf_write::save_with_edits(&source, &merged, &edits)
+            })
+            .await;
+            if leave_after_writing(&window, written.is_ok(), true) {
+                return;
+            }
+            match written {
                 Ok(()) => {
                     // Continue reading in the merged result.
                     open_document_at(&window, &state, &cache, target.path());
-                    window.set_status_text(
-                        format!(
-                            "Merged {count} file(s) into {}",
-                            target.path().display()
-                        )
-                        .into(),
-                    );
+                    window.notify(texts(&window).invoke_merged(count as i32, shown(target.path())));
                 }
-                Err(error) => window.set_status_text(error.to_string().into()),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -5153,27 +5628,25 @@ fn wire_export(window: &AppWindow, state: SharedAppState) {
         let (label, original, directory, suggested) = {
             let state_ref = state.borrow();
             let Some(document) = state_ref.document() else { return };
-            let stem = document
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
+            let stem = stem_of(&window, document.path());
             let position = state_ref.current_page();
             (
                 position + 1,
                 state_ref.original_page(position),
                 document.path().parent().map(Path::to_path_buf),
-                format!("{stem} - page {}.png", position + 1),
+                format!("{}.png", texts(&window).invoke_page_name(stem, position as i32 + 1)),
             )
         };
 
         let weak = window.as_weak();
         let state = state.clone();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Export page as image")
-                .add_filter("PNG image", &["png"])
-                .add_filter("JPEG image", &["jpg", "jpeg"])
+                .set_title(words.invoke_export_title())
+                .add_filter(words.invoke_png_files(), &["png"])
+                .add_filter(words.invoke_jpeg_files(), &["jpg", "jpeg"])
                 .set_file_name(&suggested);
             if let Some(directory) = directory {
                 picker = picker.set_directory(&directory);
@@ -5194,10 +5667,11 @@ fn wire_export(window: &AppWindow, state: SharedAppState) {
                     .and_then(|rendered| export::export_page(rendered, &target, format))
             };
             match result {
-                Ok(()) => window.set_status_text(
-                    format!("Exported page {label} to {}", target.display()).into(),
+                Ok(()) => window.notify(texts(&window).invoke_page_exported(label as i32, shown(&target))),
+                Err(error @ AppError::Pdf(pdf_core::PdfError::OutOfMemory { .. })) => window.notify_error(
+                    texts(&window).invoke_not_exported(label as i32, reason(&texts(&window), &error)),
                 ),
-                Err(error) => window.set_status_text(error.to_string().into()),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -5206,25 +5680,11 @@ fn wire_export(window: &AppWindow, state: SharedAppState) {
     });
 }
 
-/// Opacity of a pending highlight on the canvas: translucent enough that
-/// the text underneath stays readable, like the saved annotation.
-const PENDING_HIGHLIGHT_ALPHA: u8 = 0x55;
-
 /// Thickness of a pending underline / strike-through, as a fraction of the
 /// line's height, and its floor in points (tiny text still gets a visible
 /// line). Close to what viewers draw for the saved annotation.
 const MARKUP_LINE_THICKNESS: f64 = 0.07;
 const MARKUP_LINE_MIN_THICKNESS: f64 = 0.75;
-
-/// The colour a pending markup is previewed in: a translucent band for a
-/// highlight, the solid colour for a line.
-fn overlay_color(kind: pdf_core::MarkupKind, color: pdf_core::Rgb) -> slint::Color {
-    let alpha = match kind {
-        pdf_core::MarkupKind::Highlight => PENDING_HIGHLIGHT_ALPHA,
-        pdf_core::MarkupKind::Underline | pdf_core::MarkupKind::StrikeOut => u8::MAX,
-    };
-    slint::Color::from_argb_u8(alpha, color.r, color.g, color.b)
-}
 
 /// The part of `rect` (one line fragment, in page space) a pending markup
 /// of `kind` paints: all of it for a highlight, a thin strip along the
@@ -5253,57 +5713,106 @@ fn refresh_markup_settings(window: &AppWindow, state: &SharedAppState) {
     let settings = state_ref.markup_settings();
     let kind = settings.kind();
     let kind_index = MARKUP_KINDS.iter().position(|&known| known == kind).unwrap_or(0);
-    let swatches: Vec<slint::Color> = palette(kind)
-        .iter()
-        .map(|color| slint::Color::from_rgb_u8(color.r, color.g, color.b))
-        .collect();
     // The pointer badge shows the kind in the colour it will be made in.
     let color = settings.color(kind);
     window.set_markup_color(slint::Color::from_rgb_u8(color.r, color.g, color.b));
     window.set_markup_kind(i32::try_from(kind_index).unwrap_or(0));
-    window.set_markup_palette(ModelRc::from(Rc::new(VecModel::from(swatches))));
+    if let Some(palette) = changed_palette(window, &window.get_markup_palette(), palette(kind)) {
+        window.set_markup_palette(palette);
+    }
     window.set_markup_color_index(i32::try_from(settings.color_index(kind)).unwrap_or(0));
 }
 
-/// Recomputes the pending-highlights overlay model at the current scale.
+/// Recomputes what the pending markup and the search matches do to the pages,
+/// at the current scale.
 fn rebuild_pending_highlights(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     let state_ref = state.borrow();
     let cache_ref = cache.borrow();
 
-    let rects: Vec<MarkupRect> = match state_ref.document() {
-        Some(document) => {
-            let scale = cache_ref.scale;
-            state_ref
-                .pending_markups()
-                .iter()
-                .filter_map(|highlight| {
-                    // Stored in unrotated page space; drawn in the page's
-                    // own rotated view, on its slot in the display order.
-                    let page_size = document.page_size(highlight.page).ok()?;
-                    let position = state_ref.order_position(highlight.page)?;
-                    let placement = cache_ref.layout.placement(position);
-                    let rotation = state_ref.page_rotation(highlight.page);
-                    let kind = highlight.kind;
-                    let color = overlay_color(kind, highlight.color);
-                    Some(highlight.rects.iter().map(move |&rect| {
-                        // Cut the line out in page space, where "bottom"
-                        // still means under the text, then rotate.
-                        let rect = rotation.apply_to_rect(markup_overlay_rect(kind, rect), page_size);
-                        MarkupRect {
-                            x: (placement.x + rect.x * scale) as f32,
-                            y: (placement.y + rect.y * scale) as f32,
-                            width: (rect.width * scale) as f32,
-                            height: (rect.height * scale) as f32,
-                            color,
-                        }
-                    }))
-                })
-                .flatten()
-                .collect()
-        }
-        None => Vec::new(),
+    let Some(document) = state_ref.document() else {
+        window.set_pending_line_rects(Default::default());
+        window.set_pending_highlight_patches(Default::default());
+        return;
     };
-    window.set_pending_highlight_rects(ModelRc::from(Rc::new(VecModel::from(rects))));
+    let scale = cache_ref.scale;
+    let mut lines = Vec::new();
+    // By page: a page's highlights multiply with each other too.
+    let mut inks: BTreeMap<usize, Vec<Ink>> = BTreeMap::new();
+    for markup in state_ref.pending_markups() {
+        let (Some(position), Ok(page_size)) =
+            (state_ref.order_position(markup.page), document.page_size(markup.page))
+        else {
+            continue;
+        };
+        // Stored in unrotated page space, and a line is cut out there, where
+        // "bottom" still means under the text; drawn as the page is turned.
+        let rotation = state_ref.page_rotation(markup.page);
+        let rects = markup
+            .rects
+            .iter()
+            .map(|&rect| rotation.apply_to_rect(markup_overlay_rect(markup.kind, rect), page_size));
+        if markup.kind == pdf_core::MarkupKind::Highlight {
+            let size = rotation.apply_to_size(page_size);
+            let rects = rects.map(|rect| fraction_of(rect, size)).collect();
+            inks.entry(position).or_default().push(Ink { rects, color: markup.color });
+        } else {
+            let placement = cache_ref.layout.placement(position);
+            let color = slint::Color::from_rgb_u8(markup.color.r, markup.color.g, markup.color.b);
+            lines.extend(rects.map(|rect| MarkupRect {
+                x: (placement.x + rect.x * scale) as f32,
+                y: (placement.y + rect.y * scale) as f32,
+                width: (rect.width * scale) as f32,
+                height: (rect.height * scale) as f32,
+                color,
+            }));
+        }
+    }
+
+    let theme = window.global::<crate::Theme>();
+    let color_of = |color: slint::Color| pdf_core::Rgb::new(color.red(), color.green(), color.blue());
+    let (hit_color, current_color) =
+        (color_of(theme.get_page_hit()), color_of(theme.get_page_hit_current()));
+    let current = state_ref.current_hit_index();
+    for (index, hit) in state_ref.search_hits().iter().enumerate() {
+        let (Some(position), Ok(page_size)) =
+            (state_ref.order_position(hit.page), document.page_size(hit.page))
+        else {
+            continue;
+        };
+        let rotation = state_ref.page_rotation(hit.page);
+        let rect = rotation.apply_to_rect(hit.rect, page_size);
+        let rects = vec![fraction_of(rect, rotation.apply_to_size(page_size))];
+        let color = if Some(index) == current { current_color } else { hit_color };
+        inks.entry(position).or_default().push(Ink { rects, color });
+    }
+
+    let mut patches = Vec::new();
+    for (position, inks) in inks {
+        // Without a picture the page is not near the screen, or about to get
+        // one, and then this runs again.
+        let picture = cache_ref.slots.row_data(position).and_then(|slot| slot.image.to_rgba8());
+        let Some(picture) = picture.filter(|picture| picture.width() > 0) else { continue };
+        let placement = cache_ref.layout.placement(position);
+        patches.extend(crate::multiply::patches(&picture, &inks).into_iter().map(|patch| PagePatch {
+            x: (placement.x + patch.place.x * placement.width) as f32,
+            y: (placement.y + patch.place.y * placement.height) as f32,
+            width: (patch.place.width * placement.width) as f32,
+            height: (patch.place.height * placement.height) as f32,
+            image: Image::from_rgba8(patch.picture),
+        }));
+    }
+    window.set_pending_line_rects(ModelRc::from(Rc::new(VecModel::from(lines))));
+    window.set_pending_highlight_patches(ModelRc::from(Rc::new(VecModel::from(patches))));
+}
+
+/// A rectangle of a page of that size, as fractions of it.
+fn fraction_of(rect: pdf_core::PageRect, (across, down): (f64, f64)) -> pdf_core::PageRect {
+    pdf_core::PageRect {
+        x: rect.x / across,
+        y: rect.y / down,
+        width: rect.width / across,
+        height: rect.height / down,
+    }
 }
 
 /// Recomputes the pending text-edit preview overlay at the current scale and
@@ -5365,8 +5874,7 @@ fn wire_spread(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
         if state.borrow().document().is_none() {
             return;
         }
-        refresh_view(&window, &state, &cache);
-        scroll_to_current_page(&window, &state, &cache);
+        relayout_at_current_page(&window, &state, &cache);
     });
 }
 
@@ -5477,14 +5985,10 @@ fn update_presentation_page(window: &AppWindow, state: &SharedAppState) {
     let Ok((page_width, page_height)) = state_ref.rotated_page_size(original) else {
         return;
     };
-    // Logical pixels, consistent with the rest of the app (no hidpi yet).
+    // Pixels of the screen: the overlay shows the picture one to one.
     let size = window.window().size();
-    let factor = f64::from(window.window().scale_factor());
-    let (screen_width, screen_height) = (
-        f64::from(size.width) / factor,
-        f64::from(size.height) / factor,
-    );
-    let scale = (screen_width / page_width).min(screen_height / page_height);
+    let scale = (f64::from(size.width) / page_width).min(f64::from(size.height) / page_height)
+        * (1.0 - 1e-9);
     match document.render_page(original, scale, state_ref.page_rotation(original)) {
         Ok(rendered) => {
             let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
@@ -5494,7 +5998,7 @@ fn update_presentation_page(window: &AppWindow, state: &SharedAppState) {
             );
             window.set_presentation_image(Image::from_rgba8(buffer));
         }
-        Err(error) => window.set_status_text(error.to_string().into()),
+        Err(error) => window.notify_error(texts(window).invoke_not_drawn(reason(&texts(window), &error))),
     }
 }
 
@@ -5530,6 +6034,7 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         state_click
             .borrow_mut()
             .organizer_click(index as usize, ctrl, shift);
+        window.set_grid_cursor(state_click.borrow().organizer_cursor() as i32);
         refresh_grid_selection(&window, &state_click, &cache_click);
     });
 
@@ -5549,6 +6054,7 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     // Reorder drag start: remember the picked-up cell, dim it.
     let weak = window.as_weak();
     let cache_start = cache.clone();
+    let state_start = state.clone();
     window.on_grid_reorder_started(move |index| {
         let Some(window) = weak.upgrade() else { return };
         if index < 0 {
@@ -5559,12 +6065,15 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             return;
         }
         cache_start.borrow_mut().grid_drag = Some((index, index));
+        let selection_moves = state_start.borrow().organizer_selection().contains(&index);
+        window.set_grid_selection_dragged(selection_moves);
         window.set_dragged_grid_cell(index as i32);
     });
 
     // Reorder drag move: find the insertion gap and draw its indicator.
     let weak = window.as_weak();
     let cache_move = cache.clone();
+    let state_drag = state.clone();
     window.on_grid_reorder_moved(move |x, y| {
         let Some(window) = weak.upgrade() else { return };
         let mut cache_ref = cache_move.borrow_mut();
@@ -5575,15 +6084,25 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             .grid_layout
             .insert_position(f64::from(x), f64::from(y));
         cache_ref.grid_drag = Some((from, target));
-        // Hide the indicator over the no-op gaps (right before/after the
-        // dragged cell); otherwise place it at the target gap.
-        if target == from || target == from + 1 {
+        // No line where dropping would change nothing.
+        let state_ref = state_drag.borrow();
+        if !state_ref.can_move_pages(&dragged_pages(&state_ref, from), target) {
             window.set_grid_drop_x(-1.0);
-        } else if let Some((ix, iy, ih)) = cache_ref.grid_layout.indicator(target) {
+        } else if let Some((ix, iy, ih)) = cache_ref.grid_layout.indicator(target, f64::from(x)) {
             window.set_grid_drop_x(ix as f32);
             window.set_grid_drop_y(iy as f32);
             window.set_grid_drop_height(ih as f32);
         }
+    });
+
+    // Escape: the drag never happened.
+    let weak = window.as_weak();
+    let cache_cancel = cache.clone();
+    window.on_grid_reorder_cancelled(move || {
+        let Some(window) = weak.upgrade() else { return };
+        cache_cancel.borrow_mut().grid_drag = None;
+        window.set_dragged_grid_cell(-1);
+        window.set_grid_drop_x(-1.0);
     });
 
     // Reorder drop: move the dragged cell — or the whole selection if the
@@ -5597,19 +6116,12 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         window.set_dragged_grid_cell(-1);
         window.set_grid_drop_x(-1.0);
         let Some((from, to)) = drag else { return };
-        if to == from || to == from + 1 {
-            return; // dropped back where it started
-        }
         {
             let mut state_ref = state_drop.borrow_mut();
-            // Dragging a selected cell moves the whole selection block.
-            let selection = state_ref.organizer_selection();
-            let positions: Vec<usize> = if selection.len() > 1 && selection.contains(&from) {
-                selection.iter().copied().collect()
-            } else {
-                vec![from]
-            };
-            state_ref.move_pages(&positions, to);
+            let positions = dragged_pages(&state_ref, from);
+            if !state_ref.move_pages(&positions, to) {
+                return; // dropped back where it was
+            }
             state_ref.resync_search_order();
         }
         organizer_page_set_changed(&window, &state_drop, &cache_drop);
@@ -5623,6 +6135,10 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         let (Some(window), Some(cache)) = (weak.upgrade(), cache_weak.upgrade()) else {
             return;
         };
+        // A drag at the edge scrolls without a pause: draw on the way.
+        if window.get_dragged_grid_cell() >= 0 && cache.borrow().grid_render_timer.running() {
+            return;
+        }
         let weak_timer = window.as_weak();
         let state_timer = state_scroll.clone();
         let cache_timer = Rc::downgrade(&cache);
@@ -5655,18 +6171,144 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     let cache_delete = cache.clone();
     window.on_organizer_delete_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        let (selected, pages) = {
+            let state_ref = state_delete.borrow();
+            (state_ref.organizer_selection().len(), state_ref.page_count())
+        };
+        if selected > 0 && selected == pages {
+            window.invoke_refuse_deleting_all();
+            return;
+        }
         let deleted = state_delete.borrow_mut().delete_selected_pages();
         if deleted == 0 {
             return;
         }
         organizer_page_set_changed(&window, &state_delete, &cache_delete);
-        window.set_status_text(
-            format!("Removed {deleted} page(s) from the view — Save As… writes the result").into(),
-        );
+        window.invoke_pages_deleted(deleted as i32);
+    });
+
+    wire_organizer_keys(window, state.clone(), cache.clone());
+
+    // "Move to…": what dragging does, by number.
+    let weak = window.as_weak();
+    let state_move = state.clone();
+    let cache_move_to = cache.clone();
+    window.on_organizer_move_to_requested(move |first| {
+        let Some(window) = weak.upgrade() else { return };
+        let moved = {
+            let mut state_ref = state_move.borrow_mut();
+            let moved = state_ref.move_selection_to(usize::try_from(first - 1).unwrap_or(0));
+            state_ref.resync_search_order();
+            moved
+        };
+        if moved {
+            organizer_page_set_changed(&window, &state_move, &cache_move_to);
+            show_grid_cursor(&window, &state_move, &cache_move_to);
+        }
+    });
+
+    // The size of the pages in the grid.
+    let weak = window.as_weak();
+    let state_size = state.clone();
+    window.on_grid_page_size_changed(move || {
+        let Some(window) = weak.upgrade() else { return };
+        refresh_organizer(&window, &state_size, &cache);
+        show_grid_cursor(&window, &state_size, &cache);
     });
 
     // "Extract…": save the selected pages (display order) as a new PDF.
     wire_organizer_extract(window, state);
+}
+
+/// The keyboard in the grid: the arrows move over the pages, Space selects,
+/// Shift extends and Enter opens.
+fn wire_organizer_keys(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
+    let weak = window.as_weak();
+    let state_step = state.clone();
+    let cache_step = cache.clone();
+    window.on_grid_step(move |step, extend| {
+        let Some(window) = weak.upgrade() else { return };
+        let position = {
+            let layout = &cache_step.borrow().grid_layout;
+            let cursor = state_step.borrow().organizer_cursor();
+            // Page Up and Page Down go as many rows as are in sight.
+            let rows = layout.cells().get(cursor).map_or(1, |cell| {
+                (f64::from(window.get_organizer_height()) / (cell.height + ORGANIZER_NUMBER_HEIGHT + ORGANIZER_SPACING)) as usize
+            });
+            let (step, times) = match step {
+                0 => (GridStep::Left, 1),
+                1 => (GridStep::Right, 1),
+                2 => (GridStep::Up, 1),
+                3 => (GridStep::Down, 1),
+                4 => (GridStep::First, 1),
+                5 => (GridStep::Last, 1),
+                6 => (GridStep::Up, rows.max(1)),
+                _ => (GridStep::Down, rows.max(1)),
+            };
+            (0..times).fold(cursor, |position, _| layout.step(position, step))
+        };
+        state_step.borrow_mut().move_organizer_cursor(position, extend);
+        refresh_grid_selection(&window, &state_step, &cache_step);
+        show_grid_cursor(&window, &state_step, &cache_step);
+    });
+
+    let weak = window.as_weak();
+    let state_toggle = state.clone();
+    let cache_toggle = cache.clone();
+    window.on_grid_toggle(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let cursor = state_toggle.borrow().organizer_cursor();
+        state_toggle.borrow_mut().organizer_click(cursor, true, false);
+        refresh_grid_selection(&window, &state_toggle, &cache_toggle);
+        show_grid_cursor(&window, &state_toggle, &cache_toggle);
+    });
+
+    let weak = window.as_weak();
+    let state_open = state.clone();
+    window.on_grid_open(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let cursor = state_open.borrow().organizer_cursor();
+        window.invoke_grid_cell_activated(cursor as i32);
+    });
+
+    // A context menu is about the selection: the page it opens on joins in,
+    // alone, unless it was already part of it.
+    let weak = window.as_weak();
+    let state_context = state.clone();
+    let cache_context = cache.clone();
+    window.on_grid_context(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        {
+            let mut state_ref = state_context.borrow_mut();
+            let position = usize::try_from(index).unwrap_or(state_ref.organizer_cursor());
+            if index < 0 && !state_ref.organizer_selection().is_empty() {
+                return;
+            }
+            if !state_ref.organizer_selection().contains(&position) {
+                state_ref.organizer_click(position, false, false);
+            }
+        }
+        refresh_grid_selection(&window, &state_context, &cache_context);
+    });
+
+    let weak = window.as_weak();
+    window.on_organizer_clear_requested(move || {
+        let Some(window) = weak.upgrade() else { return };
+        state.borrow_mut().clear_organizer_selection();
+        refresh_grid_selection(&window, &state, &cache);
+    });
+}
+
+/// Brings the page the keys act on into sight.
+fn show_grid_cursor(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let cursor = state.borrow().organizer_cursor();
+    let scroll = -f64::from(window.get_grid_scroll_y());
+    let view_height = f64::from(window.get_organizer_height());
+    let shown = cache.borrow().grid_layout.scroll_to_show(cursor, scroll, view_height);
+    if shown != scroll {
+        window.set_grid_scroll_y(-shown as f32);
+    }
+    window.set_grid_cursor(cursor as i32);
 }
 
 /// Extraction of the organizer selection: the selected pages, in display
@@ -5689,26 +6331,24 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState) {
                 .iter()
                 .map(|&position| state_ref.original_page(position))
                 .collect();
-            let stem = document
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
+            let stem = stem_of(&window, document.path());
             let count = originals.len();
             (
                 originals,
                 count,
                 document.path().to_path_buf(),
                 document.password().map(str::to_owned),
-                format!("{stem} - {count} pages.pdf"),
+                format!("{}.pdf", texts(&window).invoke_pages_name(stem, count as i32)),
             )
         };
 
         let weak = window.as_weak();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Extract selected pages as PDF")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_extract_title(count as i32))
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
             if let Some(directory) = source.parent() {
                 picker = picker.set_directory(directory);
@@ -5725,11 +6365,16 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState) {
                 source_password: password,
                 ..pdf_write::Edits::default()
             };
-            match pdf_write::save_with_edits(&source, picked.path(), &edits) {
-                Ok(()) => window.set_status_text(
-                    format!("Extracted {count} page(s) to {}", picked.path().display()).into(),
-                ),
-                Err(error) => window.set_status_text(error.to_string().into()),
+            let target = picked.path().to_path_buf();
+            let text = texts(&window).invoke_saving(file_name_of(&target).into());
+            let written = write_in_background(&window, text, move || {
+                pdf_write::save_with_edits(&source, &target, &edits)
+            })
+            .await;
+            leave_after_writing(&window, written.is_ok(), false);
+            match written {
+                Ok(()) => window.notify(texts(&window).invoke_pages_extracted(count as i32, shown(picked.path()))),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -5738,14 +6383,32 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState) {
     });
 }
 
-/// Enters organizer mode: fresh selection, grid built at the top.
+/// What a drag that picked up the page at `from` carries: the whole selection
+/// when the page is part of it.
+fn dragged_pages(state: &AppState, from: usize) -> Vec<usize> {
+    let selection = state.organizer_selection();
+    if selection.contains(&from) {
+        selection.iter().copied().collect()
+    } else {
+        vec![from]
+    }
+}
+
+/// Enters organizer mode: fresh selection, the page being read in sight.
 fn enter_organizer(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
-    state.borrow_mut().clear_organizer_selection();
+    {
+        let mut state_ref = state.borrow_mut();
+        state_ref.clear_organizer_selection();
+        let current = state_ref.current_page();
+        state_ref.move_organizer_cursor(current, false);
+    }
     window.set_organizer(true);
     window.set_grid_scroll_y(0.0);
     window.set_dragged_grid_cell(-1);
     window.set_grid_drop_x(-1.0);
     refresh_organizer(window, state, cache);
+    show_grid_cursor(window, state, cache);
+    window.invoke_focus_document();
 }
 
 /// Leaves organizer mode and hands the view back to the reading column,
@@ -5787,11 +6450,13 @@ fn refresh_organizer(window: &AppWindow, state: &SharedAppState, cache: &SharedV
             cache_ref.grid.set_vec(Vec::new());
             return;
         }
-        // Fixed cell width: a page that stays in its cell keeps its picture.
+        // At the same size, a page that stays in its cell keeps its picture.
+        let pixel_ratio = f64::from(window.window().scale_factor());
+        let cell_width = grid_page_size(window).width();
         let keep_image =
-            cache_ref.grid_jobs.relayout(slot_keys(&state_ref), 0.0, &mut cache_ref.grid_rendered);
+            cache_ref.grid_jobs.relayout(slot_keys(&state_ref), cell_width * pixel_ratio, &mut cache_ref.grid_rendered);
         let available_width = f64::from(window.get_organizer_width());
-        let layout = GridLayout::compute(&state_ref.display_page_sizes(), available_width);
+        let layout = GridLayout::compute(&state_ref.display_page_sizes(), cell_width, available_width, pixel_ratio);
         let selection = state_ref.organizer_selection();
         let cells: Vec<GridCell> = layout
             .cells()
@@ -5809,7 +6474,10 @@ fn refresh_organizer(window: &AppWindow, state: &SharedAppState, cache: &SharedV
         window.set_grid_content_width(layout.content_width() as f32);
         window.set_grid_content_height(layout.total_height() as f32);
         window.set_organizer_selection_count(selection.len() as i32);
+        window.set_grid_first_selected(selection.first().map_or(0, |&first| first as i32 + 1));
         cache_ref.grid_layout = layout;
+        // Before the pages: the one with the focus takes it as it appears.
+        window.set_grid_cursor(state_ref.organizer_cursor() as i32);
         cache_ref.grid.set_vec(cells);
     }
     render_visible_grid(window, state, cache);
@@ -5831,6 +6499,7 @@ fn refresh_grid_selection(window: &AppWindow, state: &SharedAppState, cache: &Sh
         }
     }
     window.set_organizer_selection_count(selection.len() as i32);
+    window.set_grid_first_selected(selection.first().map_or(0, |&first| first as i32 + 1));
 }
 
 /// Renders grid cells within the visible band (± margin) and evicts the
@@ -5853,7 +6522,7 @@ fn render_visible_grid(window: &AppWindow, state: &SharedAppState, cache: &Share
     let keep = visible.start.saturating_sub(THUMB_RENDER_MARGIN)
         ..(visible.end + THUMB_RENDER_MARGIN).min(cache_ref.grid_layout.len());
 
-    cache_ref.worker.retain(RenderTarget::Grid, |slot| keep.contains(&slot));
+    cache_ref.worker.retain(RenderTarget::Grid, |request| keep.contains(&request.slot));
     let (wanted, evicted) = cache_ref.grid_jobs.plan(&mut cache_ref.grid_rendered, &visible, &keep);
     for index in wanted {
         let original = state_ref.original_page(index);
@@ -5866,7 +6535,7 @@ fn render_visible_grid(window: &AppWindow, state: &SharedAppState, cache: &Share
             generation: cache_ref.grid_jobs.generation,
             slot: index,
             page: original,
-            scale: ORGANIZER_CELL_WIDTH / page_width,
+            scale: scale_for_width(cache_ref.grid_jobs.scale, page_width),
             rotation: state_ref.page_rotation(original),
             region: None,
         });
@@ -5909,10 +6578,11 @@ fn carried_image(
 /// slots. Runs on the UI thread, woken by the worker (`render-ready`).
 /// Outcomes nobody waits for any more — a superseded layout, a page that
 /// scrolled away — are dropped.
-fn deliver_renders(window: &AppWindow, cache: &SharedViewCache) {
+fn deliver_renders(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let mut page_changed = false;
     loop {
         let Some(RenderOutcome { request, result }) = cache.borrow().worker.try_recv() else {
-            return;
+            break;
         };
         let mut cache_ref = cache.borrow_mut();
         let cache_ref = &mut *cache_ref;
@@ -5928,21 +6598,17 @@ fn deliver_renders(window: &AppWindow, cache: &SharedViewCache) {
             RenderTarget::Thumbnail => (&mut cache_ref.thumb_jobs, &mut cache_ref.thumb_rendered),
             RenderTarget::Grid => (&mut cache_ref.grid_jobs, &mut cache_ref.grid_rendered),
         };
-        if !tracker.accept(request.generation, request.slot) {
+        if !tracker.accept(request.generation, request.slot, request.scale) {
             continue;
         }
         let page = match result {
             Ok(page) => page,
             Err(error) => {
-                window.set_status_text(error.into());
+                window.notify_error(texts(window).invoke_not_drawn(reason(&texts(window), &AppError::Pdf(error))));
                 continue;
             }
         };
-        let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-            &page.pixels,
-            page.width,
-            page.height,
-        ));
+        let image = Image::from_rgba8(page);
         tracker.stale.remove(&request.slot);
         rendered.insert(request.slot);
         match request.target {
@@ -5957,6 +6623,7 @@ fn deliver_renders(window: &AppWindow, cache: &SharedViewCache) {
                     slot.image = image;
                     model.set_row_data(request.slot, slot);
                 }
+                page_changed |= request.target == RenderTarget::Canvas;
             }
             RenderTarget::Grid => {
                 if let Some(mut cell) = cache_ref.grid.row_data(request.slot) {
@@ -5965,6 +6632,10 @@ fn deliver_renders(window: &AppWindow, cache: &SharedViewCache) {
                 }
             }
         }
+    }
+    // Highlights are drawn from the picture of their page.
+    if page_changed && !state.borrow().pending_markups().is_empty() {
+        rebuild_pending_highlights(window, state, cache);
     }
 }
 
@@ -5979,6 +6650,13 @@ fn wire_scrolling(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         let (Some(window), Some(cache)) = (weak.upgrade(), cache_weak.upgrade()) else {
             return;
         };
+        // Pages lowered to clear the search bar take their usual place as
+        // soon as that can be done without moving them on screen.
+        let lowered = window.get_page_lowered();
+        if lowered > 0.0 && -window.get_scroll_y() >= lowered {
+            window.set_page_lowered(0.0);
+            window.set_scroll_y(window.get_scroll_y() + lowered);
+        }
         update_current_page_indicator(&window, &state_scroll, &cache);
         // The content moved under the pointer: whatever it rested on is not
         // there any more. (The next pointer move finds the new link.)
@@ -6030,7 +6708,9 @@ fn wire_scrolling(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             if state_ref.document().is_none() {
                 return;
             }
-            if matches!(state_ref.zoom_mode(), ZoomMode::Manual(_)) {
+            if cache.borrow().pixel_ratio != f64::from(window.window().scale_factor()) {
+                true // on another monitor: its pixels are of another size
+            } else if matches!(state_ref.zoom_mode(), ZoomMode::Manual(_)) {
                 false // manual zoom is viewport-independent
             } else {
                 let on_screen = cache.borrow().scale;
@@ -6042,10 +6722,14 @@ fn wire_scrolling(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
                 }
             }
         };
+        let new_screen = cache.borrow().pixel_ratio != f64::from(window.window().scale_factor());
         if needs_refresh {
             refresh_view(&window, &state, &cache);
         } else {
             render_visible(&window, &state, &cache);
+        }
+        if new_screen {
+            refresh_thumbnails(&window, &state, &cache);
         }
         // The sidebar height follows the window height, so a resize can
         // expose new thumbnails too.
@@ -6075,6 +6759,13 @@ fn canvas_size(window: &AppWindow) -> (f64, f64) {
 fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     // Zoom, an edit, a relayout: positions on screen mean something else now.
     clear_link_hover(window, cache);
+    if matches!(cache.borrow().arranging, Some(Arranging::NewTextBox { .. })) {
+        stop_arranging(window, cache);
+    }
+    if cache.borrow().software_renderer {
+        let longest = SOFTWARE_LONGEST_SIDE / f64::from(window.window().scale_factor());
+        state.borrow_mut().set_longest_side(longest);
+    }
     {
         let state_ref = state.borrow();
         let Some(document) = state_ref.document() else {
@@ -6094,17 +6785,19 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
             Ok(Some(scale)) => scale,
             Ok(None) => return,
             Err(error) => {
-                window.set_status_text(error.to_string().into());
+                window.notify_error(texts(window).invoke_not_drawn(reason(&texts(window), &error)));
                 return;
             }
         };
 
         // Display order: the canvas previews the pending page order live.
+        let pixel_ratio = f64::from(window.window().scale_factor());
         let layout = PageLayout::compute(
             &state_ref.display_page_sizes(),
             scale,
             PAGE_SPACING,
             state_ref.spread_mode(),
+            pixel_ratio,
         );
         let mut cache_ref = cache.borrow_mut();
         let cache_ref = &mut *cache_ref;
@@ -6113,7 +6806,7 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
         // must not re-rasterize anything), stretched until re-rendered
         // otherwise (zooming).
         let keep_image =
-            cache_ref.canvas_jobs.relayout(slot_keys(&state_ref), scale, &mut cache_ref.rendered);
+            cache_ref.canvas_jobs.relayout(slot_keys(&state_ref), scale * pixel_ratio, &mut cache_ref.rendered);
         let slots: Vec<PageSlot> = layout
             .placements()
             .iter()
@@ -6132,26 +6825,18 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
 
         cache_ref.layout = layout;
         cache_ref.scale = scale;
+        cache_ref.pixel_ratio = pixel_ratio;
         cache_ref.slots.set_vec(slots);
 
         window.set_document_name(document.file_name().into());
-        window.set_page_count(document.page_count() as i32);
-        window.set_zoom_percent((scale * 100.0).round() as i32);
+        window.set_page_count(state_ref.page_count() as i32);
+        window.set_zoom_percent(percent_of_scale(scale).round() as i32);
         // Drives the toolbar's "Save As…" enablement alongside pending
         // highlights; refresh_view is the single choke point for both
         // rotating and opening (which resets the rotation).
         window.set_can_undo(state_ref.can_undo());
         window.set_can_redo(state_ref.can_redo());
         window.set_has_unsaved_edits(state_ref.has_unsaved_edits());
-        // Scanned documents announce their OCR candidates up front.
-        let status = match document.image_only_count() {
-            0 => document.path().display().to_string(),
-            count => format!(
-                "{} — {count} page(s) without a text layer (OCR candidates)",
-                document.path().display()
-            ),
-        };
-        window.set_status_text(status.into());
     }
     // Pending annotation deletions (and their undo) show by hiding the
     // annotation natively; the affected pages are re-rendered below.
@@ -6166,7 +6851,6 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
     // Page tops and rect sizes depend on the scale; keep overlays in sync.
     rebuild_search_highlights(window, state, cache);
     rebuild_selection_overlay(window, state, cache);
-    rebuild_pending_highlights(window, state, cache);
     rebuild_free_text_overlay(window, state, cache);
     rebuild_stamp_overlay(window, state, cache);
     refresh_active_stamp(window, state, cache);
@@ -6176,69 +6860,52 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
     refresh_form_widgets(window, state, cache);
 }
 
-/// Recomputes the highlight overlay model from the active search, projecting
-/// hit rectangles (points) into viewport geometry at the current scale.
+/// Syncs the search bar and the edge of the current match with the active
+/// search; its colours go in with the pending highlights.
 fn rebuild_search_highlights(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
-    let state_ref = state.borrow();
-    let cache_ref = cache.borrow();
-
-    let highlights: Vec<SearchHighlight> = match state_ref.document() {
-        Some(document) => {
-            let scale = cache_ref.scale;
-            let current = state_ref.current_hit_index();
-            state_ref
-                .search_hits()
-                .iter()
-                .enumerate()
-                .filter_map(|(index, hit)| {
-                    // Hit rects live in unrotated page space; the overlay
-                    // is drawn in the page's own rotated view, on its slot
-                    // in the display order.
-                    let page_size = document.page_size(hit.page).ok()?;
-                    let rect = state_ref.page_rotation(hit.page).apply_to_rect(hit.rect, page_size);
-                    let position = state_ref.order_position(hit.page)?;
-                    let placement = cache_ref.layout.placement(position);
-                    Some(SearchHighlight {
-                        x: (placement.x + rect.x * scale) as f32,
-                        y: (placement.y + rect.y * scale) as f32,
-                        width: (rect.width * scale) as f32,
-                        height: (rect.height * scale) as f32,
-                        current: Some(index) == current,
-                    })
-                })
-                .collect()
-        }
-        None => Vec::new(),
-    };
-
-    let status = match (state_ref.current_hit_index(), highlights.len()) {
-        (Some(current), count) => {
-            let total = if state_ref.search_capped() {
-                format!("{MAX_SEARCH_HITS}+")
-            } else {
-                count.to_string()
-            };
-            format!("{} / {total}", current + 1)
-        }
-        (None, _) => String::new(),
-    };
-    window.set_search_active(!highlights.is_empty());
-    window.set_search_status(status.into());
-    window.set_search_highlights(ModelRc::from(Rc::new(VecModel::from(highlights))));
+    {
+        let state_ref = state.borrow();
+        let cache_ref = cache.borrow();
+        let hits = state_ref.search_hits();
+        let current = state_ref.current_hit_index();
+        let edge = current.and_then(|index| {
+            let hit = &hits[index];
+            // Hit rects live in unrotated page space; the overlay is drawn in
+            // the page's own rotated view, on its slot in the display order.
+            let page_size = state_ref.document()?.page_size(hit.page).ok()?;
+            let rect = state_ref.page_rotation(hit.page).apply_to_rect(hit.rect, page_size);
+            let placement = cache_ref.layout.placement(state_ref.order_position(hit.page)?);
+            Some(SearchHighlight {
+                x: (placement.x + rect.x * cache_ref.scale) as f32,
+                y: (placement.y + rect.y * cache_ref.scale) as f32,
+                width: (rect.width * cache_ref.scale) as f32,
+                height: (rect.height * cache_ref.scale) as f32,
+            })
+        });
+        window.set_search_current(current.map_or(0, |index| index + 1) as i32);
+        window.set_search_total(hits.len() as i32);
+        window.set_search_capped(state_ref.search_capped());
+        window.set_search_missed(false);
+        window.set_search_active(!hits.is_empty());
+        window.set_search_highlights(ModelRc::from(Rc::new(VecModel::from_iter(edge))));
+    }
+    rebuild_pending_highlights(window, state, cache);
 }
 
-/// Scrolls the main view so the current search hit sits near the vertical
-/// center of the canvas.
+/// Scrolls the main view so the current search hit sits near its middle,
+/// never under the search bar.
 fn scroll_to_current_hit(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
-    let target = {
+    /// Room left between the bar and the hit.
+    const MARGIN: f64 = 12.0;
+    let (scroll_y, scroll_x, lowered) = {
         let state_ref = state.borrow();
         let cache_ref = cache.borrow();
         let Some(current) = state_ref.current_hit_index() else {
             return;
         };
         let hit = &state_ref.search_hits()[current];
-        let (_, canvas_height) = canvas_size(window);
-        // The hit rect is in unrotated page space; center on its view spot.
+        let (canvas_width, canvas_height) = canvas_size(window);
+        // The hit rect is in unrotated page space; work on its view spot.
         let rect = match state_ref.document().and_then(|document| {
             document.page_size(hit.page).ok()
         }) {
@@ -6248,12 +6915,33 @@ fn scroll_to_current_hit(window: &AppWindow, state: &SharedAppState, cache: &Sha
         let Some(position) = state_ref.order_position(hit.page) else {
             return; // the hit's page is deleted from the pending view
         };
-        let hit_center = cache_ref.layout.offset_of(position)
-            + (rect.y + rect.height / 2.0) * cache_ref.scale;
+        let scale = cache_ref.scale;
+        let placement = cache_ref.layout.placement(position);
+        let top = placement.y + rect.y * scale;
         let max_scroll = (cache_ref.layout.total_height() - canvas_height).max(0.0);
-        (hit_center - canvas_height / 2.0).clamp(0.0, max_scroll)
+        let scroll_y = (top + rect.height * scale / 2.0 - canvas_height / 2.0).clamp(0.0, max_scroll);
+
+        // Sideways only when the hit is out of sight.
+        let left = cache_ref.content_offset(canvas_width) + placement.x + rect.x * scale;
+        let right = left + rect.width * scale;
+        let max_scroll = (cache_ref.layout.content_width() - canvas_width).max(0.0);
+        let mut scroll_x = (-f64::from(window.get_scroll_x())).clamp(0.0, max_scroll);
+        if left < scroll_x || right > scroll_x + canvas_width {
+            scroll_x = ((left + right - canvas_width) / 2.0).clamp(0.0, max_scroll);
+        }
+
+        let covered = right - scroll_x > f64::from(window.get_search_cover_left()) - MARGIN
+            && left - scroll_x < f64::from(window.get_search_cover_right()) + MARGIN;
+        let (scroll_y, lowered) = if covered {
+            clear_of_cover(scroll_y, top, f64::from(window.get_search_cover_bottom()) + MARGIN)
+        } else {
+            (scroll_y, 0.0)
+        };
+        (scroll_y, scroll_x, lowered)
     };
-    window.set_scroll_y(-target as f32);
+    window.set_page_lowered(lowered as f32);
+    window.set_scroll_y(-scroll_y as f32);
+    window.set_scroll_x(-scroll_x as f32);
     render_visible(window, state, cache);
 }
 
@@ -6279,18 +6967,51 @@ fn render_visible(window: &AppWindow, state: &SharedAppState, cache: &SharedView
         let keep = visible.start.saturating_sub(RENDER_MARGIN)
             ..(visible.end + RENDER_MARGIN).min(cache_ref.layout.len());
 
-        cache_ref.worker.retain(RenderTarget::Canvas, |slot| keep.contains(&slot));
-        let (wanted, evicted) = cache_ref.canvas_jobs.plan(&mut cache_ref.rendered, &visible, &keep);
+        // The page being read gets all its pixels; the ones around it fewer
+        // if it is large, or a few plans would take gigabytes.
+        let reading = cache_ref.layout.most_visible(scroll_top, canvas_height);
+        let (scale, pixel_ratio) = (cache_ref.scale, cache_ref.pixel_ratio);
+        let mut reduced = HashSet::new();
+        let scales: HashMap<usize, f64> = keep
+            .clone()
+            .filter_map(|slot| {
+                let size = state_ref.rotated_page_size(state_ref.original_page(slot)).ok()?;
+                let full = raster_scale(size, scale, pixel_ratio);
+                let nearby = nearby_raster_scale(size, scale, pixel_ratio);
+                if slot == reading {
+                    return Some((slot, full));
+                }
+                if nearby < full {
+                    reduced.insert(slot);
+                }
+                Some((slot, nearby))
+            })
+            .collect();
+        cache_ref.canvas_jobs.adjust(&mut cache_ref.rendered, &scales);
+        cache_ref.worker.retain(RenderTarget::Canvas, |request| {
+            scales.get(&request.slot) == Some(&request.scale)
+        });
+        let (mut wanted, evicted) = cache_ref.canvas_jobs.plan(&mut cache_ref.rendered, &visible, &keep);
+        // First the pages that hold more than their share now: their memory
+        // is needed for the one being read.
+        let shown = &cache_ref.canvas_jobs.shown;
+        wanted.sort_by_key(|slot| {
+            !(reduced.contains(slot) && shown.get(slot) > scales.get(slot))
+        });
         for index in wanted {
             // Slot `index` is a display position; render the page the
             // pending order puts there.
             let original = state_ref.original_page(index);
+            let Some(&scale) = scales.get(&index) else {
+                cache_ref.canvas_jobs.pending.remove(&index);
+                continue;
+            };
             cache_ref.worker.request(RenderRequest {
                 target: RenderTarget::Canvas,
                 generation: cache_ref.canvas_jobs.generation,
                 slot: index,
                 page: original,
-                scale: cache_ref.scale,
+                scale,
                 rotation: state_ref.page_rotation(original),
                 region: None,
             });
@@ -6353,23 +7074,24 @@ fn refresh_thumbnails(window: &AppWindow, state: &SharedAppState, cache: &Shared
             return;
         }
         // Zoom-independent, so a page that stays in its slot keeps its
-        // thumbnail as is (the scale never differs).
+        // thumbnail as is, on the same screen.
+        let pixel_ratio = f64::from(window.window().scale_factor());
         let keep_image =
-            cache_ref.thumb_jobs.relayout(slot_keys(&state_ref), 0.0, &mut cache_ref.thumb_rendered);
+            cache_ref.thumb_jobs.relayout(slot_keys(&state_ref), pixel_ratio, &mut cache_ref.thumb_rendered);
 
         // Display order (like the canvas) with rotated sizes — sideways
         // rotations change the aspect ratio, so the column is rebuilt on
         // rotation and order changes too.
-        let slots: Vec<PageSlot> = state_ref
+        let mut slots: Vec<PageSlot> = state_ref
             .display_page_sizes()
             .iter()
             .enumerate()
             .map(|(index, &(width, height))| PageSlot {
-                // The sidebar lays thumbnails out itself; x/y are unused.
+                // The panel centres them; `y` follows below.
                 x: 0.0,
                 y: 0.0,
                 width: THUMBNAIL_WIDTH as f32,
-                height: (height * THUMBNAIL_WIDTH / width) as f32,
+                height: ((height * scale_for_width(THUMBNAIL_WIDTH, width) * pixel_ratio).ceil() / pixel_ratio) as f32,
                 image: carried_image(&keep_image, index, |old| cache_ref.thumbs.row_data(old).map(|slot| slot.image)),
             })
             .collect();
@@ -6378,9 +7100,14 @@ fn refresh_thumbnails(window: &AppWindow, state: &SharedAppState, cache: &Shared
         // change (moves and deletions alike).
         window.set_reordered(state_ref.pages_edited());
         cache_ref.thumb_layout = PageLayout::from_heights(
-            slots.iter().map(|slot| slot.height as f64),
+            slots.iter().map(|slot| f64::from(slot.height) + THUMBNAIL_LABEL),
             PAGE_SPACING,
         );
+        for (index, slot) in slots.iter_mut().enumerate() {
+            // On a whole pixel, like the pages.
+            slot.y = ((cache_ref.thumb_layout.offset_of(index) * pixel_ratio).round() / pixel_ratio) as f32;
+        }
+        window.set_thumbnails_height(cache_ref.thumb_layout.total_height() as f32);
         cache_ref.thumbs.set_vec(slots);
     }
     render_visible_thumbnails(window, state, cache);
@@ -6406,7 +7133,7 @@ fn render_visible_thumbnails(window: &AppWindow, state: &SharedAppState, cache: 
     let keep = visible.start.saturating_sub(THUMB_RENDER_MARGIN)
         ..(visible.end + THUMB_RENDER_MARGIN).min(cache_ref.thumb_layout.len());
 
-    cache_ref.worker.retain(RenderTarget::Thumbnail, |slot| keep.contains(&slot));
+    cache_ref.worker.retain(RenderTarget::Thumbnail, |request| keep.contains(&request.slot));
     let (wanted, evicted) = cache_ref.thumb_jobs.plan(&mut cache_ref.thumb_rendered, &visible, &keep);
     for index in wanted {
         // Slot `index` shows the page the pending order puts there.
@@ -6422,7 +7149,7 @@ fn render_visible_thumbnails(window: &AppWindow, state: &SharedAppState, cache: 
             generation: cache_ref.thumb_jobs.generation,
             slot: index,
             page: original,
-            scale: THUMBNAIL_WIDTH / page_width,
+            scale: scale_for_width(THUMBNAIL_WIDTH, page_width) * cache_ref.thumb_jobs.scale,
             rotation: state_ref.page_rotation(original),
             region: None,
         });
@@ -6461,6 +7188,16 @@ fn keep_current_thumbnail_visible(
     };
     window.set_thumbs_scroll_y(-target as f32);
     render_visible_thumbnails(window, state, cache);
+}
+
+/// Lays the pages out again, at another zoom for instance, and stays on the
+/// page being read.
+fn relayout_at_current_page(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    // Until the view scrolls there, another page may lie where it was.
+    let current = state.borrow().current_page();
+    refresh_view(window, state, cache);
+    state.borrow_mut().set_current_page(current);
+    scroll_to_current_page(window, state, cache);
 }
 
 /// Scrolls so the current page starts at the top of the canvas (with its
@@ -6642,7 +7379,7 @@ fn show_link_preview(window: &AppWindow, state: &SharedAppState, cache: &SharedV
             // Say why there is nothing to preview, or the feature looks
             // broken on every document whose glossary was never printed.
             window.set_link_preview_caption(
-                format!("This link's destination is not in the document (\"{name}\")").into(),
+                texts(window).invoke_link_nowhere(name.into()),
             );
             window.set_link_preview_has_image(false);
             window.set_link_preview_visible(true);
@@ -6659,18 +7396,18 @@ fn show_link_preview(window: &AppWindow, state: &SharedAppState, cache: &SharedV
     let rotation = state_ref.page_rotation(page);
     let mut cache_ref = cache.borrow_mut();
     let geometry = crate::links::preview_geometry(page_size, rotation, view, cache_ref.scale);
-    let caption = format!("Page {}", position + 1);
+    let caption: String = texts(window).invoke_page(position as i32 + 1).into();
+    let pixel_ratio = f64::from(window.window().scale_factor());
     let key: PreviewKey = (
         page,
         (geometry.region.x * 10.0).round() as i32,
         (geometry.region.y * 10.0).round() as i32,
-        (geometry.scale * 100.0).round() as i32,
+        (geometry.scale * pixel_ratio * 100.0).round() as i32,
         rotation,
     );
 
     if let Some(image) = cache_ref.link_previews.get(&key).cloned() {
-        let size = image.size();
-        display_link_preview(window, image, size.width as f32, size.height as f32, &caption);
+        display_link_preview(window, image, &caption);
         return;
     }
     cache_ref.link_preview_pending = Some((key, caption));
@@ -6680,16 +7417,18 @@ fn show_link_preview(window: &AppWindow, state: &SharedAppState, cache: &SharedV
         generation,
         slot: 0,
         page,
-        scale: geometry.scale,
+        scale: geometry.scale * pixel_ratio,
         rotation,
         region: Some(geometry.region),
     });
 }
 
-fn display_link_preview(window: &AppWindow, image: Image, width: f32, height: f32, caption: &str) {
+fn display_link_preview(window: &AppWindow, image: Image, caption: &str) {
+    // Rasterized for this screen: one pixel each.
+    let (size, pixel_ratio) = (image.size(), window.window().scale_factor());
     window.set_link_preview_image(image);
-    window.set_link_preview_width(width);
-    window.set_link_preview_height(height);
+    window.set_link_preview_width(size.width as f32 / pixel_ratio);
+    window.set_link_preview_height(size.height as f32 / pixel_ratio);
     window.set_link_preview_caption(caption.into());
     window.set_link_preview_has_image(true);
     window.set_link_preview_visible(true);
@@ -6701,7 +7440,7 @@ fn deliver_link_preview(
     window: &AppWindow,
     cache: &mut ViewCache,
     generation: u64,
-    result: Result<pdf_core::RenderedPage, String>,
+    result: Result<Picture, pdf_core::PdfError>,
 ) {
     if generation != cache.link_preview_serial {
         return;
@@ -6711,16 +7450,12 @@ fn deliver_link_preview(
     };
     // A failed preview is not worth a status message: the link still works.
     let Ok(page) = result else { return };
-    let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-        &page.pixels,
-        page.width,
-        page.height,
-    ));
+    let image = Image::from_rgba8(page);
     if cache.link_previews.len() >= MAX_CACHED_PREVIEWS {
         cache.link_previews.clear();
     }
     cache.link_previews.insert(key, image.clone());
-    display_link_preview(window, image, page.width as f32, page.height as f32, &caption);
+    display_link_preview(window, image, &caption);
 }
 
 /// A click at viewport point `(x, y)`: follows the link there, if any.
@@ -6740,18 +7475,19 @@ fn follow_link(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCac
         }
         pdf_core::LinkTarget::Uri(uri) => match crate::links::openable_uri(uri) {
             Ok(uri) => match crate::links::open_uri(uri) {
-                Ok(()) => window.set_status_text(format!("Opening {uri}").into()),
-                Err(error) => window.set_status_text(
-                    format!("Could not open {uri}: {error} (is a web browser set up?)").into(),
-                ),
+                Ok(()) => window.notify(texts(window).invoke_link_opening(uri.into())),
+                Err(error) => {
+                    eprintln!("could not open {uri}: {error}");
+                    window.notify_error(texts(window).invoke_link_not_opened(uri.into()));
+                }
             },
-            Err(reason) => window.set_status_text(format!("Not opening this link: {reason}").into()),
+            Err((problem, scheme)) => {
+                window.notify(texts(window).invoke_link_problem(problem, scheme.into()));
+            }
         },
-        pdf_core::LinkTarget::Unresolved(name) => window.set_status_text(
-            format!("This link leads nowhere: its destination \"{name}\" is not in the document").into(),
-        ),
+        pdf_core::LinkTarget::Unresolved(name) => window.notify(texts(window).invoke_link_nowhere(name.into())),
         pdf_core::LinkTarget::Other => {
-            window.set_status_text("This link's action is not supported yet".into());
+            window.notify(texts(window).invoke_link_unsupported());
         }
     }
 }
@@ -6771,7 +7507,7 @@ fn jump_to_link_destination(
         let (Some(document), Some(position)) = (state_ref.document(), state_ref.order_position(page)) else {
             drop(cache_ref);
             drop(state_ref);
-            window.set_status_text("That link leads to a page that has been deleted".into());
+            window.notify(texts(window).invoke_link_page_deleted());
             return;
         };
         let Ok(page_size) = document.page_size(page) else { return };
@@ -6787,6 +7523,9 @@ fn jump_to_link_destination(
     };
 
     if let Some(here) = view_anchor(window, state, cache) {
+        if let Some(from) = state.borrow().order_position(here.page) {
+            window.invoke_offer_back(from as i32 + 1);
+        }
         let mut cache_ref = cache.borrow_mut();
         cache_ref.link_back.push(here);
         if cache_ref.link_back.len() > MAX_LINK_HISTORY {
@@ -6854,6 +7593,7 @@ fn scroll_view_to(window: &AppWindow, state: &SharedAppState, cache: &SharedView
 
 /// Alt+Left / Alt+Right: the previous / next place in the link history.
 fn step_link_history(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, forward: bool) {
+    window.invoke_offer_back(0);
     loop {
         let entry = {
             let mut cache_ref = cache.borrow_mut();
@@ -6926,6 +7666,33 @@ mod tests {
     }
 
     #[test]
+    fn the_page_field_takes_only_pages_of_the_document() {
+        assert_eq!(typed_page(" 12 ", 40), Some(11));
+        assert_eq!(typed_page("1", 40), Some(0));
+        assert_eq!(typed_page("40", 40), Some(39));
+        for wrong in ["", "0", "41", "-1", "1.5", "two"] {
+            assert_eq!(typed_page(wrong, 40), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn file_sizes_are_readable() {
+        assert_eq!(file_size(512), "0.5 kB");
+        assert_eq!(file_size(12_040), "12.0 kB");
+        assert_eq!(file_size(20_500_000), "20.5 MB");
+    }
+
+    #[test]
+    fn the_bounds_hold_every_rectangle() {
+        let rect = |x, y, width, height| SelectionRect { x, y, width, height };
+        assert_eq!(bounds_of(&[]), SelectionRect::default());
+        assert_eq!(
+            bounds_of(&[rect(10.0, 20.0, 30.0, 5.0), rect(5.0, 30.0, 10.0, 8.0)]),
+            rect(5.0, 20.0, 35.0, 18.0),
+        );
+    }
+
+    #[test]
     fn a_relayout_keeps_each_page_its_picture_wherever_it_lands() {
         let mut tracker = RenderTracker::default();
         let mut rendered = HashSet::new();
@@ -6986,11 +7753,11 @@ mod tests {
 
         // Two arrive; one of an older layout and one never asked for do not.
         let generation = tracker.generation;
-        assert!(tracker.accept(generation, 5));
-        assert!(tracker.accept(generation, 4));
-        assert!(!tracker.accept(generation, 5), "an outcome is accepted once");
-        assert!(!tracker.accept(generation - 1, 6));
-        assert!(!tracker.accept(generation, 9));
+        assert!(tracker.accept(generation, 5, 1.0));
+        assert!(tracker.accept(generation, 4, 1.0));
+        assert!(!tracker.accept(generation, 5, 1.0), "an outcome is accepted once");
+        assert!(!tracker.accept(generation - 1, 6, 1.0));
+        assert!(!tracker.accept(generation, 9, 1.0));
         rendered = set(&[5, 4]);
         tracker.stale = set(&[2]);
 
@@ -7003,8 +7770,51 @@ mod tests {
         assert_eq!(wanted, [8, 9]);
         assert_eq!(rendered, set(&[5]));
         assert!(tracker.stale.is_empty());
-        assert!(!tracker.accept(generation, 3));
-        assert!(tracker.accept(generation, 6), "still wanted: it stayed in range");
+        assert!(!tracker.accept(generation, 3, 1.0));
+        assert!(tracker.accept(generation, 6, 1.0), "still wanted: it stayed in range");
+    }
+
+    #[test]
+    fn another_resolution_asks_again_and_refuses_what_was_asked_before() {
+        let mut tracker = RenderTracker::default();
+        let mut rendered = HashSet::new();
+        tracker.relayout(keys(&[0, 1]), 1.0, &mut rendered);
+        let generation = tracker.generation;
+        // Reading the first page.
+        let first = HashMap::from([(0, 4.0), (1, 2.0)]);
+        tracker.adjust(&mut rendered, &first);
+        assert_eq!(tracker.plan(&mut rendered, &(0..1), &(0..2)).0, [0, 1]);
+        assert!(tracker.accept(generation, 0, 4.0));
+        rendered.insert(0);
+
+        // Now the second, whose smaller picture has not arrived yet.
+        let second = HashMap::from([(0, 2.0), (1, 4.0)]);
+        tracker.adjust(&mut rendered, &second);
+        assert_eq!(tracker.stale, set(&[0]), "still on screen, as a stand-in");
+        assert_eq!(tracker.plan(&mut rendered, &(1..2), &(0..2)).0, [1, 0]);
+        assert!(!tracker.accept(generation, 1, 2.0), "asked before, at another scale");
+        assert!(tracker.accept(generation, 1, 4.0));
+        rendered.insert(1);
+
+        // Nothing to do while nothing changes, not even after an edit that
+        // moves the pages.
+        tracker.adjust(&mut rendered, &second);
+        assert!(tracker.stale.contains(&0) && rendered.contains(&1));
+        tracker.relayout(keys(&[1]), 1.0, &mut rendered);
+        tracker.adjust(&mut rendered, &HashMap::from([(0, 4.0)]));
+        assert_eq!(rendered, set(&[0]));
+    }
+
+    #[test]
+    fn a_letter_goes_to_the_next_menu_row_that_starts_with_it() {
+        let titles = ["Save", "", "Export", "Print…", "Save As…"].map(str::to_owned);
+        assert_eq!(next_with_letter(&titles, -1, "s"), 0);
+        assert_eq!(next_with_letter(&titles, 0, "S"), 4);
+        assert_eq!(next_with_letter(&titles, 4, "s"), 0, "round to the start");
+        assert_eq!(next_with_letter(&titles, 3, "p"), 3, "the only one");
+        assert_eq!(next_with_letter(&titles, 0, "z"), -1);
+        assert_eq!(next_with_letter(&titles, 0, " "), -1);
+        assert_eq!(next_with_letter(&[], -1, "s"), -1);
     }
 
     #[test]
@@ -7029,5 +7839,342 @@ mod tests {
         assert_eq!(markup_overlay_rect(MarkupKind::Underline, tiny).height, MARKUP_LINE_MIN_THICKNESS);
         let hairline = PageRect { height: 0.5, ..line };
         assert_eq!(markup_overlay_rect(MarkupKind::Underline, hairline).height, 0.5);
+    }
+
+    /// A window without a screen, for tests that press what the user would.
+    /// Slint keeps the platform per thread, and each test has its own.
+    struct Headless(Rc<slint::platform::software_renderer::MinimalSoftwareWindow>);
+
+    impl slint::platform::Platform for Headless {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// The whole interface with `document` of the corpus open.
+    fn open_headless(document: &str) -> (AppWindow, SharedAppState) {
+        let adapter = slint::platform::software_renderer::MinimalSoftwareWindow::new(
+            slint::platform::software_renderer::RepaintBufferType::NewBuffer,
+        );
+        slint::platform::set_platform(Box::new(Headless(adapter))).unwrap();
+        let window = AppWindow::new().unwrap();
+        // Not the language of the computer that runs the tests.
+        slint::select_bundled_translation("en").unwrap();
+        window.window().set_size(slint::PhysicalSize::new(1200, 900));
+        let state = SharedAppState::new(
+            AppState::new(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .into(),
+        );
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus")
+            .join(document);
+        wire(&window, state.clone(), Some(path));
+        (window, state)
+    }
+
+    #[test]
+    fn the_page_counter_follows_the_pages_of_the_pending_view() {
+        let (window, state) = open_headless("three-pages.pdf");
+        let shown = |window: &AppWindow| (window.get_current_page(), window.get_page_count());
+        assert_eq!(shown(&window), (1, 3));
+
+        window.invoke_thumbnail_delete_requested(0);
+        assert_eq!(shown(&window), (1, 2), "deleted");
+        window.invoke_undo_requested();
+        assert_eq!(shown(&window), (1, 3), "undone");
+        window.invoke_redo_requested();
+        assert_eq!(shown(&window), (1, 2), "redone");
+        window.invoke_reset_pages_requested();
+        // The page in view stays in view, and is the second one again.
+        assert_eq!(shown(&window), (2, 3), "reset");
+
+        // Several at once, from the organizer.
+        window.invoke_organizer_toggle_requested();
+        state.borrow_mut().organizer_click(0, false, false);
+        state.borrow_mut().organizer_click(1, true, false);
+        window.invoke_organizer_delete_requested();
+        assert_eq!(shown(&window), (1, 1), "deleted in the organizer");
+        window.invoke_undo_requested();
+        assert_eq!(window.get_page_count(), 3, "undone in the organizer");
+    }
+
+    #[test]
+    fn undo_on_a_notice_is_only_about_what_it_says() {
+        let (window, _state) = open_headless("three-pages.pdf");
+        window.invoke_thumbnail_delete_requested(0);
+        assert_eq!(window.get_notice(), "1 page deleted");
+        window.invoke_undo_requested();
+        assert_eq!(window.get_page_count(), 3);
+        assert_ne!(window.get_notice(), "1 page deleted");
+
+        window.invoke_organizer_toggle_requested();
+        window.invoke_organizer_select_all_requested();
+        window.invoke_organizer_delete_requested();
+        assert_eq!(window.get_page_count(), 3, "never all of them");
+        assert_eq!(window.get_notice(), "A document must keep at least one page.");
+    }
+
+    #[test]
+    fn pages_are_selected_and_moved_without_the_mouse() {
+        let (window, state) = open_headless("three-pages.pdf");
+        window.invoke_organizer_toggle_requested();
+        window.invoke_grid_toggle();
+        assert_eq!(window.get_organizer_selection_count(), 1);
+        window.invoke_organizer_move_to_requested(3);
+        assert_eq!(state.borrow().page_order(), [1, 2, 0]);
+        assert_eq!(window.get_grid_first_selected(), 3);
+        window.invoke_grid_step(4, false);
+        window.invoke_grid_step(5, true);
+        assert_eq!(window.get_organizer_selection_count(), 3);
+        // A context menu on a selected page keeps the selection; on another
+        // it takes that one alone.
+        window.invoke_grid_context(1);
+        assert_eq!(window.get_organizer_selection_count(), 3);
+        window.invoke_organizer_clear_requested();
+        window.invoke_grid_context(1);
+        assert_eq!(window.get_grid_first_selected(), 2);
+    }
+
+    #[test]
+    fn a_percentage_asked_for_is_the_one_shown() {
+        let (window, _state) = open_headless("text.pdf");
+        for percent in [50, 75, 100, 125, 150, 200, 400, 600] {
+            window.invoke_zoom_to_requested(percent);
+            assert_eq!(window.get_zoom_percent(), percent);
+        }
+        // A point is 96/72 pixels at 100 %, give or take the whole pixel.
+        window.invoke_zoom_to_requested(100);
+        let slot = window.get_page_slots().row_data(0).unwrap();
+        let points = crate::app::Document::open(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/text.pdf"),
+        )
+        .unwrap()
+        .page_size(0)
+        .unwrap();
+        assert!((f64::from(slot.width) - points.0 * 96.0 / 72.0).abs() <= 1.0);
+    }
+
+    #[test]
+    fn a_change_of_zoom_stays_on_the_page() {
+        let (window, _state) = open_headless("three-pages.pdf");
+        window.invoke_zoom_to_requested(200);
+        window.invoke_page_entered("2".into());
+        assert_eq!(window.get_current_page(), 2);
+        for percent in [600, 300, 400] {
+            window.invoke_zoom_to_requested(percent);
+            assert_eq!(window.get_current_page(), 2, "at {percent} %");
+        }
+        window.invoke_fit_page_requested();
+        assert_eq!(window.get_current_page(), 2);
+    }
+
+    #[test]
+    fn a_screen_of_another_scale_lays_the_pages_out_again() {
+        let (window, _state) = open_headless("text.pdf");
+        window.show().unwrap();
+        window.invoke_zoom_in_requested();
+        let off_pixel = |window: &AppWindow, pixel_ratio: f32| {
+            window.get_page_slots().iter().any(|slot| {
+                let side = slot.height * pixel_ratio;
+                (side - side.round()).abs() > 0.01
+            })
+        };
+        slint::platform::update_timers_and_animations();
+        assert!(!off_pixel(&window, 1.0));
+        window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 1.23 });
+        slint::platform::update_timers_and_animations();
+        assert!(off_pixel(&window, 1.0));
+        assert!(!off_pixel(&window, 1.23));
+    }
+
+    fn type_text(window: &AppWindow, text: &str) {
+        for character in text.chars() {
+            let text = slint::SharedString::from(character);
+            window.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+            window.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+        }
+        slint::platform::update_timers_and_animations();
+    }
+
+    #[test]
+    fn changing_the_replacement_takes_back_the_font_warning() {
+        let (window, state) = open_headless("ligature.pdf");
+        window.show().unwrap();
+        window.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        let (from, to) = ((0.0, 0.0), (1000.0, 1000.0));
+        state.borrow_mut().update_selection(0, from, to).unwrap();
+        window.invoke_edit_text_requested();
+        slint::platform::update_timers_and_animations();
+        assert!(window.get_edit_text_prompt());
+
+        // The font lacks these letters: a warning first.
+        window.set_edit_text_replacement("ver".into());
+        slint::platform::update_timers_and_animations();
+        window.invoke_edit_text_submitted();
+        assert!(window.get_edit_text_fallback_warning());
+        assert_eq!(state.borrow().text_edits().len(), 0);
+
+        // Another text is another question, which nobody has answered yet.
+        type_text(&window, "s");
+        assert_eq!(window.get_edit_text_replacement(), "sver");
+        assert!(!window.get_edit_text_fallback_warning());
+        window.invoke_edit_text_submitted();
+        assert!(window.get_edit_text_fallback_warning());
+        assert_eq!(state.borrow().text_edits().len(), 0);
+
+        // The same text, submitted twice, is a yes.
+        window.invoke_edit_text_submitted();
+        assert_eq!(state.borrow().text_edits().len(), 1);
+        assert!(!window.get_edit_text_prompt());
+    }
+
+    /// Fills in the protection dialog, saves a copy as it says, and returns
+    /// what qpdf tells of that copy when given `password`.
+    fn protected_copy(window: &AppWindow, name: &str, password: &str) -> String {
+        let encryption = super::asked_encryption(window).unwrap();
+        let target = std::env::temp_dir().join(format!("openpdfreader-protect-{}-{name}.pdf", std::process::id()));
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/text.pdf");
+        pdf_write::save_encrypted(&source, &target, &Default::default(), &encryption).unwrap();
+        let output = std::process::Command::new("qpdf")
+            .arg("--show-encryption")
+            .arg(format!("--password={password}"))
+            .arg(&target)
+            .output()
+            .unwrap();
+        std::fs::remove_file(target).unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
+    }
+
+    #[test]
+    fn with_any_limit_the_permissions_password_is_the_owner_of_the_file() {
+        let (window, _state) = open_headless("text.pdf");
+        type Allow = fn(&AppWindow, bool);
+        let limits: [(&str, Allow, &str); 4] = [
+            ("print", |window, on| window.set_encrypt_allow_print(on), "print low resolution: not allowed"),
+            ("copy", |window, on| window.set_encrypt_allow_copy(on), "extract for any purpose: not allowed"),
+            ("modify", |window, on| window.set_encrypt_allow_modify(on), "modify other: not allowed"),
+            ("annotate", |window, on| window.set_encrypt_allow_annotate(on), "modify annotations: not allowed"),
+        ];
+        // With a password to open, and without.
+        for open in ["abrir", ""] {
+            for (name, allow, limit) in limits {
+                window.invoke_encrypt_requested();
+                window.set_encrypt_open_password(open.into());
+                window.set_encrypt_open_confirm(open.into());
+                allow(&window, false);
+
+                // Not without it, nor with the one that everybody has.
+                assert!(super::asked_encryption(&window).is_err(), "{name}: no password");
+                window.set_encrypt_owner_password("permisos".into());
+                assert!(super::asked_encryption(&window).is_err(), "{name}: not repeated");
+                window.set_encrypt_owner_password(open.into());
+                window.set_encrypt_owner_confirm(open.into());
+                assert!(super::asked_encryption(&window).is_err(), "{name}: the same one");
+
+                window.set_encrypt_owner_password("permisos".into());
+                window.set_encrypt_owner_confirm("permisos".into());
+                let owner = protected_copy(&window, name, "permisos");
+                assert!(owner.contains("Supplied password is owner password"), "{name}: {owner}");
+                assert!(!owner.contains("Supplied password is user password"), "{name}: {owner}");
+                assert!(owner.contains(limit), "{name}: {owner}");
+                let user = protected_copy(&window, name, open);
+                assert!(user.contains("Supplied password is user password"), "{name}: {user}");
+                assert!(!user.contains("Supplied password is owner password"), "{name}: {user}");
+                assert!(user.contains(limit), "{name}: {user}");
+                let nobody = protected_copy(&window, name, "otra");
+                assert!(!nobody.contains("Supplied password is"), "{name}: {nobody}");
+            }
+        }
+    }
+
+    /// A signature the engines have looked at.
+    fn signature(
+        signature_status: pdf_core::SignatureStatus,
+        certificate_status: pdf_core::CertificateStatus,
+        coverage: pdf_core::SignatureCoverage,
+    ) -> pdf_core::SignatureField {
+        pdf_core::SignatureField {
+            field_name: None,
+            signer_name: None,
+            signed_at: None,
+            signature_status,
+            coverage,
+            certificate_status,
+            certificate: None,
+        }
+    }
+
+    #[test]
+    fn the_warning_about_a_signature_comes_first() {
+        use pdf_core::{CertificateStatus as Cert, SignatureCoverage as Covers, SignatureStatus as Sig};
+        let (window, _state) = open_headless("text.pdf");
+        let says = |status, certificate, coverage| {
+            crate::texts::signature_status(&super::texts(&window), &signature(status, certificate, coverage))
+        };
+        let whole = "The document has not changed since it was signed.";
+        for (certificate, warning) in [
+            (Cert::UntrustedIssuer, "Certificate not trusted."),
+            (Cert::UnknownIssuer, "Certificate not trusted."),
+            (Cert::Expired, "Certificate expired."),
+            (Cert::NotVerified, "Certificate not checked."),
+            (Cert::GenericError, "Certificate not checked."),
+            (Cert::Unknown, "Certificate not checked."),
+            (Cert::Trusted, "Certificate trusted, but not checked for revocation."),
+        ] {
+            assert_eq!(says(Sig::Valid, certificate, Covers::WholeFile), (format!("{warning} {whole}").into(), 1));
+            for coverage in [Covers::Part, Covers::Unknown] {
+                let (text, kind) = says(Sig::Valid, certificate, coverage);
+                assert!(text.starts_with(warning) && !text.contains(whole) && kind == 1, "{text}");
+            }
+        }
+        for coverage in [Covers::WholeFile, Covers::Part, Covers::Unknown] {
+            let (text, kind) = says(Sig::Valid, Cert::Revoked, coverage);
+            assert_eq!(text, "Certificate revoked. Don't rely on this signature without confirming it.");
+            assert_eq!(kind, 2);
+        }
+        // Whatever the certificate, a signature that does not match says
+        // nothing good of the document.
+        for status in [
+            Sig::Invalid, Sig::DigestMismatch, Sig::DecodingError, Sig::GenericError, Sig::NotFound,
+            Sig::NotVerified, Sig::Unknown,
+        ] {
+            let (text, kind) = says(status, Cert::Trusted, Covers::WholeFile);
+            assert!(!text.contains("has not changed") && kind != 0, "{text}");
+        }
+    }
+
+    #[test]
+    fn signed_files_say_what_was_really_checked() {
+        // One window for each thread.
+        let rows = |name: &'static str| -> Vec<(String, i32)> {
+            let read = move || {
+                let (window, _state) = open_headless(name);
+                window.get_signatures().iter().map(|row| (row.status.into(), row.kind)).collect()
+            };
+            std::thread::spawn(read).join().unwrap()
+        };
+        let untrusted = "Certificate not trusted.";
+        let same = format!("{untrusted} The document has not changed since it was signed.");
+        let part = format!(
+            "{untrusted} The signature does not cover the whole document: the rest may have been added or changed later."
+        );
+        assert_eq!(rows("signed.pdf"), [(same.clone(), 1)]);
+        assert_eq!(rows("signed_added.pdf"), [(part.clone(), 1)]);
+        assert_eq!(rows("signed_gap.pdf"), [(part.clone(), 1)]);
+        let mut twice = rows("signed_twice.pdf");
+        twice.sort();
+        assert_eq!(twice, [(same, 1), (part, 1)]);
+        assert_eq!(rows("signed_broken.pdf"), [("The document was changed after it was signed".into(), 2)]);
     }
 }

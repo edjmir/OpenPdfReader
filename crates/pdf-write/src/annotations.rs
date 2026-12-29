@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use lopdf::{Dictionary, Document, Object, ObjectId};
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use pdf_core::{
     AnnotationId, AnnotationKind, FreeTextContent, Markup, MarkupKind, PageRect, PdfAnnotation,
     Rgb, Rotation, TextLook, TextRun,
@@ -30,7 +30,13 @@ pub(crate) fn add_markups(document: &mut Document, markups: &[Markup]) -> Result
         let &page_id = pages
             .get(markup.page)
             .ok_or(WriteError::PageOutOfBounds(markup.page))?;
-        let annotation = build_annotation(document, page_id, markup)?;
+        let mut annotation = build_annotation(document, page_id, markup)?;
+        if markup.kind == MarkupKind::Highlight {
+            let appearance = document.add_object(highlight_appearance(&annotation, markup.color));
+            let mut states = Dictionary::new();
+            states.set("N", Object::Reference(appearance));
+            annotation.set("AP", Object::Dictionary(states));
+        }
         let annotation_id = document.add_object(annotation);
         attach_to_page(document, page_id, annotation_id)?;
     }
@@ -377,6 +383,39 @@ fn build_annotation(
     );
     annotation.set("F", Object::Integer(FLAG_PRINT));
     Ok(annotation)
+}
+
+/// How a highlight looks: its quadrilaterals filled with its colour, which
+/// multiplies with the page, so that the text under it stays as dark as it
+/// is. Without this, each viewer would choose a look of its own.
+fn highlight_appearance(annotation: &Dictionary, color: Rgb) -> Stream {
+    let [red, green, blue] = color.components();
+    let mut content = format!("/Multiply gs {red} {green} {blue} rg");
+    let corners: Vec<f32> = annotation
+        .get(b"QuadPoints")
+        .and_then(Object::as_array)
+        .map(|numbers| numbers.iter().filter_map(|number| number.as_float().ok()).collect())
+        .unwrap_or_default();
+    for quad in corners.chunks_exact(8) {
+        // Around the text: top left, top right, bottom right, bottom left.
+        for (corner, operator) in [(0, "m"), (2, "l"), (6, "l"), (4, "l")] {
+            content.push_str(&format!(" {} {} {operator}", quad[corner], quad[corner + 1]));
+        }
+        content.push_str(" h");
+    }
+    content.push_str(" f");
+
+    let state = dictionary! { "Type" => "ExtGState", "BM" => "Multiply" };
+    let mut form = dictionary! {
+        "Type" => "XObject",
+        "Subtype" => "Form",
+        "Resources" => dictionary! { "ExtGState" => dictionary! { "Multiply" => state } },
+    };
+    // Same space as the page: the box is the annotation's own.
+    if let Ok(rect) = annotation.get(b"Rect") {
+        form.set("BBox", rect.clone());
+    }
+    Stream::new(form, content.into_bytes())
 }
 
 /// Appends `annotation_id` to the page's /Annots array, creating it when

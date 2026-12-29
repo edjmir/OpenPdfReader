@@ -1,0 +1,373 @@
+// The dialogs that only show something, and Preferences. The ones that lead to
+// a write to disk are in `app.slint`.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { CheckBox, Dialog, DialogText, Field, PushButton, RadioRow, ScrollBar } from "controls.slint";
+import { MenuTitle } from "menu.slint";
+import { LanguageNames } from "language_names.slint";
+
+// One installed Tesseract language pack and whether it is selected.
+export struct OcrLanguage {
+    code: string,
+    selected: bool,
+}
+
+component CloseRow inherits HorizontalLayout {
+    callback clicked();
+    in property <bool> takes-focus: true;
+    alignment: end;
+    PushButton {
+        text: @tr("Close");
+        primary: true;
+        init => { if (root.takes-focus) { self.focus(); } }
+        clicked => { root.clicked(); }
+    }
+}
+
+component Fact inherits VerticalLayout {
+    in property <string> name;
+    in property <string> value;
+    spacing: 2px;
+    DialogText { text: root.name; tone: 1; font-size: Theme.small-text-size; }
+    DialogText { text: root.value; wrap: char-wrap; }
+}
+
+export component PropertiesDialog inherits Dialog {
+    in property <string> name;
+    in property <string> folder;
+    in property <string> size;
+    in property <int> page-count;
+    in property <string> message;
+    callback open-folder();
+    callback closed();
+
+    icon: Icons.info;
+    title: @tr("Properties");
+    own-focus: true;
+    panel-width: 520px;
+
+    VerticalLayout {
+        spacing: 12px;
+        Fact { name: @tr("File"); value: root.name; }
+        Fact { name: @tr("Folder"); value: root.folder; }
+        Fact { name: @tr("Size"); value: root.size; }
+        Fact { name: @tr("Pages"); value: root.page-count; }
+        if root.message != "": DialogText { text: root.message; tone: 2; }
+        HorizontalLayout {
+            spacing: 8px;
+            PushButton {
+                text: @tr("Open containing folder");
+                clicked => { root.open-folder(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            CloseRow { clicked => { root.closed(); } }
+        }
+    }
+}
+
+export component AboutDialog inherits Dialog {
+    in property <string> version;
+    callback closed();
+
+    icon: Icons.info;
+    title: "OpenPdfReader " + root.version;
+    own-focus: true;
+    panel-width: 460px;
+
+    VerticalLayout {
+        spacing: 12px;
+        DialogText { text: @tr("A native PDF reader and editor. It works on your computer: no document leaves it."); }
+        DialogText { text: @tr("Free software under the GNU General Public License, version 3. It comes with no warranty."); }
+        DialogText {
+            text: @tr("Made with Slint, Poppler, lopdf, qpdf and Tesseract. Icons: Lucide.");
+            tone: 1;
+        }
+        CloseRow { clicked => { root.closed(); } }
+    }
+}
+
+component ShortcutRow inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> keys;
+    height: 26px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.name + ": " + root.keys;
+    Text {
+        accessible-role: none;
+        text: root.name;
+        color: Theme.text;
+        font-size: Theme.text-size;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    Text {
+        accessible-role: none;
+        text: root.keys;
+        color: Theme.text-secondary;
+        font-size: Theme.text-size;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+    }
+}
+
+export component ShortcutsDialog inherits Dialog {
+    // The menu's own table, and that of the other keys: what it shows is what
+    // works.
+    in property <[MenuTitle]> menus;
+    in property <[MenuTitle]> others;
+    // Off, the keys that need it (kind 1 in `others`) are left out.
+    in property <bool> single-keys;
+    callback closed();
+
+    icon: Icons.info;
+    title: @tr("Keyboard shortcuts");
+    own-focus: true;
+    panel-width: 580px;
+    panel-height: 640px;
+
+    // The arrows scroll, wherever the focus is in the dialog.
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        function scroll(by: length) {
+            list.viewport-y = min(0px, max(list.visible-height - list.viewport-height, list.viewport-y - by));
+        }
+        key-pressed(event) => {
+            if (event.text == Key.DownArrow) { self.scroll(52px); return accept; }
+            if (event.text == Key.UpArrow) { self.scroll(-52px); return accept; }
+            if (event.text == Key.PageDown) { self.scroll(list.visible-height - 26px); return accept; }
+            if (event.text == Key.PageUp) { self.scroll(26px - list.visible-height); return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            spacing: 12px;
+            Rectangle {
+                vertical-stretch: 1;
+                list := ScrollView {
+                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    // Never wider than what is seen, or the keys would be cut.
+                    viewport-width: self.visible-width;
+                    VerticalLayout {
+                        padding-right: 18px;
+                        alignment: start;
+                        for group[index] in root.others: VerticalLayout {
+                            if index > 0: Rectangle { height: 10px; }
+                            DialogText { text: group.title; font-weight: Theme.strong; }
+                            for row in group.rows: VerticalLayout {
+                                if row.kind == 0 || root.single-keys: ShortcutRow {
+                                    name: row.title;
+                                    keys: row.shortcut-text;
+                                }
+                            }
+                        }
+                        for menu in root.menus: VerticalLayout {
+                            Rectangle { height: 10px; }
+                            DialogText { text: menu.title; font-weight: Theme.strong; }
+                            for row in menu.rows: VerticalLayout {
+                                if row.shortcut-text != "" || row.shortcut.to-string() != "": ShortcutRow {
+                                    name: row.title;
+                                    keys: (row.shortcut-text != "" ? row.shortcut-text : row.shortcut.to-string())
+                                        + (row.also != "" ? ", " + row.also : "")
+                                        + (row.letters != "" ? " / " + row.letters : "");
+                                }
+                            }
+                        }
+                    }
+                }
+                ScrollBar {
+                    viewport-y <=> list.viewport-y;
+                    viewport-height: list.viewport-height;
+                    visible-height: list.visible-height;
+                }
+            }
+            CloseRow { clicked => { root.closed(); } }
+        }
+    }
+}
+
+export component PreferencesDialog inherits Dialog {
+    // 0 the system's, 1 light, 2 dark.
+    in property <int> theme;
+    // 0 the system's, 1 English, 2 Spanish.
+    in property <int> interface-language;
+    callback interface-language-selected(int);
+    in property <[OcrLanguage]> languages;
+    in-out property <bool> single-keys;
+    callback single-keys-toggled();
+    callback theme-selected(int);
+    callback language-toggled(string);
+    callback closed();
+
+    icon: Icons.settings;
+    title: @tr("Preferences");
+    own-focus: true;
+    panel-width: 460px;
+
+    VerticalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            spacing: 6px;
+            DialogText { text: @tr("Theme"); font-weight: Theme.strong; }
+            HorizontalLayout {
+                spacing: 20px;
+                alignment: start;
+                for index in 3: RadioRow {
+                    // Not a list of names: they change with the language, and
+                    // the rows would be made anew and lose the focus.
+                    text: index == 0 ? @tr("Same as the system") : index == 1 ? @tr("Light") : @tr("Dark");
+                    accessible-label: @tr("Theme: {}", self.text);
+                    active: root.theme == index;
+                    init => { if (self.active) { self.focus(); } }
+                    clicked => { root.theme-selected(index); }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            DialogText { text: @tr("Language"); font-weight: Theme.strong; }
+            // Each language in its own words, for who does not read the other.
+            HorizontalLayout {
+                spacing: 20px;
+                alignment: start;
+                for index in 3: RadioRow {
+                    text: index == 0 ? @tr("Same as the system") : index == 1 ? "English" : "Español";
+                    accessible-label: @tr("Language: {}", self.text);
+                    active: root.interface-language == index;
+                    clicked => { root.interface-language-selected(index); }
+                }
+            }
+            DialogText {
+                text: @tr("It changes at once. The dialogs of the system use the language of the system.");
+                tone: 1;
+                font-size: Theme.small-text-size;
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            DialogText { text: @tr("Keyboard"); font-weight: Theme.strong; }
+            CheckBox {
+                text: @tr("Use single-key shortcuts");
+                accessible-description: about-keys.text;
+                checked <=> root.single-keys;
+                toggled => { root.single-keys-toggled(); }
+            }
+            about-keys := DialogText {
+                text: @tr("Letters such as V, H or T, and + and -, without Ctrl or Alt. They never act while you type.");
+                tone: 1;
+                font-size: Theme.small-text-size;
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            DialogText { text: @tr("Languages to recognize in scanned pages"); font-weight: Theme.strong; }
+            for language in root.languages: CheckBox {
+                text: LanguageNames.name(language.code);
+                checked: language.selected;
+                toggled => { root.language-toggled(language.code); }
+            }
+            if root.languages.length == 0: DialogText {
+                text: @tr("No language packs found. Install one for Tesseract, for example tesseract-langpack-spa.");
+                tone: 1;
+            }
+        }
+        CloseRow { takes-focus: false; clicked => { root.closed(); } }
+    }
+}
+
+// Before the page order and the deleted pages are brought back.
+export component ResetPagesDialog inherits Dialog {
+    callback closed();
+    callback confirmed();
+
+    icon: Icons.list-restart;
+    title: @tr("Reset page order and pages?");
+    own-focus: true;
+
+    VerticalLayout {
+        spacing: 20px;
+        DialogText {
+            spoken: true;
+            text: @tr("The original order and the deleted pages will be restored. Rotations will not change. You can undo this.");
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            PushButton {
+                text: @tr("Cancel");
+                init => { self.focus(); }
+                clicked => { root.closed(); }
+            }
+            PushButton {
+                text: @tr("Reset");
+                primary: true;
+                clicked => { root.confirmed(); }
+            }
+        }
+    }
+}
+
+// Where the selected pages go, by number: the same as dragging them.
+export component MovePagesDialog inherits Dialog {
+    in property <int> count;
+    in property <int> pages;
+    // Where they start now.
+    in property <int> first;
+    callback closed();
+    callback chosen(int);
+
+    // The last place where all of them fit.
+    property <int> last: root.pages - root.count + 1;
+    property <bool> valid: field.text.is-float() && field.text.to-float() == round(field.text.to-float())
+        && field.text.to-float() >= 1 && field.text.to-float() <= root.last;
+    property <bool> tried: false;
+
+    function try() {
+        if (root.valid) {
+            root.chosen(field.text.to-float());
+        } else {
+            root.tried = true;
+            field.take-focus();
+            field.select-all();
+        }
+    }
+
+    icon: Icons.move-horizontal;
+    own-focus: true;
+    title: @tr("Move {n} page" | "Move {n} pages" % root.count);
+
+    VerticalLayout {
+        spacing: 12px;
+        DialogText {
+            text: root.count == 1 ? @tr("New position, from 1 to {}:", root.last)
+                : @tr("New position of the first one, from 1 to {}. The others follow it.", root.last);
+        }
+        field := Field {
+            label: @tr("New position");
+            text: root.first;
+            init => { self.take-focus(); self.select-all(); }
+            edited => { root.tried = false; }
+            accepted => { root.try(); }
+        }
+        if root.tried: DialogText {
+            text: @tr("Type a whole number from 1 to {}.", root.last);
+            tone: 2;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            PushButton {
+                text: @tr("Cancel");
+                clicked => { root.closed(); }
+            }
+            PushButton {
+                text: @tr("Move");
+                primary: true;
+                clicked => { root.try(); }
+            }
+        }
+    }
+}

@@ -1,0 +1,109 @@
+// The tools, down the left side: a page is tall and a screen is wide, so this
+// is the room to spare. They never move.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Icon, Pressable } from "controls.slint";
+
+component RailButton inherits Pressable {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> active;
+
+    accessible-role: radio-button;
+    accessible-label: root.tip;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+
+    width: 80px;
+    height: 52px;
+    ring-radius: 8px;
+    border-radius: 8px;
+    background: root.active ? Theme.selected : (root.has-hover ? Theme.hover : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: Theme.accent;
+
+    Icon {
+        y: 7px;
+        width: 20px;
+        height: 20px;
+        source: root.icon;
+    }
+    Text {
+        y: 31px;
+        width: 100%;
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.small-text-size;
+        horizontal-alignment: center;
+        accessible-role: none;
+    }
+}
+
+export component ToolRail inherits Rectangle {
+    // `app::Tool`: 0 select, 1 markup, 2 image, 3 text box, 4 stamp.
+    in property <int> tool;
+    // The letters of the tools work.
+    in property <bool> single-keys: true;
+    in property <bool> in-sight: true;
+    callback tool-selected(int);
+
+    width: 92px;
+    background: Theme.chrome;
+    clip: true;
+    accessible-role: radio-group;
+    accessible-label: @tr("Tools");
+
+    VerticalLayout {
+        padding: 6px;
+        padding-top: 8px;
+        spacing: 6px;
+        alignment: start;
+
+        RailButton {
+            icon: Icons.mouse-pointer-2;
+            text: @tr("Select");
+            tip: root.single-keys ? @tr("Select (V)") : @tr("Select");
+            in-sight: root.in-sight;
+            active: root.tool == 0;
+            clicked => { root.tool-selected(0); }
+        }
+        RailButton {
+            icon: Icons.highlighter;
+            text: @tr("Markup");
+            tip: root.single-keys ? @tr("Markup (H, U, K)") : @tr("Markup");
+            in-sight: root.in-sight;
+            active: root.tool == 1;
+            clicked => { root.tool-selected(1); }
+        }
+        RailButton {
+            icon: Icons.type;
+            text: @tr("Text");
+            tip: root.single-keys ? @tr("Text (T)") : @tr("Text");
+            in-sight: root.in-sight;
+            active: root.tool == 3;
+            clicked => { root.tool-selected(3); }
+        }
+        RailButton {
+            icon: Icons.image;
+            text: @tr("Image");
+            tip: root.single-keys ? @tr("Image (I)") : @tr("Image");
+            in-sight: root.in-sight;
+            active: root.tool == 2;
+            clicked => { root.tool-selected(2); }
+        }
+        RailButton {
+            icon: Icons.stamp;
+            text: @tr("Stamp");
+            tip: root.single-keys ? @tr("Stamp (S)") : @tr("Stamp");
+            in-sight: root.in-sight;
+            active: root.tool == 4;
+            clicked => { root.tool-selected(4); }
+        }
+    }
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.divider;
+    }
+}

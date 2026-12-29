@@ -7,6 +7,34 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- New layout: one main bar, the five tools in a column on the left, and a bar
+  with the options of the active tool or of the selected annotation. Nothing
+  moves when you change tool.
+- The menu works from the keyboard (F10 or Alt+letter, arrows, first letters).
+- Type a page number to go to it, and pick a zoom from a list (Ctrl+1: actual size).
+- Selecting text offers Copy, Highlight, Underline, Strikethrough and Edit text;
+  the right button opens a menu on the page and on the thumbnails.
+- A selected highlight, underline or strikethrough can become another of the three.
+- The side panel can be resized or hidden (F9), and stays as you left it.
+- The interface is in English and Spanish. It follows the system, or choose in
+  Preferences > Language; the change is immediate. Error messages say what
+  happened in plain words.
+- Without a mouse: go through the annotations with Alt+Up / Alt+Down (or through
+  the images, with the Image tool), Enter opens the options and Delete removes the
+  annotation; with the Text or Stamp tool, Enter places one, the arrows move it
+  (further with Shift) and Esc ends. The edge of the side panel moves with the
+  arrows too.
+- Everything in the window can be reached with Tab, and F6 / Shift+F6 jump between
+  its parts. Closing a dialog or a menu brings the focus back to where it was.
+- Highlight, underline or strike a search match without the mouse (Shift+F10).
+- Preferences can turn off the single-key shortcuts.
+- Resize a selected text box or stamp with Alt+Shift+arrows.
+- Controls tell screen readers their name, role and state. The text of the
+  document is not readable by them yet.
+- Preferences (Ctrl+,), Properties, and a list of keyboard shortcuts (Ctrl+?).
+- Light and dark interface. It follows the system, or choose in View > Theme.
+- Every icon button shows its name and shortcut when the pointer rests on it,
+  colours have names, and the keyboard focus is always visible.
 - Hyperlinks. Click a link to follow it: internal links scroll to the
   destination, web and mail links open in your browser or mail program.
 - Link previews: rest the pointer on a link and, after a moment, a small
@@ -39,12 +67,47 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   signature can be moved, resized and removed; once saved, only removed. This
   is a picture, not a digital signature.
 
+- Organize works from the keyboard, shows the selected pages with a border and a
+  mark, has three page sizes, and "Move to…" as an alternative to dragging.
+- Search shows how many matches there are, and never hides the current one.
+- The Menu key and Shift+F10 open the menu of the page, the thumbnails or the
+  selected pages.
+
 ### Changed
+- Digital signatures: the warning comes first, and a signature is never shown as
+  simply "valid". "The document has not changed" is only said when the signature
+  covers the whole file; one that leaves something out says that too.
+- Protect document: every field keeps its name in sight while you type.
+- Menus show the single keys in the column of shortcuts, and only while they are on.
+- Deleting pages offers Undo, and resetting their order asks first.
+- A file that does not open says why, by its name; one that is gone can be removed
+  from the recent files there.
+- On narrow windows the options bar stays beside the side panel.
+- Zoom percentages are for the size on paper (96 dpi): what was 133 % is now
+  100 %. The maximum is 600 %.
+- The window keeps answering while a document is saved, merged, extracted,
+  protected or prepared for printing, and only closes once the file is complete.
+- Large plans take less than half the memory at high zoom.
+- A text box is typed on a transparent background, as it will look when saved,
+  and a click outside only finishes it.
+- Messages float over the page instead of taking a status bar. Errors stay until
+  closed and say what to do.
+- The start screen has an Open button, and its recent files work from the keyboard.
 - Search from the keyboard: in the search field, Enter or Down goes to the
   next match and Shift+Enter or Up to the previous one. Ctrl+F selects the
   previous query, so typing replaces it.
 
 ### Fixed
+- Redo looked available while typing a text box with nothing to bring back.
+- Highlights no longer fade the text under them before saving.
+- Changing the zoom could land on another page.
+- Pages are drawn pixel for pixel at any screen scale: uneven letter strokes at
+  100 % and soft pages at the others are gone. The same goes for thumbnails,
+  Organize, link previews and presentation. Very large pages at high zoom keep
+  the resolution they had, to spare memory.
+- "Replace text": changing the text after the font warning asks again.
+- After deleting pages, the page counter kept the old total, a search listed
+  some matches twice, and "next page" could go past the last one.
 - Menu entries did nothing when the menu was opened with the cursor in the
   search field or in a text box.
 - A file given on the command line by a relative path did not open.

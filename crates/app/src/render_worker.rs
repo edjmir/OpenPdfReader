@@ -11,16 +11,29 @@
 //! only here. Two independent Poppler documents on two threads are fine;
 //! one document shared between threads is not.
 //!
-//! No UI types live here: requests name a slot and a page, outcomes carry
-//! [`RenderedPage`] pixels, and the caller is woken through a plain `Fn`.
+//! Requests name a slot and a page, and the caller is woken through a plain
+//! `Fn`. Pages are drawn straight into the pixel buffer the interface shows
+//! ([`Picture`]), so that a large one is never in memory twice.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use pdf_core::{FormValue, PageRect, PdfAnnotation, PdfDocument, RenderedPage, Rotation};
+use pdf_core::{FormValue, PageRect, PdfAnnotation, PdfDocument, Rotation};
 use pdf_render::PopplerDocument;
+
+/// The pixels of a rendered page.
+pub type Picture = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
+
+/// A picture that is being drawn.
+struct Canvas(Picture);
+
+impl AsMut<[u8]> for Canvas {
+    fn as_mut(&mut self) -> &mut [u8] {
+        self.0.make_mut_bytes()
+    }
+}
 
 /// Which view a render is for. Declared in priority order: a link preview
 /// (someone is waiting on it, with the pointer held still) beats the page
@@ -55,7 +68,7 @@ pub struct RenderRequest {
 /// A finished request: the pixels, or why there are none.
 pub struct RenderOutcome {
     pub request: RenderRequest,
-    pub result: Result<RenderedPage, String>,
+    pub result: Result<Picture, pdf_core::PdfError>,
 }
 
 enum Job {
@@ -106,10 +119,10 @@ impl Queue {
         self.jobs.remove(position)
     }
 
-    /// Drops the queued renders of `target` whose slot `keep` rejects.
-    fn retain(&mut self, target: RenderTarget, keep: impl Fn(usize) -> bool) {
+    /// Drops the queued renders of `target` that `keep` rejects.
+    fn retain(&mut self, target: RenderTarget, keep: impl Fn(&RenderRequest) -> bool) {
         self.jobs.retain(|job| match job {
-            Job::Render(request) => request.target != target || keep(request.slot),
+            Job::Render(request) => request.target != target || keep(request),
             _ => true,
         });
     }
@@ -194,10 +207,10 @@ impl RenderWorker {
         self.shared.wake.notify_one();
     }
 
-    /// Drops the queued renders of `target` whose slot `keep` rejects — the
-    /// pages scrolled away before their turn came. The one already being
+    /// Drops the queued renders of `target` that `keep` rejects — the pages
+    /// scrolled away before their turn came. The one already being
     /// rendered cannot be recalled; its outcome still arrives.
-    pub fn retain(&self, target: RenderTarget, keep: impl Fn(usize) -> bool) {
+    pub fn retain(&self, target: RenderTarget, keep: impl Fn(&RenderRequest) -> bool) {
         self.shared.lock().retain(target, keep);
     }
 
@@ -263,13 +276,16 @@ fn run(shared: &Shared, outcomes: &mpsc::Sender<RenderOutcome>, notify: &dyn Fn(
             }
             Job::Render(request) => {
                 let result = match &document {
-                    Some(document) => match request.region {
-                        Some(region) => document
-                            .render_region(request.page, region, request.scale, request.rotation),
-                        None => document.render_page(request.page, request.scale, request.rotation),
-                    }
-                    .map_err(|error| error.to_string()),
-                    None => Err(open_error.clone()),
+                    Some(document) => document
+                        .render_into(
+                            request.page,
+                            request.region,
+                            request.scale,
+                            request.rotation,
+                            |width, height| Some(Canvas(Picture::new(width, height))),
+                        )
+                        .map(|canvas| canvas.0),
+                    None => Err(pdf_core::PdfError::Open(open_error.clone())),
                 };
                 if outcomes.send(RenderOutcome { request, result }).is_err() {
                     return; // the owner is gone
@@ -339,8 +355,8 @@ mod tests {
             .unwrap()
             .render_page(1, 2.0, Rotation::R90)
             .unwrap();
-        assert_eq!((page.width, page.height), (expected.width, expected.height));
-        assert_eq!(page.pixels, expected.pixels);
+        assert_eq!((page.width(), page.height()), (expected.width, expected.height));
+        assert_eq!(page.as_bytes(), expected.pixels);
     }
 
     #[test]
@@ -358,8 +374,8 @@ mod tests {
         let outcome = next_outcome(&worker, &ready);
         assert_eq!(outcome.request.target, RenderTarget::Preview);
         let page = outcome.result.unwrap();
-        assert_eq!((page.width, page.height), (80, 40));
-        assert!(page.pixels.chunks_exact(4).all(|pixel| pixel[..3] == [0, 0, 0]));
+        assert_eq!((page.width(), page.height()), (80, 40));
+        assert!(page.as_bytes().chunks_exact(4).all(|pixel| pixel[..3] == [0, 0, 0]));
     }
 
     #[test]
@@ -422,7 +438,7 @@ mod tests {
                 let expected = ui_document
                     .render_page(outcome.request.page, outcome.request.scale, Rotation::R0)
                     .unwrap();
-                assert_eq!(page.pixels, expected.pixels, "page {}", outcome.request.page);
+                assert_eq!(page.as_bytes(), expected.pixels, "page {}", outcome.request.page);
                 finished += 1;
             }
         }
@@ -470,7 +486,7 @@ mod tests {
         queue.jobs.push_back(Job::Render(request(RenderTarget::Grid, 0)));
         queue.jobs.push_back(Job::Open { path: PathBuf::new(), password: None });
 
-        queue.retain(RenderTarget::Thumbnail, |slot| (1..3).contains(&slot));
+        queue.retain(RenderTarget::Thumbnail, |request| (1..3).contains(&request.slot));
 
         let left: Vec<Option<(RenderTarget, usize)>> = queue
             .jobs

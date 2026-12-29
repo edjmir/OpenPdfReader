@@ -1,0 +1,78 @@
+// The one place where the interface gets its colours and sizes. No other
+// file may hold a literal colour (`tests/interface.rs` checks it, together
+// with the contrast of the pairs in use).
+
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    // Follows the toolkit, which follows the system unless told otherwise
+    // (`AppWindow.apply-theme`). Read from its text colour, light on a dark
+    // theme: `Palette.color-scheme` may answer "unknown".
+    property <color> toolkit-text: Palette.foreground;
+    out property <bool> dark: root.toolkit-text.to-hsv().value > 0.5;
+
+    // Menu, bars, tool rail.
+    out property <color> chrome: root.dark ? #26282B : #F6F7F8;
+    // Side panel, dialogs.
+    out property <color> panel: root.dark ? #1F2123 : #ECEEF0;
+    // Behind the pages.
+    out property <color> canvas: root.dark ? #3A3D41 : #C9CDD2;
+    // Text fields.
+    out property <color> field: root.dark ? #33363A : #FFFFFF;
+    // Under the pointer.
+    out property <color> hover: root.dark ? #3A3E43 : #E3E6E9;
+    // The active tool, tab or row.
+    out property <color> selected: root.dark ? #234466 : #CFE2F8;
+    // Edge of fields and colour swatches.
+    out property <color> control-border: root.dark ? #8A9099 : #6F767F;
+    // Decorative separators.
+    out property <color> divider: root.dark ? #3D4146 : #D5D9DD;
+    // Text and icons.
+    out property <color> text: root.dark ? #F2F3F5 : #1B1D20;
+    // Less important text.
+    out property <color> text-secondary: root.dark ? #B9BEC5 : #50565E;
+    // Focus, active edge, selection.
+    out property <color> accent: root.dark ? #7DB7FF : #1259A8;
+    // A main button under the pointer.
+    out property <color> accent-hover: root.dark ? #A3CCFF : #0D4585;
+    // On top of the accent.
+    out property <color> on-accent: root.dark ? #0B1B2E : #FFFFFF;
+    // Errors.
+    out property <color> error: root.dark ? #FF9A93 : #A8201A;
+    // Warnings.
+    out property <color> warning: root.dark ? #FFCC66 : #7A4A00;
+    // What went well.
+    out property <color> success: root.dark ? #8FD694 : #1D6B2C;
+
+    // On the page itself, which is paper in either theme: these never change.
+    out property <color> page: #FFFFFF;
+    out property <color> page-text: #111111;
+    out property <color> page-accent: #1259A8;
+    out property <color> page-badge: #F4F6F8;
+    out property <color> page-badge-border: #50565E;
+    out property <color> page-selection: #3584E455;
+    // Search matches: the first two multiply with the page.
+    out property <color> page-hit: #FFE9A0;
+    out property <color> page-hit-current: #FFB74D;
+    out property <color> page-hit-edge: #8A3A00;
+
+    // Number and buttons on top of a thumbnail.
+    out property <color> badge: #1B1D20CC;
+    out property <color> badge-hover: #1B1D20;
+    out property <color> on-badge: #FFFFFF;
+    // Dims what is behind a dialog.
+    out property <color> scrim: #000000AA;
+    out property <color> shadow: #00000080;
+    out property <color> presentation: #000000;
+
+    // Sizes, in logical pixels.
+    out property <length> control-size: 32px;
+    out property <length> radius: 6px;
+    out property <length> popup-radius: 8px;
+    out property <length> icon-size: 16px;
+    out property <length> text-size: 14px;
+    out property <length> tab-text-size: 13px;
+    out property <length> small-text-size: 12px;
+    out property <length> title-size: 16px;
+    out property <int> strong: 600;
+}

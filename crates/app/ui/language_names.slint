@@ -1,0 +1,132 @@
+// The names of the languages that Tesseract reads, by the code of their pack.
+
+export global LanguageNames {
+    // The code itself when it is none of these.
+    public pure function name(code: string) -> string {
+        if (code == "afr") { return @tr("Afrikaans"); }
+        if (code == "amh") { return @tr("Amharic"); }
+        if (code == "ara") { return @tr("Arabic"); }
+        if (code == "asm") { return @tr("Assamese"); }
+        if (code == "aze") { return @tr("Azerbaijani"); }
+        if (code == "aze_cyrl") { return @tr("Azerbaijani (Cyrillic)"); }
+        if (code == "bel") { return @tr("Belarusian"); }
+        if (code == "ben") { return @tr("Bengali"); }
+        if (code == "bod") { return @tr("Tibetan"); }
+        if (code == "bos") { return @tr("Bosnian"); }
+        if (code == "bre") { return @tr("Breton"); }
+        if (code == "bul") { return @tr("Bulgarian"); }
+        if (code == "cat") { return @tr("Catalan"); }
+        if (code == "ceb") { return @tr("Cebuano"); }
+        if (code == "ces") { return @tr("Czech"); }
+        if (code == "chi_sim") { return @tr("Chinese (simplified)"); }
+        if (code == "chi_sim_vert") { return @tr("Chinese (simplified, vertical)"); }
+        if (code == "chi_tra") { return @tr("Chinese (traditional)"); }
+        if (code == "chi_tra_vert") { return @tr("Chinese (traditional, vertical)"); }
+        if (code == "chr") { return @tr("Cherokee"); }
+        if (code == "cos") { return @tr("Corsican"); }
+        if (code == "cym") { return @tr("Welsh"); }
+        if (code == "dan") { return @tr("Danish"); }
+        if (code == "deu") { return @tr("German"); }
+        if (code == "div") { return @tr("Divehi"); }
+        if (code == "dzo") { return @tr("Dzongkha"); }
+        if (code == "ell") { return @tr("Greek"); }
+        if (code == "eng") { return @tr("English"); }
+        if (code == "enm") { return @tr("Middle English"); }
+        if (code == "epo") { return @tr("Esperanto"); }
+        if (code == "equ") { return @tr("Mathematical formulas"); }
+        if (code == "est") { return @tr("Estonian"); }
+        if (code == "eus") { return @tr("Basque"); }
+        if (code == "fao") { return @tr("Faroese"); }
+        if (code == "fas") { return @tr("Persian"); }
+        if (code == "fil") { return @tr("Filipino"); }
+        if (code == "fin") { return @tr("Finnish"); }
+        if (code == "fra") { return @tr("French"); }
+        if (code == "frk") { return @tr("German (Fraktur)"); }
+        if (code == "frm") { return @tr("Middle French"); }
+        if (code == "fry") { return @tr("Western Frisian"); }
+        if (code == "gla") { return @tr("Scottish Gaelic"); }
+        if (code == "gle") { return @tr("Irish"); }
+        if (code == "glg") { return @tr("Galician"); }
+        if (code == "grc") { return @tr("Ancient Greek"); }
+        if (code == "guj") { return @tr("Gujarati"); }
+        if (code == "hat") { return @tr("Haitian Creole"); }
+        if (code == "heb") { return @tr("Hebrew"); }
+        if (code == "hin") { return @tr("Hindi"); }
+        if (code == "hrv") { return @tr("Croatian"); }
+        if (code == "hun") { return @tr("Hungarian"); }
+        if (code == "hye") { return @tr("Armenian"); }
+        if (code == "iku") { return @tr("Inuktitut"); }
+        if (code == "ind") { return @tr("Indonesian"); }
+        if (code == "isl") { return @tr("Icelandic"); }
+        if (code == "ita") { return @tr("Italian"); }
+        if (code == "ita_old") { return @tr("Old Italian"); }
+        if (code == "jav") { return @tr("Javanese"); }
+        if (code == "jpn") { return @tr("Japanese"); }
+        if (code == "jpn_vert") { return @tr("Japanese (vertical)"); }
+        if (code == "kan") { return @tr("Kannada"); }
+        if (code == "kat") { return @tr("Georgian"); }
+        if (code == "kat_old") { return @tr("Old Georgian"); }
+        if (code == "kaz") { return @tr("Kazakh"); }
+        if (code == "khm") { return @tr("Khmer"); }
+        if (code == "kir") { return @tr("Kyrgyz"); }
+        if (code == "kmr") { return @tr("Kurdish (Kurmanji)"); }
+        if (code == "kor") { return @tr("Korean"); }
+        if (code == "kor_vert") { return @tr("Korean (vertical)"); }
+        if (code == "lao") { return @tr("Lao"); }
+        if (code == "lat") { return @tr("Latin"); }
+        if (code == "lav") { return @tr("Latvian"); }
+        if (code == "lit") { return @tr("Lithuanian"); }
+        if (code == "ltz") { return @tr("Luxembourgish"); }
+        if (code == "mal") { return @tr("Malayalam"); }
+        if (code == "mar") { return @tr("Marathi"); }
+        if (code == "mkd") { return @tr("Macedonian"); }
+        if (code == "mlt") { return @tr("Maltese"); }
+        if (code == "mon") { return @tr("Mongolian"); }
+        if (code == "mri") { return @tr("Maori"); }
+        if (code == "msa") { return @tr("Malay"); }
+        if (code == "mya") { return @tr("Burmese"); }
+        if (code == "nep") { return @tr("Nepali"); }
+        if (code == "nld") { return @tr("Dutch"); }
+        if (code == "nor") { return @tr("Norwegian"); }
+        if (code == "oci") { return @tr("Occitan"); }
+        if (code == "ori") { return @tr("Odia"); }
+        if (code == "pan") { return @tr("Punjabi"); }
+        if (code == "pol") { return @tr("Polish"); }
+        if (code == "por") { return @tr("Portuguese"); }
+        if (code == "pus") { return @tr("Pashto"); }
+        if (code == "que") { return @tr("Quechua"); }
+        if (code == "ron") { return @tr("Romanian"); }
+        if (code == "rus") { return @tr("Russian"); }
+        if (code == "san") { return @tr("Sanskrit"); }
+        if (code == "sin") { return @tr("Sinhala"); }
+        if (code == "slk") { return @tr("Slovak"); }
+        if (code == "slv") { return @tr("Slovenian"); }
+        if (code == "snd") { return @tr("Sindhi"); }
+        if (code == "spa") { return @tr("Spanish"); }
+        if (code == "spa_old") { return @tr("Old Spanish"); }
+        if (code == "sqi") { return @tr("Albanian"); }
+        if (code == "srp") { return @tr("Serbian"); }
+        if (code == "srp_latn") { return @tr("Serbian (Latin)"); }
+        if (code == "sun") { return @tr("Sundanese"); }
+        if (code == "swa") { return @tr("Swahili"); }
+        if (code == "swe") { return @tr("Swedish"); }
+        if (code == "syr") { return @tr("Syriac"); }
+        if (code == "tam") { return @tr("Tamil"); }
+        if (code == "tat") { return @tr("Tatar"); }
+        if (code == "tel") { return @tr("Telugu"); }
+        if (code == "tgk") { return @tr("Tajik"); }
+        if (code == "tha") { return @tr("Thai"); }
+        if (code == "tir") { return @tr("Tigrinya"); }
+        if (code == "ton") { return @tr("Tongan"); }
+        if (code == "tur") { return @tr("Turkish"); }
+        if (code == "uig") { return @tr("Uyghur"); }
+        if (code == "ukr") { return @tr("Ukrainian"); }
+        if (code == "urd") { return @tr("Urdu"); }
+        if (code == "uzb") { return @tr("Uzbek"); }
+        if (code == "uzb_cyrl") { return @tr("Uzbek (Cyrillic)"); }
+        if (code == "vie") { return @tr("Vietnamese"); }
+        if (code == "yid") { return @tr("Yiddish"); }
+        if (code == "yor") { return @tr("Yoruba"); }
+        return code;
+    }
+}

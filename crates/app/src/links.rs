@@ -6,6 +6,8 @@
 
 use pdf_core::{LinkView, PageRect, Rotation};
 
+use crate::LinkProblem;
+
 /// Size (logical pixels) of the box a destination preview is shown in.
 pub const PREVIEW_WIDTH: f64 = 420.0;
 pub const PREVIEW_HEIGHT: f64 = 190.0;
@@ -122,17 +124,19 @@ const MAX_URI_LENGTH: usize = 2048;
 /// Web and mail links are what readers expect to work.
 const OPENABLE_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
 
-/// `uri` ready to open, or the reason it will not be.
-pub fn openable_uri(uri: &str) -> Result<&str, String> {
+/// `uri` ready to open, or why it will not be, with its
+/// scheme if that is the reason.
+pub fn openable_uri(uri: &str) -> Result<&str, (LinkProblem, String)> {
+    let refused = |problem| Err((problem, String::new()));
     let uri = uri.trim();
     if uri.is_empty() {
-        return Err("the link has no address".to_owned());
+        return refused(LinkProblem::NoAddress);
     }
     if uri.len() > MAX_URI_LENGTH {
-        return Err("the link's address is too long".to_owned());
+        return refused(LinkProblem::Long);
     }
     if uri.chars().any(|character| character.is_whitespace() || character.is_control()) {
-        return Err("the link's address is malformed".to_owned());
+        return refused(LinkProblem::Malformed);
     }
     let scheme = uri
         .split_once(':')
@@ -141,9 +145,9 @@ pub fn openable_uri(uri: &str) -> Result<&str, String> {
     if OPENABLE_SCHEMES.contains(&scheme.as_str()) {
         Ok(uri)
     } else if scheme.is_empty() {
-        Err("the link's address has no scheme".to_owned())
+        refused(LinkProblem::NoScheme)
     } else {
-        Err(format!("links of kind \"{scheme}:\" are not opened"))
+        Err((LinkProblem::Scheme, scheme))
     }
 }
 
@@ -151,6 +155,19 @@ pub fn openable_uri(uri: &str) -> Result<&str, String> {
 /// [`openable_uri`] — in particular it starts with a letter, so it can never
 /// be read as an option by the program it is passed to.
 pub fn open_uri(uri: &str) -> std::io::Result<()> {
+    open_with_desktop(uri.as_ref())
+}
+
+/// Shows a folder in the file manager. Only for folders the app itself
+/// knows: a document has no say in this.
+pub fn open_folder(folder: &std::path::Path) -> std::io::Result<()> {
+    if !folder.is_dir() {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    }
+    open_with_desktop(folder.as_os_str())
+}
+
+fn open_with_desktop(what: &std::ffi::OsStr) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     let mut command = std::process::Command::new("open");
     #[cfg(windows)]
@@ -162,7 +179,7 @@ pub fn open_uri(uri: &str) -> std::io::Result<()> {
     #[cfg(not(any(target_os = "macos", windows)))]
     let mut command = std::process::Command::new("xdg-open");
 
-    let mut child = command.arg(uri).spawn()?;
+    let mut child = command.arg(what).spawn()?;
     // Reap it when it exits (the opener hands off and returns at once), so
     // it does not linger as a zombie for the life of the app.
     std::thread::spawn(move || {
@@ -262,19 +279,20 @@ mod tests {
             assert_eq!(openable_uri(good), Ok(good.trim()), "{good}");
         }
         for (bad, why) in [
-            ("file:///etc/passwd", "file:"),
-            ("javascript:alert(1)", "javascript:"),
-            ("ftp://example.org/x", "ftp:"),
-            ("smb://host/share", "smb:"),
-            ("steam://run/1", "steam:"),
-            ("-rf", "no scheme"),
-            ("example.org/page", "no scheme"),
-            ("", "no address"),
-            ("https://example.org/a b", "malformed"),
-            ("https://example.org/a\nb", "malformed"),
+            ("file:///etc/passwd", LinkProblem::Scheme),
+            ("javascript:alert(1)", LinkProblem::Scheme),
+            ("ftp://example.org/x", LinkProblem::Scheme),
+            ("smb://host/share", LinkProblem::Scheme),
+            ("steam://run/1", LinkProblem::Scheme),
+            ("-rf", LinkProblem::NoScheme),
+            ("example.org/page", LinkProblem::NoScheme),
+            ("", LinkProblem::NoAddress),
+            ("https://example.org/a b", LinkProblem::Malformed),
+            ("https://example.org/a\nb", LinkProblem::Malformed),
         ] {
-            let error = openable_uri(bad).unwrap_err();
-            assert!(error.contains(why) || why == "malformed" || why == "no address" || why == "no scheme", "{bad}: {error}");
+            let (problem, scheme) = openable_uri(bad).unwrap_err();
+            assert_eq!(problem, why, "{bad}");
+            assert!(bad.starts_with(&scheme), "{bad}: {scheme}");
         }
         assert!(openable_uri(&format!("https://example.org/{}", "a".repeat(3000))).is_err());
         // Whatever passes can never start with '-', so it cannot be taken

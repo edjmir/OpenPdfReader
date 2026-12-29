@@ -22,13 +22,27 @@ use crate::search_settings::SearchSettings;
 use crate::signature_stamps::SignatureStamps;
 use crate::stamp_geometry::scaled_stamp;
 use crate::text_fonts::TextFonts;
-use crate::text_looks::{restyled, LookChange};
+use crate::text_looks::{restyled, Lack, LookChange};
 use crate::ocr_languages::OcrLanguages;
 use crate::recent::RecentFiles;
 
-/// Zoom limits and step, as factors over 100% (1.0 = one pixel per PDF point).
+/// Logical pixels per point at 100 %: 96 to the inch, 72 points to the inch.
+const ACTUAL_SIZE: f64 = 96.0 / 72.0;
+
+/// The view scale (logical pixels per PDF point) of a zoom percentage. With
+/// [`percent_of_scale`], the only place that knows what 100 % means.
+pub const fn scale_of_percent(percent: f64) -> f64 {
+    percent / 100.0 * ACTUAL_SIZE
+}
+
+/// The zoom percentage of a view scale, see [`scale_of_percent`].
+pub const fn percent_of_scale(scale: f64) -> f64 {
+    scale / ACTUAL_SIZE * 100.0
+}
+
+/// Limits of the view scale, and the step of one zoom in or out.
 pub const MIN_ZOOM: f64 = 0.1;
-pub const MAX_ZOOM: f64 = 8.0;
+pub const MAX_ZOOM: f64 = scale_of_percent(600.0);
 pub const ZOOM_STEP: f64 = 1.25;
 
 /// How the page scale is chosen. Fit modes recompute on viewport changes;
@@ -98,6 +112,39 @@ pub enum AnnotationTarget {
     PendingStamp(usize),
 }
 
+/// Where something is for a reader: its page as displayed, and its top left
+/// corner there.
+struct ReadingPlace {
+    position: usize,
+    y: f64,
+    x: f64,
+}
+
+impl ReadingPlace {
+    fn total_cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.position
+            .cmp(&other.position)
+            .then(self.y.total_cmp(&other.y))
+            .then(self.x.total_cmp(&other.x))
+    }
+}
+
+/// The next of several things in order, whose pages are `positions`, going
+/// round. With none selected: the first from page `current` on, or the last up
+/// to it.
+fn step_from(selected: Option<usize>, positions: &[usize], current: usize, forward: bool) -> Option<usize> {
+    let count = positions.len();
+    if count == 0 {
+        return None;
+    }
+    Some(match selected {
+        Some(index) if forward => (index + 1) % count,
+        Some(index) => (index + count - 1) % count,
+        None if forward => positions.iter().position(|&position| position >= current).unwrap_or(0),
+        None => positions.iter().rposition(|&position| position <= current).unwrap_or(count - 1),
+    })
+}
+
 /// The library picture the stamp tool places. Holds its own pixels, so a
 /// stamp already placed does not depend on the library any more.
 #[derive(Clone)]
@@ -113,6 +160,12 @@ pub const DEFAULT_TEXT_BOX_WIDTH: f64 = 200.0;
 /// box gets the default size instead of a sliver nobody can type in.
 const MIN_TEXT_BOX_DRAG: f64 = 12.0;
 
+/// Whether a press and release with the Text tool, in points, is a click and
+/// not the drawing of a box.
+pub fn is_text_box_click(start: (f64, f64), end: (f64, f64)) -> bool {
+    (end.0 - start.0).abs() < MIN_TEXT_BOX_DRAG || (end.1 - start.1).abs() < MIN_TEXT_BOX_DRAG
+}
+
 /// The box the text-box tool makes for a press at `start` and a release at
 /// `end`, both in the page's **view** space (points, top-left origin, the
 /// page as currently displayed, `view_size` large). A real drag gives that
@@ -125,13 +178,12 @@ pub fn text_box_view_rect(
     view_size: (f64, f64),
     min_height: f64,
 ) -> PageRect {
-    let (dragged_width, dragged_height) = ((end.0 - start.0).abs(), (end.1 - start.1).abs());
-    let (x, y, width, height) =
-        if dragged_width < MIN_TEXT_BOX_DRAG || dragged_height < MIN_TEXT_BOX_DRAG {
-            (start.0, start.1, DEFAULT_TEXT_BOX_WIDTH, min_height)
-        } else {
-            (start.0.min(end.0), start.1.min(end.1), dragged_width, dragged_height)
-        };
+    let (x, y, width, height) = if is_text_box_click(start, end) {
+        (start.0, start.1, DEFAULT_TEXT_BOX_WIDTH, min_height)
+    } else {
+        let (width, height) = ((end.0 - start.0).abs(), (end.1 - start.1).abs());
+        (start.0.min(end.0), start.1.min(end.1), width, height)
+    };
     fit_in_view(
         PageRect {
             x,
@@ -233,15 +285,24 @@ impl PageLayout {
     /// Rows hold one page ([`SpreadMode::Single`]) or up to two
     /// ([`SpreadMode::Dual`]); rows center horizontally in the content
     /// block, pages center vertically within their row.
+    ///
+    /// Every page starts and ends on a whole pixel of the screen, which has
+    /// `pixel_ratio` of them per logical one. Its size is rounded up like the
+    /// rasterizer rounds it: a picture of the page that is a fraction of a
+    /// pixel off is resampled, and its letters come out uneven.
     pub fn compute(
         page_sizes: &[(f64, f64)],
         scale: f64,
         spacing: f64,
         spread: SpreadMode,
+        pixel_ratio: f64,
     ) -> Self {
+        let device_scale = scale * pixel_ratio;
+        let side = |points: f64| (points * device_scale).ceil() / pixel_ratio;
+        let snapped = |position: f64| (position * pixel_ratio).round() / pixel_ratio;
         let scaled: Vec<(f64, f64)> = page_sizes
             .iter()
-            .map(|&(width, height)| (width * scale, height * scale))
+            .map(|&(width, height)| (side(width), side(height)))
             .collect();
 
         let mut rows: Vec<std::ops::Range<usize>> = Vec::new();
@@ -281,8 +342,8 @@ impl PageLayout {
             for index in row.clone() {
                 let (width, height) = scaled[index];
                 placements[index] = PagePlacement {
-                    x,
-                    y: y + (row_height - height) / 2.0,
+                    x: snapped(x),
+                    y: snapped(y + (row_height - height) / 2.0),
                     width,
                     height,
                 };
@@ -370,6 +431,20 @@ impl PageLayout {
         start..end
     }
 
+    /// The page with the largest part in the viewport `[top, top +
+    /// viewport_height)`, the first one if several are equal.
+    pub fn most_visible(&self, top: f64, viewport_height: f64) -> usize {
+        let mut best = (self.page_at(top), 0.0);
+        for index in self.visible_range(top, viewport_height) {
+            let page = &self.placements[index];
+            let shown = (page.y + page.height).min(top + viewport_height) - page.y.max(top);
+            if shown * page.width > best.1 {
+                best = (index, shown * page.width);
+            }
+        }
+        best.0
+    }
+
     /// The page containing (or nearest below) vertical position `y` — used to
     /// derive "current page" from the viewport center. Clamped to valid pages.
     pub fn page_at(&self, y: f64) -> usize {
@@ -401,11 +476,47 @@ impl PageLayout {
     }
 }
 
-/// Fixed thumbnail width of an organizer grid cell, in logical pixels.
-pub const ORGANIZER_CELL_WIDTH: f64 = 180.0;
+/// The most pixels a page is rasterized to for the sake of a dense screen,
+/// and all that the pages around the one being read get: 32 million, 128 MB.
+pub const MAX_PAGE_PIXELS: f64 = 32.0e6;
+
+/// The most pixels any page is rasterized to: 128 million, 512 MB. A larger
+/// page is stretched.
+pub const MAX_RASTER_PIXELS: f64 = 128.0e6;
+
+/// The scale at which a page of `size` points takes `pixels` pixels.
+fn scale_for_pixels(size: (f64, f64), pixels: f64) -> f64 {
+    (pixels / (size.0 * size.1).max(1.0)).sqrt()
+}
+
+/// The scale (pixels per point) to rasterize the page being read at: `size`
+/// points, shown at `scale` on a screen with `pixel_ratio` pixels per logical
+/// one. One pixel of the picture for each of the screen, unless that takes
+/// more than [`MAX_PAGE_PIXELS`]; then less, down to one per logical pixel,
+/// and in any case within [`MAX_RASTER_PIXELS`].
+pub fn raster_scale(size: (f64, f64), scale: f64, pixel_ratio: f64) -> f64 {
+    let capped = scale_for_pixels(size, MAX_PAGE_PIXELS).max(scale);
+    (scale * pixel_ratio).min(capped).min(scale_for_pixels(size, MAX_RASTER_PIXELS))
+}
+
+/// Like [`raster_scale`], for the pages around the one being read: never more
+/// than [`MAX_PAGE_PIXELS`].
+pub fn nearby_raster_scale(size: (f64, f64), scale: f64, pixel_ratio: f64) -> f64 {
+    raster_scale(size, scale, pixel_ratio).min(scale_for_pixels(size, MAX_PAGE_PIXELS))
+}
+
+/// The scale at which a page `page_width` points wide is exactly `width`
+/// logical pixels wide, on whole pixels of the screen. Just under the exact
+/// quotient, or rounding could make the rasterizer add a pixel.
+pub fn scale_for_width(width: f64, page_width: f64) -> f64 {
+    width / page_width * (1.0 - 1e-9)
+}
 
 /// Gap between organizer cells (both axes) and around the grid block.
 pub const ORGANIZER_SPACING: f64 = 16.0;
+
+/// Room below each cell for the number of its page.
+pub const ORGANIZER_NUMBER_HEIGHT: f64 = 22.0;
 
 /// Absolute cell placements for the organizer's thumbnail grid: fixed
 /// cell width, row-major, each row as tall as its tallest page, the
@@ -416,21 +527,36 @@ pub struct GridLayout {
     cells: Vec<PagePlacement>,
     total_height: f64,
     content_width: f64,
+    columns: usize,
+}
+
+/// Where a key takes the page that has the keyboard in the organizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridStep {
+    Left,
+    Right,
+    Up,
+    Down,
+    First,
+    Last,
 }
 
 impl GridLayout {
     /// Lays `sizes` (display-order page sizes in points) out in rows of
-    /// as many fixed-width cells as fit `available_width`.
-    pub fn compute(sizes: &[(f64, f64)], available_width: f64) -> Self {
-        let slot = ORGANIZER_CELL_WIDTH + ORGANIZER_SPACING;
+    /// as many cells of `cell_width` as fit `available_width`, each on whole
+    /// pixels of the screen (see [`PageLayout::compute`]).
+    pub fn compute(sizes: &[(f64, f64)], cell_width: f64, available_width: f64, pixel_ratio: f64) -> Self {
+        let snapped = |position: f64| (position * pixel_ratio).round() / pixel_ratio;
+        let slot = cell_width + ORGANIZER_SPACING;
         let columns = (((available_width - ORGANIZER_SPACING) / slot) as usize).max(1);
         let heights: Vec<f64> = sizes
             .iter()
             .map(|&(width, height)| {
                 if width > 0.0 {
-                    height * ORGANIZER_CELL_WIDTH / width
+                    let scale = scale_for_width(cell_width, width) * pixel_ratio;
+                    (height * scale).ceil() / pixel_ratio
                 } else {
-                    ORGANIZER_CELL_WIDTH
+                    cell_width
                 }
             })
             .collect();
@@ -440,18 +566,19 @@ impl GridLayout {
             let row_height = row.iter().copied().fold(0.0, f64::max);
             for (column, &height) in row.iter().enumerate() {
                 cells.push(PagePlacement {
-                    x: ORGANIZER_SPACING + column as f64 * slot,
-                    y: y + (row_height - height) / 2.0,
-                    width: ORGANIZER_CELL_WIDTH,
+                    x: snapped(ORGANIZER_SPACING + column as f64 * slot),
+                    y: snapped(y + (row_height - height) / 2.0),
+                    width: cell_width,
                     height,
                 });
             }
-            y += row_height + ORGANIZER_SPACING;
+            y += row_height + ORGANIZER_NUMBER_HEIGHT + ORGANIZER_SPACING;
         }
         Self {
             cells,
             total_height: y,
             content_width: ORGANIZER_SPACING + columns.min(sizes.len().max(1)) as f64 * slot,
+            columns,
         }
     }
 
@@ -473,6 +600,35 @@ impl GridLayout {
 
     pub fn content_width(&self) -> f64 {
         self.content_width
+    }
+
+    /// The cell a key leads to from `position`; the same one at an edge.
+    pub fn step(&self, position: usize, step: GridStep) -> usize {
+        let last = self.cells.len().saturating_sub(1);
+        let position = position.min(last);
+        match step {
+            GridStep::Left => position.saturating_sub(1),
+            GridStep::Right => (position + 1).min(last),
+            GridStep::Up => position.checked_sub(self.columns).unwrap_or(position),
+            // A last row that is not full is reached from any column.
+            GridStep::Down if position / self.columns.max(1) < last / self.columns.max(1) => {
+                (position + self.columns).min(last)
+            }
+            GridStep::Down => position,
+            GridStep::First => 0,
+            GridStep::Last => last,
+        }
+    }
+
+    /// The scroll position that shows cell `position` whole, as near as
+    /// possible to `scroll`.
+    pub fn scroll_to_show(&self, position: usize, scroll: f64, view_height: f64) -> f64 {
+        let Some(cell) = self.cells.get(position) else {
+            return scroll;
+        };
+        let top = cell.y - ORGANIZER_SPACING;
+        let bottom = cell.y + cell.height + ORGANIZER_NUMBER_HEIGHT + ORGANIZER_SPACING;
+        scroll.max(bottom - view_height).min(top)
     }
 
     /// Cells intersecting the vertical band `[top, top + height)`. Cells
@@ -511,7 +667,7 @@ impl GridLayout {
                 .iter()
                 .map(|cell| cell.y + cell.height)
                 .fold(0.0, f64::max);
-            if y <= row_bottom + ORGANIZER_SPACING / 2.0 {
+            if y <= row_bottom + ORGANIZER_NUMBER_HEIGHT + ORGANIZER_SPACING / 2.0 {
                 for cell_index in row_start..row_end {
                     let cell = &self.cells[cell_index];
                     if x < cell.x + cell.width / 2.0 {
@@ -527,12 +683,19 @@ impl GridLayout {
 
     /// Geometry for the drop-indicator line before `position` as
     /// `(x, y, height)` in content coordinates; for `position == len`
-    /// the line sits after the last cell.
-    pub fn indicator(&self, position: usize) -> Option<(f64, f64, f64)> {
-        if let Some(cell) = self.cells.get(position) {
+    /// the line sits after the last cell. Between two rows it stays in the
+    /// one the pointer (at `x`) is in: after its last cell, or before the
+    /// first one of the next.
+    pub fn indicator(&self, position: usize, x: f64) -> Option<(f64, f64, f64)> {
+        let row_end = position
+            .checked_sub(1)
+            .and_then(|previous| self.cells.get(previous))
+            .filter(|_| self.columns > 1 && position % self.columns == 0)
+            .filter(|previous| x >= previous.x + previous.width / 2.0);
+        if let (Some(cell), None) = (self.cells.get(position), row_end) {
             return Some((cell.x - ORGANIZER_SPACING / 2.0, cell.y, cell.height));
         }
-        let cell = self.cells.last()?;
+        let cell = row_end.or(self.cells.last())?;
         Some((
             cell.x + cell.width + ORGANIZER_SPACING / 2.0,
             cell.y,
@@ -648,6 +811,8 @@ pub struct AppState {
     zoom: ZoomMode,
     /// Single pages or book-style spreads; kept across documents too.
     spread: SpreadMode,
+    /// The longest side, in logical pixels, that a page can be shown at.
+    longest_side: Option<f64>,
     /// What a canvas drag does; kept across documents like the modes above.
     tool: Tool,
     /// Non-destructive per-page view rotation in quarter turns, indexed by
@@ -700,6 +865,9 @@ pub struct AppState {
     organizer_selected: BTreeSet<usize>,
     /// Anchor position for Shift-range selection.
     organizer_anchor: Option<usize>,
+    /// The page the keys act on in the organizer.
+    organizer_cursor: usize,
+    edit_serial: i32,
     /// Path of an encrypted document waiting for a password (the prompt is
     /// up). Independent of the open document; cleared when the prompt
     /// resolves.
@@ -1036,23 +1204,28 @@ impl AppState {
         self.current_page
     }
 
+    /// Pages of the pending view: the document's, less the deleted ones.
+    /// Every display position is below it.
+    pub fn page_count(&self) -> usize {
+        self.page_order.len()
+    }
+
     /// Sets the current page directly (derived from the scroll position in
-    /// continuous mode), clamped to the document. No-op without a document.
+    /// continuous mode), clamped to the pending view. No-op without a document.
     pub fn set_current_page(&mut self, index: usize) {
-        if let Some(document) = &self.document {
-            self.current_page = index.min(document.page_count().saturating_sub(1));
+        if self.document.is_some() {
+            self.current_page = index.min(self.page_count().saturating_sub(1));
         }
     }
 
     /// Advances one page. Returns `false` when already on the last page
     /// (or no document is open), so callers can skip re-rendering.
     pub fn go_to_next_page(&mut self) -> bool {
-        match &self.document {
-            Some(document) if self.current_page + 1 < document.page_count() => {
-                self.current_page += 1;
-                true
-            }
-            _ => false,
+        if self.document.is_some() && self.current_page + 1 < self.page_count() {
+            self.current_page += 1;
+            true
+        } else {
+            false
         }
     }
 
@@ -1192,10 +1365,10 @@ impl AppState {
     /// page currently at order position `to` (`to` may equal the page
     /// count: move to the end). Out-of-range positions are a no-op.
     pub fn move_page(&mut self, from: usize, to: usize) {
-        self.push_undo();
-        if from >= self.page_order.len() || to > self.page_order.len() {
+        if from >= self.page_order.len() || to > self.page_order.len() || to == from || to == from + 1 {
             return;
         }
+        self.push_undo();
         let page = self.page_order.remove(from);
         // Removing shifted everything after `from` one slot left.
         let target = if to > from { to - 1 } else { to };
@@ -1204,42 +1377,76 @@ impl AppState {
         self.organizer_anchor = None;
     }
 
-    /// Moves the pages at display `positions` as one block so it lands
-    /// before the page now shown at position `to` (`to` == page count ⇒
-    /// the end; a target inside the block resolves to the next page
-    /// after it). The moved block becomes the organizer selection and
-    /// the viewed page is followed to its new position. Invalid
-    /// positions are ignored.
-    pub fn move_pages(&mut self, positions: &[usize], to: usize) {
-        self.push_undo();
+    /// The page order once the pages at display `positions` are one block,
+    /// before the page now shown at position `to` (`to` == page count ⇒ the
+    /// end; a target inside the block resolves to the next page after it).
+    /// Also where the block starts. `None` when nothing would change.
+    fn moved_order(&self, positions: &[usize], to: usize) -> Option<(Vec<usize>, usize)> {
         let moving: Vec<usize> = positions
             .iter()
             .filter_map(|&position| self.page_order.get(position).copied())
             .collect();
-        if moving.is_empty() {
-            return;
-        }
-        let viewed = self.original_page(self.current_page);
         let target = self
             .page_order
             .get(to..)
             .and_then(|rest| rest.iter().find(|page| !moving.contains(page)).copied());
-        self.page_order.retain(|page| !moving.contains(page));
-        let insert_at = match target {
-            Some(target) => self
-                .page_order
-                .iter()
-                .position(|&page| page == target)
-                .unwrap_or(self.page_order.len()),
-            None => self.page_order.len(),
+        let mut order: Vec<usize> =
+            self.page_order.iter().copied().filter(|page| !moving.contains(page)).collect();
+        let start = target
+            .and_then(|target| order.iter().position(|&page| page == target))
+            .unwrap_or(order.len());
+        order.splice(start..start, moving);
+        (order != self.page_order).then_some((order, start))
+    }
+
+    /// Whether [`Self::move_pages`] would change anything.
+    pub fn can_move_pages(&self, positions: &[usize], to: usize) -> bool {
+        self.moved_order(positions, to).is_some()
+    }
+
+    /// Moves the pages at display `positions` as one block (see
+    /// [`Self::moved_order`]). The block becomes the organizer selection and
+    /// the viewed page is followed to its new position. False, and no undo
+    /// step, when nothing changes.
+    pub fn move_pages(&mut self, positions: &[usize], to: usize) -> bool {
+        let Some((order, start)) = self.moved_order(positions, to) else {
+            return false;
         };
-        for (offset, &page) in moving.iter().enumerate() {
-            self.page_order.insert(insert_at + offset, page);
-        }
-        self.organizer_selected = (insert_at..insert_at + moving.len()).collect();
-        self.organizer_anchor = Some(insert_at);
+        self.push_undo();
+        let viewed = self.original_page(self.current_page);
+        self.page_order = order;
+        self.organizer_selected = (start..start + positions.len()).collect();
+        self.organizer_anchor = Some(start);
+        self.organizer_cursor = start;
         if let Some(position) = self.order_position(viewed) {
             self.current_page = position;
+        }
+        true
+    }
+
+    /// Moves the organizer selection so that its first page ends up at
+    /// display position `first`; what lies past the end goes to the end.
+    pub fn move_selection_to(&mut self, first: usize) -> bool {
+        let positions: Vec<usize> = self.organizer_selected.iter().copied().collect();
+        let to = (0..self.page_order.len())
+            .filter(|position| !self.organizer_selected.contains(position))
+            .nth(first)
+            .unwrap_or(self.page_order.len());
+        self.move_pages(&positions, to)
+    }
+
+    pub fn organizer_cursor(&self) -> usize {
+        self.organizer_cursor.min(self.page_order.len().saturating_sub(1))
+    }
+
+    /// The keyboard goes to the page at `position`. With `extend`, the
+    /// selection becomes the range from the last page it went to without it.
+    pub fn move_organizer_cursor(&mut self, position: usize, extend: bool) {
+        self.organizer_cursor = position;
+        if extend {
+            self.organizer_click(position, false, true);
+        } else {
+            self.organizer_anchor = Some(position);
         }
     }
 
@@ -1251,6 +1458,7 @@ impl AppState {
         if position >= self.page_order.len() {
             return;
         }
+        self.organizer_cursor = position;
         if shift {
             let anchor = self
                 .organizer_anchor
@@ -1485,6 +1693,25 @@ impl AppState {
         self.selection = None;
     }
 
+    /// Selects the text of the search match in use, so that what is done
+    /// with a selection can be done with it, without a mouse.
+    pub fn select_current_hit(&mut self) -> Result<(), AppError> {
+        let Some((page, rect)) =
+            self.search.as_ref().and_then(|search| search.hits.get(search.current)).map(|hit| (hit.page, hit.rect))
+        else {
+            return Ok(());
+        };
+        // Along the middle of the line, a little inside the ends, where the
+        // letters beside it begin.
+        let middle = rect.y + rect.height / 2.0;
+        let inside = (rect.width / 4.0).min(0.5);
+        self.update_selection(page, (rect.x + inside, middle), (rect.x + rect.width - inside, middle))?;
+        if let Some(selection) = &mut self.selection {
+            selection.rects = vec![rect];
+        }
+        Ok(())
+    }
+
     /// Turns the current selection into a pending highlight (consuming the
     /// selection) — the Select tool's Ctrl+H, whatever kind the markup tool
     /// is set to. Returns `false` when there is nothing highlightable.
@@ -1538,6 +1765,7 @@ impl AppState {
     /// **once** and then use the non-pushing internals, so one user action
     /// is one undo step.
     fn push_undo(&mut self) {
+        self.edit_serial += 1;
         if self.document.is_none() {
             return;
         }
@@ -1570,6 +1798,12 @@ impl AppState {
     }
 
     /// Whether there is anything to undo (drives the toolbar's enablement).
+    /// Changes with every edit, undo and redo: "Undo" on a notice is only
+    /// about the edit that raised it.
+    pub fn edit_serial(&self) -> i32 {
+        self.edit_serial
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo_stack.is_empty()
     }
@@ -1583,6 +1817,7 @@ impl AppState {
         let Some(snapshot) = self.undo_stack.pop() else {
             return false;
         };
+        self.edit_serial += 1;
         let undone = self.snapshot();
         self.redo_stack.push(undone);
         self.restore(snapshot);
@@ -1600,6 +1835,7 @@ impl AppState {
         let Some(snapshot) = self.redo_stack.pop() else {
             return false;
         };
+        self.edit_serial += 1;
         let current = self.snapshot();
         self.undo_stack.push(current);
         self.restore(snapshot);
@@ -1690,6 +1926,64 @@ impl AppState {
         let changed = hit != self.selected_annotation;
         self.selected_annotation = hit;
         changed
+    }
+
+    /// Whether the document has any annotation this app can select.
+    pub fn has_annotations(&self) -> bool {
+        !self.annotations_in_order().is_empty()
+    }
+
+    /// Every annotation still there, in reading order: the page as displayed,
+    /// then downwards, then across.
+    fn annotations_in_order(&self) -> Vec<(ReadingPlace, AnnotationTarget)> {
+        let existing = self.annotations.iter().map(|annotation| AnnotationTarget::Existing(annotation.id));
+        let mut found: Vec<_> = existing
+            .chain((0..self.markups.len()).map(AnnotationTarget::PendingMarkup))
+            .chain((0..self.free_texts.len()).map(AnnotationTarget::PendingFreeText))
+            .chain((0..self.stamps.len()).map(AnnotationTarget::PendingStamp))
+            .filter_map(|target| {
+                let (page, rects) = self.annotation_rects(target)?;
+                Some((self.reading_place(page, rects.first()?)?, target))
+            })
+            .collect();
+        found.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+        found
+    }
+
+    /// `None` on a deleted page.
+    fn reading_place(&self, page: usize, rect: &PageRect) -> Option<ReadingPlace> {
+        let position = self.order_position(page)?;
+        let page_size = self.document()?.page_size(page).ok()?;
+        let seen = self.page_rotation(page).apply_to_rect(*rect, page_size);
+        Some(ReadingPlace { position, y: seen.y, x: seen.x })
+    }
+
+    /// Selects the annotation after the selected one (or before it), going
+    /// round; without one, the first from the page in view on. Returns its
+    /// place among them, from 0, and how many there are.
+    pub fn step_annotation(&mut self, forward: bool) -> Option<(usize, usize)> {
+        let found = self.annotations_in_order();
+        let selected = found.iter().position(|(_, target)| Some(*target) == self.selected_annotation);
+        let places: Vec<usize> = found.iter().map(|(place, _)| place.position).collect();
+        let index = step_from(selected, &places, self.current_page, forward)?;
+        self.selected_annotation = Some(found[index].1);
+        Some((index, found.len()))
+    }
+
+    /// As [`Self::step_annotation`], for the pictures.
+    pub fn step_image(&mut self, forward: bool) -> Option<(usize, usize)> {
+        let mut found: Vec<(ReadingPlace, usize)> = self
+            .images
+            .iter()
+            .enumerate()
+            .filter_map(|(index, image)| Some((self.reading_place(image.page, &image.rect)?, index)))
+            .collect();
+        found.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+        let selected = found.iter().position(|(_, index)| Some(*index) == self.selected_image);
+        let places: Vec<usize> = found.iter().map(|(place, _)| place.position).collect();
+        let index = step_from(selected, &places, self.current_page, forward)?;
+        self.selected_image = Some(found[index].1);
+        Some((index, found.len()))
     }
 
     /// The link at `point` on original page `page` (the page's stored
@@ -2005,7 +2299,7 @@ impl AppState {
         &mut self,
         font_size: Option<f64>,
         change: &LookChange,
-    ) -> Result<(bool, Option<String>), String> {
+    ) -> Result<(bool, Option<Lack>), Lack> {
         let unchanged = Ok((false, None));
         let Some(target) = self.selected_annotation else {
             return unchanged;
@@ -2065,6 +2359,30 @@ impl AppState {
             return false;
         };
         self.markups[index].color = color;
+        self.selected_annotation = Some(AnnotationTarget::PendingMarkup(index));
+        true
+    }
+
+    /// Makes the selected text markup of another kind (one undo step). It
+    /// keeps its colour when the new kind offers it, else takes the one that
+    /// kind is set to. Returns `false` when nothing changed.
+    pub fn change_selected_markup_kind(&mut self, kind: MarkupKind) -> bool {
+        let Some(target) = self.selected_annotation else {
+            return false;
+        };
+        match self.annotation_kind(target) {
+            Some(pdf_core::AnnotationKind::Markup(current)) if current != kind => {}
+            _ => return false,
+        }
+        self.push_undo();
+        let Some(AnnotationTarget::PendingMarkup(index)) = self.adopt(target) else {
+            return false;
+        };
+        let markup = &mut self.markups[index];
+        markup.kind = kind;
+        if !crate::markup_settings::palette(kind).contains(&markup.color) {
+            markup.color = self.markup_settings.color(kind);
+        }
         self.selected_annotation = Some(AnnotationTarget::PendingMarkup(index));
         true
     }
@@ -2320,7 +2638,7 @@ impl AppState {
         let mut capped = false;
         // Walked in *display order* so next/previous follow what is on
         // screen; `hit.page` stays an original index (engine space).
-        'pages: for position in 0..document.page_count() {
+        'pages: for position in 0..self.page_count() {
             let page = self.original_page(position);
             for rect in document.find_text(page, query, options)? {
                 hits.push(SearchHit { page, rect });
@@ -2406,6 +2724,8 @@ impl AppState {
     /// Advances to the next hit, wrapping around. Returns its index.
     pub fn go_to_next_hit(&mut self) -> Option<usize> {
         let search = self.search.as_mut()?;
+        // It was the match before (see `select_current_hit`).
+        self.selection = None;
         search.current = (search.current + 1) % search.hits.len();
         Some(search.current)
     }
@@ -2413,6 +2733,7 @@ impl AppState {
     /// Goes back one hit, wrapping around. Returns its index.
     pub fn go_to_previous_hit(&mut self) -> Option<usize> {
         let search = self.search.as_mut()?;
+        self.selection = None;
         search.current = search
             .current
             .checked_sub(1)
@@ -2436,7 +2757,7 @@ impl AppState {
             .page_rotation(current_original)
             .apply_to_size(document.page_size(current_original)?);
         if self.spread == SpreadMode::Dual {
-            if let Some(partner) = dual_partner(self.current_page, document.page_count()) {
+            if let Some(partner) = dual_partner(self.current_page, self.page_count()) {
                 let partner_original = self.original_page(partner);
                 let (partner_width, partner_height) = self
                     .page_rotation(partner_original)
@@ -2454,7 +2775,15 @@ impl AppState {
                 (viewport_width / fit_width).min(viewport_height / fit_height)
             }
         };
-        Ok(Some(scale.clamp(MIN_ZOOM, MAX_ZOOM)))
+        let side = document.page_sizes.iter().map(|size| size.0.max(size.1)).fold(1.0, f64::max);
+        let most = self.longest_side.map_or(MAX_ZOOM, |longest| longest / side);
+        Ok(Some(scale.min(most).clamp(MIN_ZOOM, MAX_ZOOM)))
+    }
+
+    /// Sets the longest side, in logical pixels, that the window can draw a
+    /// page at. The zoom stops there.
+    pub fn set_longest_side(&mut self, longest_side: f64) {
+        self.longest_side = Some(longest_side);
     }
 }
 
@@ -2522,7 +2851,16 @@ impl Document {
         let image_only = (0..pdf.page_count())
             .map(|index| pdf.is_image_only(index))
             .collect::<Result<Vec<_>, _>>()?;
-        let signatures = pdf.signatures();
+        let mut signatures = pdf.signatures();
+        if !signatures.is_empty() {
+            let coverage = pdf_write::signature_coverage(path, password.as_deref())
+                .inspect_err(|error| eprintln!("could not read what the signatures cover: {error}"))
+                .unwrap_or_default();
+            for signature in &mut signatures {
+                let known = signature.field_name.as_ref().and_then(|name| coverage.get(name));
+                signature.coverage = known.copied().unwrap_or(pdf_core::SignatureCoverage::Unknown);
+            }
+        }
         let has_form_fields = pdf.has_form_fields();
         Ok(Self {
             path: path.to_path_buf(),
@@ -2675,10 +3013,21 @@ fn looks_like_pdf(path: &Path) -> Result<(), AppError> {
     }
 }
 
+/// Where to scroll so that something covering the top of the view does not
+/// cover what lies at `top`: the new scroll position, and how much lower the
+/// pages must lie when the document cannot scroll that far up.
+pub fn clear_of_cover(scroll: f64, top: f64, cover_bottom: f64) -> (f64, f64) {
+    let hidden = (cover_bottom - (top - scroll)).max(0.0);
+    let up = hidden.min(scroll.max(0.0));
+    (scroll - up, hidden - up)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+
+    const ORGANIZER_CELL_WIDTH: f64 = 180.0;
 
     fn temp_file(name: &str, contents: &[u8]) -> PathBuf {
         let path = std::env::temp_dir().join(format!("openpdfreader-test-{name}"));
@@ -2694,6 +3043,24 @@ mod tests {
     /// Organizer selection as an ascending Vec, for assertions.
     fn selected(state: &AppState) -> Vec<usize> {
         state.organizer_selection().iter().copied().collect()
+    }
+
+    #[test]
+    fn what_covers_the_top_leaves_the_match_in_sight() {
+        // Low enough already.
+        assert_eq!(clear_of_cover(300.0, 500.0, 60.0), (300.0, 0.0));
+        // Scrolling up is enough.
+        assert_eq!(clear_of_cover(300.0, 320.0, 60.0), (260.0, 0.0));
+        // The top of the document: the pages move down for the rest.
+        assert_eq!(clear_of_cover(0.0, 25.0, 60.0), (0.0, 35.0));
+        assert_eq!(clear_of_cover(10.0, 25.0, 60.0), (0.0, 35.0));
+    }
+
+    #[test]
+    fn a_small_movement_with_the_text_tool_is_a_click() {
+        assert!(is_text_box_click((50.0, 50.0), (50.0, 50.0)));
+        assert!(is_text_box_click((50.0, 50.0), (200.0, 52.0)));
+        assert!(!is_text_box_click((50.0, 50.0), (20.0, 90.0)));
     }
 
     #[test]
@@ -2918,9 +3285,17 @@ mod tests {
 
     #[test]
     fn degenerate_viewport_clamps_to_min_zoom() {
-        let state = state_with_minimal();
+        let mut state = state_with_minimal();
         let scale = state.effective_scale((0.0, 0.0)).unwrap().unwrap();
         assert!((scale - MIN_ZOOM).abs() < 1e-9);
+
+        // What the window can draw is a limit too, whatever the zoom.
+        state.set_longest_side(500.0);
+        state.set_zoom_mode(ZoomMode::Manual(3.0));
+        let scale = state.effective_scale((400.0, 100.0)).unwrap().unwrap();
+        let sizes = &state.document().unwrap().page_sizes;
+        let side = sizes.iter().map(|size| size.0.max(size.1)).fold(0.0, f64::max);
+        assert!((scale * side - 500.0).abs() < 1e-9);
     }
 
     #[test]
@@ -2964,7 +3339,7 @@ mod tests {
         // Four equal pages, width for exactly two columns per row.
         let sizes = vec![(100.0, 100.0); 4];
         let slot = ORGANIZER_CELL_WIDTH + ORGANIZER_SPACING;
-        let layout = GridLayout::compute(&sizes, ORGANIZER_SPACING + 2.0 * slot);
+        let layout = GridLayout::compute(&sizes, ORGANIZER_CELL_WIDTH, ORGANIZER_SPACING + 2.0 * slot, 1.0);
         assert_eq!(layout.len(), 4);
         let cells = layout.cells();
         // Row-major: cells 0,1 on the first row; 2,3 on the second.
@@ -2976,7 +3351,7 @@ mod tests {
         assert!(layout.total_height() > cells[2].y);
 
         // A too-narrow area still yields at least one column.
-        let single = GridLayout::compute(&sizes, 10.0);
+        let single = GridLayout::compute(&sizes, ORGANIZER_CELL_WIDTH, 10.0, 1.0);
         assert_eq!(single.cells()[1].x, single.cells()[0].x);
         assert!(single.cells()[1].y > single.cells()[0].y);
     }
@@ -2985,7 +3360,7 @@ mod tests {
     fn grid_layout_insert_position_and_indicator() {
         let sizes = vec![(100.0, 100.0); 4];
         let slot = ORGANIZER_CELL_WIDTH + ORGANIZER_SPACING;
-        let layout = GridLayout::compute(&sizes, ORGANIZER_SPACING + 2.0 * slot);
+        let layout = GridLayout::compute(&sizes, ORGANIZER_CELL_WIDTH, ORGANIZER_SPACING + 2.0 * slot, 1.0);
         let cells = layout.cells();
 
         // Pointer over the left half of cell 0 → insert before it (0).
@@ -3004,12 +3379,85 @@ mod tests {
         );
 
         // The indicator for a valid gap sits just left of that cell.
-        let (ix, _, ih) = layout.indicator(1).unwrap();
+        let (ix, _, ih) = layout.indicator(1, cells[1].x).unwrap();
         assert!(ix < cells[1].x && ix > cells[0].x + cells[0].width);
         assert_eq!(ih, cells[1].height);
         // The end indicator sits past the last cell.
-        let (end_x, _, _) = layout.indicator(4).unwrap();
+        let (end_x, _, _) = layout.indicator(4, 0.0).unwrap();
         assert!(end_x > cells[3].x + cells[3].width);
+    }
+
+    #[test]
+    fn the_drop_line_stays_in_the_row_of_the_pointer() {
+        let sizes = vec![(100.0, 100.0); 4];
+        let slot = ORGANIZER_CELL_WIDTH + ORGANIZER_SPACING;
+        let layout = GridLayout::compute(&sizes, ORGANIZER_CELL_WIDTH, ORGANIZER_SPACING + 2.0 * slot, 1.0);
+        let cells = layout.cells();
+        // The same gap, seen from the end of the first row and from the
+        // start of the second.
+        let (x, y, _) = layout.indicator(2, cells[1].x + ORGANIZER_CELL_WIDTH).unwrap();
+        assert!(x > cells[1].x && y == cells[1].y);
+        let (x, y, _) = layout.indicator(2, cells[2].x).unwrap();
+        assert!(x < cells[2].x && y == cells[2].y);
+    }
+
+    #[test]
+    fn keys_walk_the_grid() {
+        // Two columns, five pages: the last row has only one.
+        let sizes = vec![(100.0, 100.0); 5];
+        let slot = 130.0 + ORGANIZER_SPACING;
+        let layout = GridLayout::compute(&sizes, 130.0, ORGANIZER_SPACING + 2.0 * slot, 1.0);
+        assert_eq!(layout.step(0, GridStep::Right), 1);
+        assert_eq!(layout.step(1, GridStep::Right), 2);
+        assert_eq!(layout.step(0, GridStep::Left), 0);
+        assert_eq!(layout.step(1, GridStep::Down), 3);
+        assert_eq!(layout.step(3, GridStep::Down), 4);
+        assert_eq!(layout.step(4, GridStep::Down), 4);
+        assert_eq!(layout.step(4, GridStep::Up), 2);
+        assert_eq!(layout.step(1, GridStep::Up), 1);
+        assert_eq!(layout.step(2, GridStep::First), 0);
+        assert_eq!(layout.step(2, GridStep::Last), 4);
+
+        // Only as far as it takes.
+        assert_eq!(layout.scroll_to_show(0, 0.0, 200.0), 0.0);
+        let down = layout.scroll_to_show(4, 0.0, 200.0);
+        assert_eq!(down, layout.total_height() - 200.0);
+        assert_eq!(layout.scroll_to_show(0, down, 200.0), 0.0);
+    }
+
+    #[test]
+    fn the_keyboard_selects_pages_in_the_organizer() {
+        let mut state = AppState::default();
+        state.set_document(Document::open(&corpus_three_pages()).unwrap());
+        // Moving alone selects nothing; a range starts where it was.
+        state.move_organizer_cursor(1, false);
+        assert!(selected(&state).is_empty());
+        state.move_organizer_cursor(2, true);
+        assert_eq!(selected(&state), [1, 2]);
+        assert_eq!(state.organizer_cursor(), 2);
+        state.move_organizer_cursor(0, true);
+        assert_eq!(selected(&state), [0, 1]);
+    }
+
+    #[test]
+    fn move_to_puts_the_first_page_where_asked() {
+        let mut state = AppState::default();
+        state.set_document(Document::open(&corpus_three_pages()).unwrap());
+        state.organizer_click(0, false, false);
+        assert!(state.move_selection_to(1));
+        assert_eq!(state.page_order(), [1, 0, 2]);
+        assert_eq!(selected(&state), [1]);
+        // Two pages apart become one block.
+        state.organizer_click(0, false, false);
+        state.organizer_click(2, true, false);
+        assert!(state.move_selection_to(1));
+        assert_eq!(state.page_order(), [0, 1, 2]);
+        assert_eq!(selected(&state), [1, 2]);
+        // Already there: nothing to undo.
+        let serial = state.edit_serial();
+        assert!(!state.move_selection_to(1));
+        assert!(!state.can_move_pages(&[1], 2));
+        assert_eq!(state.edit_serial(), serial);
     }
 
     #[test]
@@ -3421,6 +3869,7 @@ mod tests {
             1.0,
             10.0,
             SpreadMode::Single,
+            1.0,
         )
     }
 
@@ -3441,6 +3890,7 @@ mod tests {
             2.0,
             10.0,
             SpreadMode::Single,
+            1.0,
         );
         assert_eq!(layout.offset_of(1), 10.0 + 200.0 + 10.0);
     }
@@ -3464,6 +3914,7 @@ mod tests {
             1.0,
             10.0,
             SpreadMode::Dual,
+            1.0,
         )
     }
 
@@ -4505,6 +4956,29 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_can_change_kind_and_keeps_a_colour_its_kind_offers() {
+        let (mut state, highlight, _) = state_with_existing_annotations();
+        assert!(!state.change_selected_markup_kind(MarkupKind::Underline), "nothing selected");
+
+        state.select_annotation_at(0, (50.0, 15.0));
+        assert!(!state.change_selected_markup_kind(MarkupKind::Highlight), "it is one already");
+        assert!(!state.can_undo());
+
+        assert!(state.change_selected_markup_kind(MarkupKind::Underline));
+        assert_eq!(state.pending_deleted_annotations(), [highlight]);
+        let underline = state.pending_markups()[0].clone();
+        assert_eq!(underline.kind, MarkupKind::Underline);
+        assert_eq!(underline.color, state.markup_settings().color(MarkupKind::Underline));
+        assert_eq!(state.selected_annotation(), Some(AnnotationTarget::PendingMarkup(0)));
+
+        // Both line kinds share a palette: the colour stays.
+        assert!(state.change_selected_markup_kind(MarkupKind::StrikeOut));
+        assert_eq!(state.pending_markups()[0].color, underline.color);
+        assert!(state.undo());
+        assert_eq!(state.pending_markups()[0].kind, MarkupKind::Underline);
+    }
+
+    #[test]
     fn recolouring_markup_keeps_it_selected_and_rewrites_one_from_the_file() {
         use crate::markup_settings::HIGHLIGHT_PALETTE;
 
@@ -4674,5 +5148,128 @@ mod tests {
 
     fn corpus_links() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/links.pdf")
+    }
+
+    #[test]
+    fn deleted_pages_are_gone_from_navigation_and_search() {
+        let mut state = AppState::default();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/text.pdf");
+        state.set_document(Document::open(&path).unwrap());
+        assert_eq!(state.page_count(), 2);
+        assert_eq!(state.run_search("world").unwrap(), 2);
+
+        // Only the second page is left.
+        assert!(state.delete_page(0));
+        assert_eq!(state.page_count(), 1);
+        assert_eq!(state.run_search("world").unwrap(), 1, "each page is searched once");
+        assert!(!state.go_to_next_page(), "there is no next page");
+        state.set_current_page(1);
+        assert_eq!(state.current_page(), 0);
+
+        assert!(state.undo());
+        assert_eq!(state.page_count(), 2);
+        assert!(state.go_to_next_page());
+        assert!(state.redo());
+        assert_eq!((state.page_count(), state.current_page()), (1, 0));
+        state.reset_page_edits();
+        assert_eq!(state.page_count(), 2);
+    }
+
+    #[test]
+    fn fitting_a_spread_ignores_deleted_pages() {
+        let mut state = AppState::default();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/three-pages.pdf");
+        state.set_document(Document::open(&path).unwrap());
+        state.set_spread_mode(SpreadMode::Dual);
+        state.set_zoom_mode(ZoomMode::FitWidth);
+        assert!(state.delete_page(0));
+        state.set_current_page(1);
+        // The 400pt page has no partner any more.
+        let scale = state.effective_scale((800.0, 800.0)).unwrap().unwrap();
+        assert!((scale - 2.0).abs() < 1e-9, "{scale}");
+    }
+
+    #[test]
+    fn pages_lie_on_whole_screen_pixels() {
+        for pixel_ratio in [1.0, 1.25, 1.5, 2.0] {
+            let scale = 0.933;
+            let sizes = [(612.0, 792.0), (595.28, 841.89), (400.0, 300.5)];
+            for spread in [SpreadMode::Single, SpreadMode::Dual] {
+                let layout = PageLayout::compute(&sizes, scale, 10.0, spread, pixel_ratio);
+                for (placement, size) in layout.placements().iter().zip(sizes) {
+                    for side in [placement.x, placement.y, placement.width, placement.height] {
+                        let pixels = side * pixel_ratio;
+                        assert!((pixels - pixels.round()).abs() < 1e-6, "{placement:?} at {pixel_ratio}");
+                    }
+                    // What the rasterizer makes of the page at that scale.
+                    let raster = (size.0 * (scale * pixel_ratio)).ceil();
+                    assert!((placement.width * pixel_ratio - raster).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zoom_percentages_and_scales_convert_both_ways() {
+        // An inch of the page takes 96 logical pixels at 100 %.
+        assert!((scale_of_percent(100.0) * 72.0 - 96.0).abs() < 1e-9);
+        assert!((percent_of_scale(1.0) - 75.0).abs() < 1e-9);
+        assert!((percent_of_scale(MAX_ZOOM) - 600.0).abs() < 1e-9);
+        for percent in 1..=600 {
+            let back = percent_of_scale(scale_of_percent(f64::from(percent)));
+            assert!((back - f64::from(percent)).abs() < 1e-9, "{percent} % came back as {back}");
+        }
+        for scale in [MIN_ZOOM, 0.5, 0.93, 1.0, 1.25, 4.0, MAX_ZOOM] {
+            assert!((scale_of_percent(percent_of_scale(scale)) - scale).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn pages_are_rasterized_for_the_screen_up_to_a_limit() {
+        let letter = (612.0, 792.0);
+        assert_eq!(raster_scale(letter, 1.0, 1.25), 1.25);
+        assert_eq!(raster_scale(letter, 3.0, 2.0), 6.0);
+        // 612x792 at 8 x 2 would take 124 million pixels.
+        let limited = raster_scale(letter, 8.0, 2.0);
+        assert!((limited * limited * 612.0 * 792.0 - MAX_PAGE_PIXELS).abs() < 1.0);
+        // A large plan is past that limit without any help from the screen:
+        // it keeps one pixel per logical one, up to the limit for any page.
+        let a0 = (2384.0, 3370.0);
+        let pixels = |scale: f64| scale * scale * a0.0 * a0.1;
+        assert_eq!(raster_scale(a0, 3.0, 1.25), 3.0);
+        for (scale, pixel_ratio) in [(4.0, 1.0), (4.0, 1.25), (MAX_ZOOM, 1.0), (MAX_ZOOM, 2.0)] {
+            let capped = raster_scale(a0, scale, pixel_ratio);
+            assert!((pixels(capped) - MAX_RASTER_PIXELS).abs() < 1.0);
+        }
+        // A screen with fewer pixels than logical ones asks for fewer.
+        assert_eq!(raster_scale(a0, 4.0, 0.5), 2.0);
+
+        // The pages around it make do with the lower limit, and ordinary
+        // pages look the same wherever they are.
+        assert!((pixels(nearby_raster_scale(a0, 3.0, 1.25)) - MAX_PAGE_PIXELS).abs() < 1.0);
+        assert_eq!(nearby_raster_scale(a0, 1.0, 1.25), 1.25);
+        assert_eq!(nearby_raster_scale(letter, 4.0, 1.5), raster_scale(letter, 4.0, 1.5));
+    }
+
+    #[test]
+    fn the_most_visible_page_is_the_one_with_the_largest_part_on_screen() {
+        let layout = PageLayout::compute(&[(100.0, 200.0); 3], 1.0, 10.0, SpreadMode::Single, 1.0);
+        let second = layout.offset_of(1);
+        assert_eq!(layout.most_visible(0.0, 150.0), 0);
+        assert_eq!(layout.most_visible(second - 100.0, 150.0), 0, "90 of the first, 50 of the second");
+        assert_eq!(layout.most_visible(second - 40.0, 150.0), 1);
+        assert_eq!(layout.most_visible(layout.total_height() - 50.0, 150.0), 2);
+        // Between two pages, with neither in view.
+        assert_eq!(layout.most_visible(second - 5.0, 1.0), 1);
+    }
+
+    #[test]
+    fn a_page_scaled_to_a_width_takes_exactly_that_many_pixels() {
+        for page_width in [612.0, 595.28, 841.89, 453.543, 362.835] {
+            for pixel_ratio in [1.0, 1.25, 1.5, 2.0] {
+                let scale = scale_for_width(120.0, page_width) * pixel_ratio;
+                assert_eq!((page_width * scale).ceil(), 120.0 * pixel_ratio);
+            }
+        }
     }
 }
