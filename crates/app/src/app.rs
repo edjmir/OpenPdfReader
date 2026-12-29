@@ -2795,6 +2795,15 @@ fn looks_like_pdf(path: &Path) -> Result<(), AppError> {
     }
 }
 
+/// Where to scroll so that something covering the top of the view does not
+/// cover what lies at `top`: the new scroll position, and how much lower the
+/// pages must lie when the document cannot scroll that far up.
+pub fn clear_of_cover(scroll: f64, top: f64, cover_bottom: f64) -> (f64, f64) {
+    let hidden = (cover_bottom - (top - scroll)).max(0.0);
+    let up = hidden.min(scroll.max(0.0));
+    (scroll - up, hidden - up)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2814,6 +2823,17 @@ mod tests {
     /// Organizer selection as an ascending Vec, for assertions.
     fn selected(state: &AppState) -> Vec<usize> {
         state.organizer_selection().iter().copied().collect()
+    }
+
+    #[test]
+    fn what_covers_the_top_leaves_the_match_in_sight() {
+        // Low enough already.
+        assert_eq!(clear_of_cover(300.0, 500.0, 60.0), (300.0, 0.0));
+        // Scrolling up is enough.
+        assert_eq!(clear_of_cover(300.0, 320.0, 60.0), (260.0, 0.0));
+        // The top of the document: the pages move down for the rest.
+        assert_eq!(clear_of_cover(0.0, 25.0, 60.0), (0.0, 35.0));
+        assert_eq!(clear_of_cover(10.0, 25.0, 60.0), (0.0, 35.0));
     }
 
     #[test]

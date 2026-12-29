@@ -104,7 +104,18 @@ export component AppWindow inherits Window {
     in property <int> zoom-percent;
     // Search overlays and toolbar feedback, provided by Rust.
     in property <[SearchHighlight]> search-highlights: [];
-    in property <string> search-status;
+    // The match in use, from 1; 0 without a search or without matches.
+    in property <int> search-current;
+    in property <int> search-total;
+    // There are more matches than `search-total`.
+    in property <bool> search-capped;
+    // What was searched for and not found.
+    in property <string> search-missed;
+    // What the search bar covers, from the place where the pages start. As if
+    // the options bar were there: choosing a tool may not cover the match.
+    out property <length> search-cover-left: search-bar.x - canvas.x;
+    out property <length> search-cover-right: search-bar.x + search-bar.width - canvas.x;
+    out property <length> search-cover-bottom: search-bar.height + 8px;
     // Match options: Rust seeds them, the toolbar's checkboxes set them.
     in-out property <bool> search-match-case;
     in-out property <bool> search-whole-words;
@@ -282,6 +293,8 @@ export component AppWindow inherits Window {
     out property <length> organizer-height: content-area.height - content-area.options-height;
     // Scroll positions (Flickable semantics: 0 at top, negative scrolled down).
     in-out property <length> scroll-y <=> canvas.scroll-y;
+    in-out property <length> scroll-x <=> canvas.scroll-x;
+    in-out property <length> page-lowered <=> canvas.lowered;
     in-out property <length> thumbs-scroll-y <=> sidebar.scroll-y;
 
     // Emitted on user intent; handled in Rust (bindings.rs).
@@ -1534,7 +1547,10 @@ export component AppWindow inherits Window {
                     x: parent.width - self.width - 20px;
                     y: (content-area.options-shown ? content-area.options-height : 0px) + 8px;
                     visible: root.search-open && !root.organizer;
-                    status: root.search-status;
+                    current: root.search-current;
+                    total: root.search-total;
+                    capped: root.search-capped;
+                    missed: root.search-missed;
                     active: root.search-active;
                     match-case <=> root.search-match-case;
                     whole-words <=> root.search-whole-words;

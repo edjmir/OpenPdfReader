@@ -20,7 +20,7 @@ use pdf_core::{Rotation, TextLook, TextRun};
 
 use crate::app::{
     fit_in_view, is_text_box_click, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout,
-    PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, MAX_SEARCH_HITS,
+    PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, clear_of_cover,
     ORGANIZER_CELL_WIDTH, PAGE_SPACING, nearby_raster_scale, percent_of_scale, raster_scale, scale_for_width, scale_of_percent,
 };
 use crate::error::{AppError, OpenFailure};
@@ -716,6 +716,8 @@ fn install_document(
     cache: &SharedViewCache,
     document: Document,
 ) {
+    window.invoke_clear_open_error();
+    window.set_page_lowered(0.0);
     // A new document always starts in the regular reading view.
     if window.get_presentation() {
         window.set_presentation(false);
@@ -2044,7 +2046,7 @@ fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
                 if count > 0 {
                     scroll_to_current_hit(&window, &state_run, &cache_run);
                 } else if !query.is_empty() {
-                    window.set_search_status("No matches".into());
+                    window.set_search_missed(query);
                 }
             }
             Err(error) => window.notify_error(format!("Could not search: {error}")),
@@ -2057,6 +2059,7 @@ fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
     window.on_search_cleared(move || {
         let Some(window) = weak.upgrade() else { return };
         state_clear.borrow_mut().clear_search();
+        window.set_page_lowered(0.0);
         rebuild_search_highlights(&window, &state_clear, &cache_clear);
     });
 
@@ -6359,6 +6362,13 @@ fn wire_scrolling(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         let (Some(window), Some(cache)) = (weak.upgrade(), cache_weak.upgrade()) else {
             return;
         };
+        // Pages lowered to clear the search bar take their usual place as
+        // soon as that can be done without moving them on screen.
+        let lowered = window.get_page_lowered();
+        if lowered > 0.0 && -window.get_scroll_y() >= lowered {
+            window.set_page_lowered(0.0);
+            window.set_scroll_y(window.get_scroll_y() + lowered);
+        }
         update_current_page_indicator(&window, &state_scroll, &cache);
         // The content moved under the pointer: whatever it rested on is not
         // there any more. (The next pointer move finds the new link.)
@@ -6595,34 +6605,29 @@ fn rebuild_search_highlights(window: &AppWindow, state: &SharedAppState, cache: 
         None => Vec::new(),
     };
 
-    let status = match (state_ref.current_hit_index(), highlights.len()) {
-        (Some(current), count) => {
-            let total = if state_ref.search_capped() {
-                format!("{MAX_SEARCH_HITS}+")
-            } else {
-                count.to_string()
-            };
-            format!("{} / {total}", current + 1)
-        }
-        (None, _) => String::new(),
-    };
+    let current = state_ref.current_hit_index().map_or(0, |index| index + 1);
+    window.set_search_current(current as i32);
+    window.set_search_total(highlights.len() as i32);
+    window.set_search_capped(state_ref.search_capped());
+    window.set_search_missed("".into());
     window.set_search_active(!highlights.is_empty());
-    window.set_search_status(status.into());
     window.set_search_highlights(ModelRc::from(Rc::new(VecModel::from(highlights))));
 }
 
-/// Scrolls the main view so the current search hit sits near the vertical
-/// center of the canvas.
+/// Scrolls the main view so the current search hit sits near its middle,
+/// never under the search bar.
 fn scroll_to_current_hit(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
-    let target = {
+    /// Room left between the bar and the hit.
+    const MARGIN: f64 = 12.0;
+    let (scroll_y, scroll_x, lowered) = {
         let state_ref = state.borrow();
         let cache_ref = cache.borrow();
         let Some(current) = state_ref.current_hit_index() else {
             return;
         };
         let hit = &state_ref.search_hits()[current];
-        let (_, canvas_height) = canvas_size(window);
-        // The hit rect is in unrotated page space; center on its view spot.
+        let (canvas_width, canvas_height) = canvas_size(window);
+        // The hit rect is in unrotated page space; work on its view spot.
         let rect = match state_ref.document().and_then(|document| {
             document.page_size(hit.page).ok()
         }) {
@@ -6632,12 +6637,33 @@ fn scroll_to_current_hit(window: &AppWindow, state: &SharedAppState, cache: &Sha
         let Some(position) = state_ref.order_position(hit.page) else {
             return; // the hit's page is deleted from the pending view
         };
-        let hit_center = cache_ref.layout.offset_of(position)
-            + (rect.y + rect.height / 2.0) * cache_ref.scale;
+        let scale = cache_ref.scale;
+        let placement = cache_ref.layout.placement(position);
+        let top = placement.y + rect.y * scale;
         let max_scroll = (cache_ref.layout.total_height() - canvas_height).max(0.0);
-        (hit_center - canvas_height / 2.0).clamp(0.0, max_scroll)
+        let scroll_y = (top + rect.height * scale / 2.0 - canvas_height / 2.0).clamp(0.0, max_scroll);
+
+        // Sideways only when the hit is out of sight.
+        let left = cache_ref.content_offset(canvas_width) + placement.x + rect.x * scale;
+        let right = left + rect.width * scale;
+        let max_scroll = (cache_ref.layout.content_width() - canvas_width).max(0.0);
+        let mut scroll_x = (-f64::from(window.get_scroll_x())).clamp(0.0, max_scroll);
+        if left < scroll_x || right > scroll_x + canvas_width {
+            scroll_x = ((left + right - canvas_width) / 2.0).clamp(0.0, max_scroll);
+        }
+
+        let covered = right - scroll_x > f64::from(window.get_search_cover_left()) - MARGIN
+            && left - scroll_x < f64::from(window.get_search_cover_right()) + MARGIN;
+        let (scroll_y, lowered) = if covered {
+            clear_of_cover(scroll_y, top, f64::from(window.get_search_cover_bottom()) + MARGIN)
+        } else {
+            (scroll_y, 0.0)
+        };
+        (scroll_y, scroll_x, lowered)
     };
-    window.set_scroll_y(-target as f32);
+    window.set_page_lowered(lowered as f32);
+    window.set_scroll_y(-scroll_y as f32);
+    window.set_scroll_x(-scroll_x as f32);
     render_visible(window, state, cache);
 }
 

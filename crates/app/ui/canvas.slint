@@ -205,6 +205,10 @@ export component PageCanvas inherits Rectangle {
     // The strip at the top that the options bar covers. The scroll position,
     // and everything Rust knows of the view, counts from below it.
     in property <length> inset: 40px;
+    // How much lower the pages lie for now, so that the search bar does not
+    // cover a match at the very top of the document.
+    in-out property <length> lowered: 0px;
+    property <length> top-space: root.inset + root.lowered;
     out property <length> visible-height: root.height - root.inset;
     // The selected text or annotation, whole, and where it is on screen.
     in property <SelectionRect> selection-bounds;
@@ -351,6 +355,7 @@ export component PageCanvas inherits Rectangle {
 
     // Scroll position (Flickable semantics: 0 at top, negative scrolled down).
     in-out property <length> scroll-y <=> flick.viewport-y;
+    in-out property <length> scroll-x <=> flick.viewport-x;
 
     // The box being typed, from outside it. Raised counters, because it is
     // not always there.
@@ -384,7 +389,7 @@ export component PageCanvas inherits Rectangle {
         interactive: false;
         changed viewport-y => { root.scrolled(); }
         viewport-width: max(self.width, root.content-width);
-        viewport-height: max(self.height, root.inset + root.content-height);
+        viewport-height: max(self.height, root.top-space + root.content-height);
 
         // Horizontal centering of the whole content block; every page and
         // overlay below adds this single offset to its content coordinates.
@@ -396,16 +401,16 @@ export component PageCanvas inherits Rectangle {
         // What the scroll position lacks to be on a whole pixel. It is not
         // rounded itself: slow scrolling moves it by less than a pixel.
         property <length> scroll-correction:
-            root.on-pixel(root.absolute-position.y + root.inset + self.viewport-y)
-            - root.absolute-position.y - root.inset - self.viewport-y;
+            root.on-pixel(root.absolute-position.y + root.top-space + self.viewport-y)
+            - root.absolute-position.y - root.top-space - self.viewport-y;
 
         // Everything below the options bar when the view is at the top, so
         // that the bar can come and go without the page moving.
         content := Rectangle {
             x: 0px;
-            y: root.inset;
+            y: root.top-space;
             width: flick.viewport-width;
-            height: flick.viewport-height - root.inset;
+            height: flick.viewport-height - root.top-space;
 
             // Pages at their PageLayout placements: white placeholders of the
             // exact page size; the rendered image covers each once available.
@@ -934,7 +939,7 @@ export component PageCanvas inherits Rectangle {
                 height: self.box-height;
                 // On whole pixels, like the pages.
                 property <length> left: root.absolute-position.x + flick.viewport-x;
-                property <length> top: root.absolute-position.y + root.inset + flick.viewport-y;
+                property <length> top: root.absolute-position.y + root.top-space + flick.viewport-y;
                 x: root.on-pixel(self.left + max(6px, min(root.link-preview-x + 16px, flick.viewport-width - self.box-width - 6px))) - self.left;
                 y: root.on-pixel(self.top + ((root.link-preview-y + 22px + self.box-height > -flick.viewport-y + root.visible-height - 6px)
                     ? max(-flick.viewport-y + 6px, root.link-preview-y - self.box-height - 12px)
@@ -1094,12 +1099,12 @@ export component PageCanvas inherits Rectangle {
     if root.tool == 0 && root.selection.length > 0 && !selection-area.pressed
         && root.selection-bounds.y + root.selection-bounds.height + flick.viewport-y > 0px
         && root.selection-bounds.y + flick.viewport-y < root.visible-height: Rectangle {
-        property <length> above: root.inset + flick.viewport-y + root.selection-bounds.y - self.height - 8px;
-        property <length> below: root.inset + flick.viewport-y + root.selection-bounds.y + root.selection-bounds.height + 8px;
+        property <length> above: root.top-space + flick.viewport-y + root.selection-bounds.y - self.height - 8px;
+        property <length> below: root.top-space + flick.viewport-y + root.selection-bounds.y + root.selection-bounds.height + 8px;
         x: clamp(flick.viewport-x + flick.content-offset + root.selection-bounds.x + (root.selection-bounds.width - self.width) / 2,
             8px, max(8px, root.width - self.width - 24px));
         // Above, or below, or over a selection taller than the view.
-        y: self.above >= root.inset + 6px ? self.above
+        y: self.above >= root.top-space + 6px ? self.above
             : min(self.below, root.height - self.height - 8px);
         width: actions.preferred-width;
         height: Theme.control-size + 8px;
