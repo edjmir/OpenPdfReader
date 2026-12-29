@@ -11,18 +11,18 @@ use std::sync::Arc;
 
 use pdf_core::{
     FontStyle, FreeText, Markup, MarkupKind, OutlineEntry, PageRect, PageText, PdfDocument, RenderedPage,
-    Rotation, Stamp, StampPicture,
+    Rotation, Stamp, StampPicture, TextLook,
 };
 use pdf_render::PopplerDocument;
 
 use crate::bookmarks::Bookmarks;
 use crate::error::AppError;
-use crate::markup_settings::MarkupSettings;
+use crate::markup_settings::{MarkupSettings, LINE_PALETTE};
 use crate::search_settings::SearchSettings;
 use crate::signature_stamps::SignatureStamps;
 use crate::stamp_geometry::scaled_stamp;
 use crate::text_fonts::TextFonts;
-use pdf_write::TextFace;
+use crate::text_looks::{restyled, LookChange};
 use crate::ocr_languages::OcrLanguages;
 use crate::recent::RecentFiles;
 
@@ -160,12 +160,13 @@ pub fn fit_in_view(rect: PageRect, (view_width, view_height): (f64, f64)) -> Pag
 /// its font size — growing downwards *as the text reads* (so sideways on
 /// the page for a box typed in a turned view) and staying inside the page.
 /// A box that is already tall enough is returned unchanged. `page_size` is
-/// the unrotated page size, `face` the typeface of its font.
-pub fn fitted_text_box(free_text: FreeText, face: &TextFace, page_size: (f64, f64)) -> FreeText {
+/// the unrotated page size.
+pub fn fitted_text_box(free_text: FreeText, fonts: &TextFonts, page_size: (f64, f64)) -> FreeText {
     // Work in the view the box was typed in, where lines run left to right.
     let in_view = free_text.rotation.apply_to_rect(free_text.rect, page_size);
-    let lines = face.wrap(&free_text.text, free_text.font_size, in_view.width);
-    let needed = face.height(lines.len(), free_text.font_size);
+    let needed = fonts
+        .layout(&free_text.text, &free_text.runs, free_text.font_size, in_view.width)
+        .height();
     if needed <= in_view.height {
         return free_text;
     }
@@ -1803,17 +1804,15 @@ impl AppState {
                     annotation.id == id && !self.deleted_annotations.contains(&id)
                 })?;
                 let content = annotation.free_text.as_ref()?;
-                if !self.text_fonts.face(content.font.as_deref(), content.style)?.supports(&content.text) {
+                if !self.text_fonts.can_write(&content.text, &content.runs) {
                     return None;
                 }
                 Some(FreeText {
                     page: annotation.page,
                     rect: *annotation.rects.first()?,
                     text: content.text.clone(),
-                    font: content.font.clone(),
-                    style: content.style,
+                    runs: content.runs.clone(),
                     font_size: content.font_size,
-                    color: content.color,
                     rotation: content.rotation,
                 })
             }
@@ -1997,61 +1996,52 @@ impl AppState {
         true
     }
 
-    /// Gives the selected text box another font size, colour, font and/or
-    /// style (one undo step); one already in the file is rewritten. The box grows downwards
-    /// when the new size needs more lines, and it stays selected. Returns
-    /// `false` when the selection is not an editable text box, the font lacks
-    /// some of its characters, or nothing would change.
+    /// Gives the selected text box — all of its words — another font size
+    /// and/or look (one undo step); one already in the file is rewritten. The
+    /// box grows downwards when it needs more lines, and it stays selected.
+    /// Returns whether anything changed, with a remark for the user if there
+    /// is one; an error is the reason the change was refused.
     pub fn restyle_selected_text_box(
         &mut self,
         font_size: Option<f64>,
-        color: Option<pdf_core::Rgb>,
-        font: Option<Option<String>>,
-        style: Option<FontStyle>,
-    ) -> bool {
+        change: &LookChange,
+    ) -> Result<(bool, Option<String>), String> {
+        let unchanged = Ok((false, None));
         let Some(target) = self.selected_annotation else {
-            return false;
+            return unchanged;
         };
         let Some(current) = self.free_text_of(target) else {
-            return false;
+            return unchanged;
         };
         let Some(page_size) = self
             .document
             .as_ref()
             .and_then(|document| document.page_size(current.page).ok())
         else {
-            return false;
+            return unchanged;
         };
-        let font = font.unwrap_or_else(|| current.font.clone());
-        let style = style.unwrap_or(current.style);
-        let Some(face) = self
-            .text_fonts
-            .face(font.as_deref(), style)
-            .filter(|face| face.supports(&current.text))
-        else {
-            return false;
-        };
+        let everything = 0..current.text.len();
+        let (runs, remark) =
+            restyled(&current.text, &current.runs, everything, change, &self.text_fonts)?;
         let restyled = fitted_text_box(
             FreeText {
-                font,
-                style,
+                runs,
                 font_size: font_size.unwrap_or(current.font_size),
-                color: color.unwrap_or(current.color),
                 ..current.clone()
             },
-            &face,
+            &self.text_fonts,
             page_size,
         );
         if restyled == current {
-            return false;
+            return Ok((false, remark));
         }
         self.push_undo();
         let Some(AnnotationTarget::PendingFreeText(index)) = self.adopt(target) else {
-            return false;
+            return unchanged;
         };
         self.free_texts[index] = restyled;
         self.selected_annotation = Some(AnnotationTarget::PendingFreeText(index));
-        true
+        Ok((true, remark))
     }
 
     /// Gives the selected text markup the colour `color` (one undo step);
@@ -2244,44 +2234,37 @@ impl AppState {
         }
     }
 
-    /// Picks the colour new text boxes are written in; a failed persist is
-    /// logged, never blocking.
-    pub fn set_text_box_color_index(&mut self, index: usize) {
-        if let Err(error) = self.markup_settings.set_text_color_index(index) {
-            eprintln!("could not persist the markup settings: {error}");
-        }
-    }
-
     /// The fonts text boxes can be written in.
     pub fn text_fonts(&self) -> &TextFonts {
         &self.text_fonts
     }
 
-    /// The font new text boxes are written in: the chosen one while it is
-    /// installed, else the built-in Helvetica (`None`).
-    pub fn text_box_font(&self) -> Option<String> {
-        let font = self.markup_settings.text_font()?;
-        self.text_fonts.face(Some(font), FontStyle::default()).map(|_| font.to_owned())
-    }
-
-    /// Bold / italic of new text boxes: as chosen, as far as their font has it.
-    pub fn text_box_style(&self) -> FontStyle {
-        self.text_fonts
-            .nearest_style(self.text_box_font().as_deref(), self.markup_settings.text_style())
-    }
-
-    /// Picks bold / italic for new text boxes; a failed persist is logged,
-    /// never blocking.
-    pub fn set_text_box_style(&mut self, style: FontStyle) {
-        if let Err(error) = self.markup_settings.set_text_style(style) {
-            eprintln!("could not persist the markup settings: {error}");
+    /// The look new text boxes start in: the chosen one, as far as its font
+    /// is installed and has the style.
+    pub fn text_box_look(&self) -> TextLook {
+        let settings = &self.markup_settings;
+        let font = settings
+            .text_font()
+            .filter(|font| self.text_fonts.face(Some(font), FontStyle::default()).is_some());
+        TextLook {
+            font: font.map(str::to_owned),
+            style: self.text_fonts.nearest_style(font, settings.text_style()),
+            underline: settings.text_underline(),
+            color: settings.text_color(),
         }
     }
 
-    /// Picks the font new text boxes are written in; a failed persist is
-    /// logged, never blocking.
-    pub fn set_text_box_font(&mut self, font: Option<String>) {
-        if let Err(error) = self.markup_settings.set_text_font(font) {
+    /// Picks the look new text boxes start in; a failed persist is logged,
+    /// never blocking.
+    pub fn set_text_box_look(&mut self, look: TextLook) {
+        let settings = &mut self.markup_settings;
+        let color = LINE_PALETTE.iter().position(|&color| color == look.color);
+        let outcome = settings
+            .set_text_font(look.font)
+            .and_then(|()| settings.set_text_style(look.style))
+            .and_then(|()| settings.set_text_underline(look.underline))
+            .and_then(|()| color.map_or(Ok(()), |index| settings.set_text_color_index(index)));
+        if let Err(error) = outcome {
             eprintln!("could not persist the markup settings: {error}");
         }
     }
@@ -4222,10 +4205,8 @@ mod tests {
             page,
             rect: PageRect { x: 10.0, y: 10.0, width: 80.0, height: 20.0 },
             text: "hola".to_owned(),
-            font: None,
-            style: FontStyle::default(),
+            runs: one_look("hola", pdf_core::Rgb::new(0, 0, 0)),
             font_size: 12.0,
-            color: pdf_core::Rgb::new(0, 0, 0),
             rotation: Rotation::R0,
         };
         assert!(!state.has_unsaved_edits());
@@ -4273,10 +4254,8 @@ mod tests {
             page: 0,
             rect: rect(20.0, 11.0, 30.0, 10.0),
             text: "x".to_owned(),
-            font: None,
-            style: FontStyle::default(),
+            runs: one_look("x", pdf_core::Rgb::new(0, 0, 0)),
             font_size: 8.0,
-            color: pdf_core::Rgb::new(0, 0, 0),
             rotation: Rotation::R0,
         });
 
@@ -4324,6 +4303,15 @@ mod tests {
         assert!(state.pending_deleted_annotations().is_empty());
     }
 
+    fn one_look(text: &str, color: pdf_core::Rgb) -> Vec<pdf_core::TextRun> {
+        vec![pdf_core::TextRun { len: text.len(), look: TextLook { color, ..TextLook::default() } }]
+    }
+
+    /// Whether the change was made.
+    fn restyle(state: &mut AppState, size: Option<f64>, change: LookChange) -> bool {
+        state.restyle_selected_text_box(size, &change).is_ok_and(|(changed, _)| changed)
+    }
+
     /// A document with one highlight and one text box already "in the
     /// file", for the move / re-edit / recolour tests.
     fn state_with_existing_annotations() -> (AppState, pdf_core::AnnotationId, pdf_core::AnnotationId) {
@@ -4350,10 +4338,8 @@ mod tests {
                 native_rect: [0.0; 4],
                 free_text: Some(FreeTextContent {
                     text: "hola".to_owned(),
-                    font: None,
-                    style: FontStyle::default(),
+                    runs: one_look("hola", pdf_core::Rgb::new(200, 0, 0)),
                     font_size: 10.0,
-                    color: pdf_core::Rgb::new(200, 0, 0),
                     rotation: Rotation::R0,
                 }),
             },
@@ -4480,7 +4466,11 @@ mod tests {
         assert!(!state.has_unsaved_edits());
 
         // New words: the file's box is retired, the new one is pending.
-        let reworded = FreeText { text: "adiós".to_owned(), ..current.clone() };
+        let reworded = FreeText {
+            text: "adiós".to_owned(),
+            runs: one_look("adiós", pdf_core::Rgb::new(200, 0, 0)),
+            ..current.clone()
+        };
         assert!(state.replace_text_box(target, Some(reworded)));
         assert_eq!(state.pending_deleted_annotations(), [text_box]);
         assert_eq!(state.pending_free_texts()[0].text, "adiós");
@@ -4548,22 +4538,22 @@ mod tests {
     #[test]
     fn restyling_a_text_box_keeps_it_selected_and_grows_it_to_fit() {
         let (mut state, _, text_box) = state_with_existing_annotations();
-        assert!(!state.restyle_selected_text_box(Some(14.0), None, None, None), "nothing selected");
+        assert!(!restyle(&mut state, Some(14.0), LookChange::default()), "nothing selected");
 
         // The box from the file: 80x20pt, "hola" at 10pt.
         state.select_annotation_at(0, (120.0, 70.0));
         let red = pdf_core::Rgb::new(200, 0, 0);
-        assert!(!state.restyle_selected_text_box(Some(10.0), Some(red), None, None), "same style: no edit");
+        assert!(!restyle(&mut state, Some(10.0), LookChange { color: Some(red), ..LookChange::default() }), "same look: no edit");
         assert!(!state.can_undo());
 
         // Bigger text: rewritten as a pending box, still selected, and tall
         // enough for a 24pt line (28.8 leading + padding).
-        assert!(state.restyle_selected_text_box(Some(24.0), None, None, None));
+        assert!(restyle(&mut state, Some(24.0), LookChange::default()));
         assert_eq!(state.pending_deleted_annotations(), [text_box]);
         assert_eq!(state.selected_annotation(), Some(AnnotationTarget::PendingFreeText(0)));
         let restyled = state.pending_free_texts()[0].clone();
         assert_eq!(restyled.font_size, 24.0);
-        assert_eq!(restyled.color, red);
+        assert_eq!(restyled.runs[0].look.color, red);
         assert!(restyled.rect.height >= 28.8, "{:?}", restyled.rect);
         assert_eq!((restyled.rect.x, restyled.rect.width), (100.0, 80.0));
         // It grew inside the 100pt-high page.
@@ -4571,13 +4561,13 @@ mod tests {
 
         // Colour alone, on the now-pending box: changed in place.
         let blue = pdf_core::Rgb::new(0, 0, 200);
-        assert!(state.restyle_selected_text_box(None, Some(blue), None, None));
+        assert!(restyle(&mut state, None, LookChange { color: Some(blue), ..LookChange::default() }));
         assert_eq!(state.pending_free_texts().len(), 1);
-        assert_eq!(state.pending_free_texts()[0].color, blue);
+        assert_eq!(state.pending_free_texts()[0].runs[0].look.color, blue);
         assert_eq!(state.pending_free_texts()[0].font_size, 24.0);
 
         // Smaller again never shrinks the box the user sized.
-        assert!(state.restyle_selected_text_box(Some(8.0), None, None, None));
+        assert!(restyle(&mut state, Some(8.0), LookChange::default()));
         assert_eq!(state.pending_free_texts()[0].rect, restyled.rect);
 
         // Three edits, three undo steps, back to the untouched file.
@@ -4586,7 +4576,7 @@ mod tests {
 
         // Markup has no font size.
         state.select_annotation_at(0, (50.0, 15.0));
-        assert!(!state.restyle_selected_text_box(Some(14.0), None, None, None));
+        assert!(!restyle(&mut state, Some(14.0), LookChange::default()));
     }
 
     #[test]
@@ -4602,17 +4592,20 @@ mod tests {
             return;
         };
         state.select_annotation_at(0, (120.0, 70.0));
-        assert!(state.restyle_selected_text_box(None, None, Some(Some(greek.clone())), None));
-        assert_eq!(state.pending_free_texts()[0].font.as_ref(), Some(greek));
+        assert!(restyle(&mut state, None, LookChange { font: Some(Some(greek.clone())), ..LookChange::default() }));
+        assert_eq!(state.pending_free_texts()[0].runs[0].look.font.as_ref(), Some(greek));
 
         // Words Helvetica lacks: going back to it is refused, not lossy.
         let target = AnnotationTarget::PendingFreeText(0);
-        let reworded = FreeText { text: "Ω".to_owned(), ..state.pending_free_texts()[0].clone() };
+        let reworded = state.pending_free_texts()[0].clone();
+        let mut runs = reworded.runs.clone();
+        runs[0].len = "Ω".len();
+        let reworded = FreeText { text: "Ω".to_owned(), runs, ..reworded };
         assert!(state.replace_text_box(target, Some(reworded)));
         state.set_selected_annotation(Some(target));
-        assert!(!state.restyle_selected_text_box(None, None, Some(None), None));
-        assert!(!state.restyle_selected_text_box(None, None, Some(Some("No Such Family 42".to_owned())), None));
-        assert_eq!(state.pending_free_texts()[0].font.as_ref(), Some(greek));
+        assert!(!restyle(&mut state, None, LookChange { font: Some(None), ..LookChange::default() }));
+        assert!(!restyle(&mut state, None, LookChange { font: Some(Some("No Such Family 42".to_owned())), ..LookChange::default() }));
+        assert_eq!(state.pending_free_texts()[0].runs[0].look.font.as_ref(), Some(greek));
     }
 
     #[test]
@@ -4620,12 +4613,12 @@ mod tests {
         let (mut state, _, _) = state_with_existing_annotations();
         state.select_annotation_at(0, (120.0, 70.0));
         let bold = FontStyle { bold: true, italic: false };
-        assert!(state.restyle_selected_text_box(None, None, None, Some(bold)));
-        assert!(!state.restyle_selected_text_box(None, None, None, Some(bold)));
-        assert_eq!(state.pending_free_texts()[0].style, bold);
+        assert!(restyle(&mut state, None, LookChange { bold: Some(true), ..LookChange::default() }));
+        assert!(!restyle(&mut state, None, LookChange { bold: Some(true), ..LookChange::default() }));
+        assert_eq!(state.pending_free_texts()[0].runs[0].look.style, bold);
         // Other changes keep it.
-        assert!(state.restyle_selected_text_box(Some(20.0), None, None, None));
-        assert_eq!(state.pending_free_texts()[0].style, bold);
+        assert!(restyle(&mut state, Some(20.0), LookChange::default()));
+        assert_eq!(state.pending_free_texts()[0].runs[0].look.style, bold);
         assert!(state.undo() && state.undo());
         assert!(!state.has_unsaved_edits());
     }
@@ -4638,24 +4631,22 @@ mod tests {
             page: 0,
             rect,
             text: text.clone(),
-            font: None,
-            style: FontStyle::default(),
+            runs: one_look(&text, pdf_core::Rgb::new(0, 0, 0)),
             font_size: 10.0,
-            color: pdf_core::Rgb::new(0, 0, 0),
             rotation,
         };
         // Upright, 60pt wide: two lines need 28pt — taller, same width.
-        let upright = fitted_text_box(make(PageRect { x: 10.0, y: 10.0, width: 60.0, height: 14.0 }, Rotation::R0), &TextFace::built_in(FontStyle::default()), page);
+        let upright = fitted_text_box(make(PageRect { x: 10.0, y: 10.0, width: 60.0, height: 14.0 }, Rotation::R0), &TextFonts::default(), page);
         assert_eq!((upright.rect.x, upright.rect.y, upright.rect.width), (10.0, 10.0, 60.0));
         assert!((upright.rect.height - 28.0).abs() < 1e-9, "{:?}", upright.rect);
         // Typed in a quarter-turned view: its lines run along the stored
         // rect's *height*, so it is the stored *width* that grows.
-        let sideways = fitted_text_box(make(PageRect { x: 10.0, y: 10.0, width: 14.0, height: 60.0 }, Rotation::R90), &TextFace::built_in(FontStyle::default()), page);
+        let sideways = fitted_text_box(make(PageRect { x: 10.0, y: 10.0, width: 14.0, height: 60.0 }, Rotation::R90), &TextFonts::default(), page);
         assert!((sideways.rect.width - 28.0).abs() < 1e-9, "{:?}", sideways.rect);
         assert_eq!(sideways.rect.height, 60.0);
         // Already big enough: untouched.
         let roomy = make(PageRect { x: 10.0, y: 10.0, width: 150.0, height: 40.0 }, Rotation::R0);
-        assert_eq!(fitted_text_box(roomy.clone(), &TextFace::built_in(FontStyle::default()), page), roomy);
+        assert_eq!(fitted_text_box(roomy.clone(), &TextFonts::default(), page), roomy);
     }
 
     #[test]

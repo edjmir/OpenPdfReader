@@ -117,6 +117,7 @@ const TEXT_SIZE_KEY: &str = "textbox-size";
 const TEXT_COLOR_KEY: &str = "textbox-color";
 const TEXT_FONT_KEY: &str = "textbox-font";
 const TEXT_STYLE_KEY: &str = "textbox-style";
+const UNDERLINE: &str = "underline";
 
 /// The markup tool's settings. Invariant: each kind's colour is always one
 /// of its [`palette`].
@@ -134,6 +135,7 @@ pub struct MarkupSettings {
     text_font: Option<String>,
     /// Bold / italic of new text boxes. Kept even while the font lacks it.
     text_style: FontStyle,
+    text_underline: bool,
     /// `None` (tests): in-memory only.
     storage: Option<PathBuf>,
 }
@@ -149,6 +151,7 @@ impl Default for MarkupSettings {
             text_color: DEFAULT_TEXT_COLOR,
             text_font: None,
             text_style: FontStyle::default(),
+            text_underline: false,
             storage: None,
         }
     }
@@ -204,6 +207,7 @@ impl MarkupSettings {
             if key == TEXT_STYLE_KEY {
                 let has = |name| value.split(' ').any(|word| word == name);
                 settings.text_style = FontStyle { bold: has("bold"), italic: has("italic") };
+                settings.text_underline = has(UNDERLINE);
                 continue;
             }
             for kind in MARKUP_KINDS {
@@ -320,6 +324,20 @@ impl MarkupSettings {
         self.save()
     }
 
+    /// Whether new text boxes are underlined.
+    pub fn text_underline(&self) -> bool {
+        self.text_underline
+    }
+
+    /// Picks whether new text boxes are underlined and persists it.
+    pub fn set_text_underline(&mut self, underline: bool) -> io::Result<()> {
+        if underline == self.text_underline {
+            return Ok(());
+        }
+        self.text_underline = underline;
+        self.save()
+    }
+
     fn save(&self) -> io::Result<()> {
         let Some(storage) = &self.storage else {
             return Ok(()); // in-memory only
@@ -340,7 +358,11 @@ impl MarkupSettings {
         if let Some(font) = &self.text_font {
             contents.push_str(&format!("{TEXT_FONT_KEY}\t{font}\n"));
         }
-        let words = [(self.text_style.bold, "bold"), (self.text_style.italic, "italic")];
+        let words = [
+            (self.text_style.bold, "bold"),
+            (self.text_style.italic, "italic"),
+            (self.text_underline, UNDERLINE),
+        ];
         let words: Vec<&str> = words.into_iter().filter(|(on, _)| *on).map(|(_, word)| word).collect();
         if !words.is_empty() {
             contents.push_str(&format!("{TEXT_STYLE_KEY}\t{}\n", words.join(" ")));
@@ -499,6 +521,10 @@ mod tests {
             let style = FontStyle { bold, italic };
             settings.set_text_style(style).unwrap();
             assert_eq!(MarkupSettings::load_from(storage.clone()).text_style(), style);
+        }
+        for underline in [true, false] {
+            settings.set_text_underline(underline).unwrap();
+            assert_eq!(MarkupSettings::load_from(storage.clone()).text_underline(), underline);
         }
         settings.set_text_font(None).unwrap();
         assert_eq!(MarkupSettings::load_from(storage.clone()).text_font(), None);

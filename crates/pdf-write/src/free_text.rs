@@ -1,7 +1,7 @@
 //! Writing free-text boxes (`/FreeText` annotations) with lopdf.
 //!
 //! Each box carries a real appearance stream: the text laid out by
-//! [`TextFace`], so every viewer shows the same lines — a `/FreeText` without
+//! [`TextLayout`], so every viewer shows the same lines — a `/FreeText` without
 //! one is re-typeset by each viewer in its own way, or not drawn at all.
 //!
 //! Two kinds of font: the base-14 Helvetica, never embedded and drawn with
@@ -12,17 +12,25 @@
 use std::collections::HashMap;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
-use pdf_core::{FontStyle, FreeText};
+use pdf_core::{runs_fit, FontStyle, FreeText, TextLook};
 
 use crate::annotations::{attach_to_page, PageFrame, FLAG_PRINT};
 use crate::forms::encode_text;
 use crate::substitute_font::SubstituteFonts;
 use crate::text_face::{installed_fonts, InstalledFont, TextFace};
+use crate::rich_text::{rich_text, style_of};
 use crate::text_layer::escape_literal;
+use crate::text_layout::TextLayout;
 use crate::WriteError;
 
 /// Space between the box's edge and its text, on every side, in points.
 pub const FREE_TEXT_PADDING: f64 = 2.0;
+
+/// Where an underline is centred below the baseline and how thick it is, in
+/// ems (Helvetica's own metrics). The same for every font, so that a line
+/// under words in different fonts is one line.
+pub const UNDERLINE_OFFSET: f64 = 0.1;
+pub const UNDERLINE_THICKNESS: f64 = 0.05;
 
 /// Resource name (Acrobat's) and base-14 name of a Helvetica face.
 fn helvetica_names(style: FontStyle) -> (&'static str, &'static str) {
@@ -152,14 +160,14 @@ impl BoxFonts {
         Ok(face)
     }
 
-    /// The resource name and font object to draw `face` with, and `lines` as
-    /// `Tj` operands.
+    /// The resource name and font object to draw `face` with, and `text` as
+    /// a `Tj` operand.
     fn encode(
         &mut self,
         document: &mut Document,
         face: &TextFace,
-        lines: &[String],
-    ) -> Result<(String, ObjectId, Vec<Vec<u8>>), WriteError> {
+        text: &str,
+    ) -> Result<(String, ObjectId, Vec<u8>), WriteError> {
         let Some(font) = face.system_font() else {
             let (resource, base_font) = helvetica_names(face.style());
             let font_id = *self.helvetica.entry(face.style()).or_insert_with(|| {
@@ -172,31 +180,19 @@ impl BoxFonts {
             });
             // Raw WinAnsi bytes: never routed through a `String`, which
             // would re-encode them as UTF-8 and corrupt the text.
-            let operands = lines
-                .iter()
-                .map(|line| {
-                    let bytes: Vec<u8> = line.chars().filter_map(win_ansi).collect();
-                    [b"(", escape_literal(&bytes).as_slice(), b")"].concat()
-                })
-                .collect();
-            return Ok((resource.to_owned(), font_id, operands));
+            let bytes: Vec<u8> = text.chars().filter_map(win_ansi).collect();
+            let operand = [b"(", escape_literal(&bytes).as_slice(), b")"].concat();
+            return Ok((resource.to_owned(), font_id, operand));
         };
-        let mut resource = String::new();
-        let mut font_id = (0, 0);
-        let mut operands = Vec::with_capacity(lines.len());
-        for line in lines {
-            let drawn = self.embedded.draw(document, font, line).ok_or_else(|| {
-                WriteError::Malformed("a text box uses a character its font lacks".into())
-            })?;
-            (resource, font_id) = (drawn.resource, drawn.font_id);
-            let glyphs = match &drawn.text {
-                Object::String(bytes, _) => bytes.as_slice(),
-                _ => &[],
-            };
-            let hex: String = glyphs.iter().map(|byte| format!("{byte:02X}")).collect();
-            operands.push(format!("<{hex}>").into_bytes());
-        }
-        Ok((resource, font_id, operands))
+        let drawn = self.embedded.draw(document, font, text).ok_or_else(|| {
+            WriteError::Malformed("a text box uses a character its font lacks".into())
+        })?;
+        let glyphs = match &drawn.text {
+            Object::String(bytes, _) => bytes.as_slice(),
+            _ => &[],
+        };
+        let hex: String = glyphs.iter().map(|byte| format!("{byte:02X}")).collect();
+        Ok((drawn.resource, drawn.font_id, format!("<{hex}>").into_bytes()))
     }
 }
 
@@ -207,12 +203,29 @@ fn build_annotation(
     fonts: &mut BoxFonts,
     free_text: &FreeText,
 ) -> Result<Dictionary, WriteError> {
-    let face = fonts.face(free_text.font.as_deref(), free_text.style)?;
-    if let Some(bad) = face.unsupported(&free_text.text).first() {
-        return Err(WriteError::Malformed(format!(
-            "a text box cannot draw the character {bad:?}"
-        )));
+    let Some(first) = free_text.runs.first().filter(|_| runs_fit(&free_text.runs, &free_text.text))
+    else {
+        return Err(WriteError::Malformed("a text box's looks do not match its text".into()));
+    };
+    let mut faces = HashMap::new();
+    let mut start = 0;
+    for run in &free_text.runs {
+        let face = fonts.face(run.look.font.as_deref(), run.look.style)?;
+        if let Some(bad) = face.unsupported(&free_text.text[start..start + run.len]).first() {
+            return Err(WriteError::Malformed(format!(
+                "a text box cannot draw the character {bad:?}"
+            )));
+        }
+        faces.insert((run.look.font.clone(), run.look.style), face);
+        start += run.len;
     }
+    // Every look has its face by now; Helvetica only satisfies the types.
+    let face_of = |look: &TextLook| {
+        faces
+            .get(&(look.font.clone(), look.style))
+            .cloned()
+            .unwrap_or_else(|| TextFace::built_in(look.style))
+    };
     let frame = PageFrame::of(document, page_id)?;
 
     // The appearance is laid out in the box's own reading frame — width
@@ -220,11 +233,29 @@ fn build_annotation(
     // fit the transformed /BBox onto /Rect, so no translation is needed.
     let (width, height) = free_text.rotation.apply_to_size((free_text.rect.width, free_text.rect.height));
 
-    let lines = face.wrap(&free_text.text, free_text.font_size, width);
-    let (resource, font_id, operands) = fonts.encode(document, &face, &lines)?;
-
+    let layout =
+        TextLayout::new(&free_text.text, &free_text.runs, free_text.font_size, width, face_of);
+    // The first look's font goes in even if nothing is drawn: /DA names it.
+    let (resource, font_id, _) = fonts.encode(document, &face_of(&first.look), "")?;
     let mut font_resources = Dictionary::new();
     font_resources.set(resource.as_str(), Object::Reference(font_id));
+    let mut pieces = Vec::new();
+    for (index, line) in layout.lines.iter().enumerate() {
+        for piece in &line.pieces {
+            let look = &free_text.runs[piece.run].look;
+            let text = free_text.text[piece.range.clone()].replace('\t', " ").replace('\r', "");
+            let (resource, font_id, operand) = fonts.encode(document, &face_of(look), &text)?;
+            font_resources.set(resource.as_str(), Object::Reference(font_id));
+            pieces.push(DrawnPiece {
+                x: FREE_TEXT_PADDING + piece.x,
+                baseline: height - FREE_TEXT_PADDING - layout.baseline(index),
+                width: piece.width,
+                look,
+                resource,
+                operand,
+            });
+        }
+    }
     let mut resources = Dictionary::new();
     resources.set("Font", Object::Dictionary(font_resources));
     let mut form = Dictionary::new();
@@ -233,14 +264,13 @@ fn build_annotation(
     form.set("BBox", Object::Array(vec![0.into(), 0.into(), real(width), real(height)]));
     form.set("Matrix", frame.upright_matrix(free_text.rotation));
     form.set("Resources", Object::Dictionary(resources));
-    let mut stream = Stream::new(form, 
-        appearance_content(free_text, &face, &resource, &operands, (width, height)),
-    );
+    let mut stream =
+        Stream::new(form, appearance_content(free_text.font_size, &pieces, (width, height)));
     // Best effort: an uncompressed stream is still a valid one.
     let _ = stream.compress();
     let appearance_id = document.add_object(stream);
 
-    let [red, green, blue] = free_text.color.components();
+    let [red, green, blue] = first.look.color.components();
     let default_appearance = format!(
         "/{resource} {} Tf {red:.3} {green:.3} {blue:.3} rg",
         number(free_text.font_size)
@@ -257,18 +287,16 @@ fn build_annotation(
         "DA",
         Object::String(default_appearance.into_bytes(), StringFormat::Literal),
     );
-    // The family by name, in the standard rich-text style string: a subset's
-    // resource name says nothing about which font to edit the box in.
-    if free_text.font.is_some() || free_text.style != FontStyle::default() {
-        let style = format!(
-            "font-family:'{}'; font-weight:{}; font-style:{}; font-size:{}pt; color:{}",
-            free_text.font.as_deref().unwrap_or("Helvetica"),
-            if free_text.style.bold { "bold" } else { "normal" },
-            if free_text.style.italic { "italic" } else { "normal" },
-            number(free_text.font_size),
-            free_text.color.to_hex()
-        );
-        annotation.set("DS", encode_text(&style));
+    // The look by name, in the standard style string: a subset's resource
+    // name says nothing about which font to edit the box in.
+    let plain = TextLook { color: first.look.color, ..TextLook::default() };
+    if first.look != plain || free_text.runs.len() > 1 {
+        let size = number(free_text.font_size);
+        annotation.set("DS", encode_text(&style_of(&first.look, &size)));
+        if free_text.runs.len() > 1 {
+            annotation
+                .set("RC", encode_text(&rich_text(&free_text.text, &free_text.runs, &size)));
+        }
     }
     // No border and no /C (which would be a *background* colour here): the
     // text sits on the page like the page's own.
@@ -278,44 +306,43 @@ fn build_annotation(
     Ok(annotation)
 }
 
-/// The appearance stream: the wrapped lines, clipped to the box.
+/// A stretch of a line, ready to be drawn in the box's reading frame.
+struct DrawnPiece<'a> {
+    x: f64,
+    baseline: f64,
+    width: f64,
+    look: &'a TextLook,
+    resource: String,
+    operand: Vec<u8>,
+}
+
+/// The appearance stream: the laid-out text, clipped to the box.
 fn appearance_content(
-    free_text: &FreeText,
-    face: &TextFace,
-    resource: &str,
-    operands: &[Vec<u8>],
+    font_size: f64,
+    pieces: &[DrawnPiece],
     (width, height): (f64, f64),
 ) -> Vec<u8> {
-    let size = free_text.font_size;
-    let leading = face.leading(size);
-    let (ascent, descent) = face.extents();
-    // Each line is centred in its pitch, so the first baseline sits half
-    // the spare leading plus the ascent below the padded top.
-    let first_baseline =
-        height - FREE_TEXT_PADDING - (leading - (ascent + descent) * size) / 2.0 - ascent * size;
-    let [red, green, blue] = free_text.color.components();
-
-    let mut content = Vec::new();
-    content.extend_from_slice(
-        format!(
-            "q\n0 0 {} {} re W n\nBT\n/{resource} {} Tf\n{red:.3} {green:.3} {blue:.3} rg\n{} TL\n{} {} Td\n",
-            number(width),
-            number(height),
-            number(size),
-            number(leading),
-            number(FREE_TEXT_PADDING),
-            number(first_baseline),
-        )
-        .as_bytes(),
-    );
-    for (index, operand) in operands.iter().enumerate() {
-        if index > 0 {
-            content.extend_from_slice(b"T*\n");
+    let mut content = format!("q\n0 0 {} {} re W n\n", number(width), number(height)).into_bytes();
+    for piece in pieces {
+        let [red, green, blue] = piece.look.color.components();
+        let (x, baseline) = (number(piece.x), number(piece.baseline));
+        content.extend_from_slice(format!("{red:.3} {green:.3} {blue:.3} rg\n").as_bytes());
+        content.extend_from_slice(
+            format!("BT\n/{} {} Tf\n{x} {baseline} Td\n", piece.resource, number(font_size))
+                .as_bytes(),
+        );
+        content.extend_from_slice(&piece.operand);
+        content.extend_from_slice(b" Tj\nET\n");
+        if piece.look.underline {
+            let thickness = UNDERLINE_THICKNESS * font_size;
+            let bottom = piece.baseline - UNDERLINE_OFFSET * font_size - thickness / 2.0;
+            content.extend_from_slice(
+                format!("{x} {} {} {} re f\n", number(bottom), number(piece.width), number(thickness))
+                    .as_bytes(),
+            );
         }
-        content.extend_from_slice(operand);
-        content.extend_from_slice(b" Tj\n");
     }
-    content.extend_from_slice(b"ET\nQ\n");
+    content.extend_from_slice(b"Q\n");
     content
 }
 

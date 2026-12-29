@@ -27,8 +27,10 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   T text box, I image, S signature stamp. Also O to organize pages, F then P
   to fit the page and F then W to fit its width. They are listed in the menus
   and do nothing while you are typing.
-- Bold and italic for text boxes (B and I buttons, Ctrl+B / Ctrl+I), drawn with
-  the font's own bold and italic. A font without them says so.
+- Bold, italic and underline for text boxes (B, I and U buttons, Ctrl+B / Ctrl+I /
+  Ctrl+U), with the font's own bold and italic. A font without them says so.
+- Words in one text box can differ in font, bold, italic, underline and colour:
+  select them while typing and choose.
 - Signature stamps (Tools menu): a library for pictures of your signature
   (add, rename, remove), stored only on your computer, and a Stamp tool that
   places one on any page: click, or drag to choose the size. A placed

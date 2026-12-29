@@ -9,11 +9,11 @@ use std::path::Path;
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use pdf_core::{
-    FontStyle,
     AnnotationId, AnnotationKind, FreeTextContent, Markup, MarkupKind, PageRect, PdfAnnotation,
-    Rgb, Rotation,
+    Rgb, Rotation, TextLook, TextRun,
 };
 
+use crate::rich_text::{look_from_style, runs_from_rich_text};
 use crate::rotation::inherited_rotation;
 use crate::WriteError;
 
@@ -149,11 +149,22 @@ fn free_text_content(
         .replace("\r\n", "\n")
         .replace('\r', "\n");
     let declared = string_at(b"DS").map(crate::forms::decode_pdf_string).unwrap_or_default();
-    let font = style_font_family(&declared);
-    let style = declared_font_style(&declared);
     let (font_size, color) = string_at(b"DA")
         .map(parse_default_appearance)
         .unwrap_or((DEFAULT_FREE_TEXT_SIZE, Rgb::new(0, 0, 0)));
+    let look = look_from_style(&declared, &TextLook { color, ..TextLook::default() });
+    let rich = match dictionary.get(b"RC").ok().and_then(|entry| document.dereference(entry).ok()) {
+        Some((_, Object::String(bytes, _))) => Some(crate::forms::decode_pdf_string(bytes)),
+        Some((_, Object::Stream(stream))) => stream
+            .decompressed_content()
+            .ok()
+            .or_else(|| Some(stream.content.clone()))
+            .map(|bytes| crate::forms::decode_pdf_string(&bytes)),
+        _ => None,
+    };
+    let runs = rich
+        .and_then(|rich| runs_from_rich_text(&rich, &text, &look))
+        .unwrap_or_else(|| vec![TextRun { len: text.len(), look }]);
 
     // The quarter turns the appearance is drawn with: [a b c d …] is a
     // rotation, so (a, b) alone tells which.
@@ -181,38 +192,10 @@ fn free_text_content(
 
     FreeTextContent {
         text,
-        font,
-        style,
+        runs,
         font_size,
-        color,
         rotation,
     }
-}
-
-/// The family a `/DS` style string (`font-family:'Open Sans'; …`) asks for
-/// first; `None` when it names none, or Helvetica, the built-in one.
-fn style_font_family(style: &str) -> Option<String> {
-    let value = style_property(style, "font-family")?;
-    let family = value.split(',').next()?.trim().trim_matches(['\'', '"']).trim();
-    (!family.is_empty() && !family.eq_ignore_ascii_case("Helvetica")).then(|| family.to_owned())
-}
-
-/// Bold and italic out of a `/DS` style string.
-fn declared_font_style(style: &str) -> FontStyle {
-    let weight = style_property(style, "font-weight").unwrap_or_default().to_ascii_lowercase();
-    let slant = style_property(style, "font-style").unwrap_or_default().to_ascii_lowercase();
-    FontStyle {
-        bold: weight == "bold" || weight.parse::<u32>().is_ok_and(|weight| weight >= 600),
-        italic: slant == "italic" || slant == "oblique",
-    }
-}
-
-/// The value of one property in a `/DS` style string.
-fn style_property<'a>(style: &'a str, name: &str) -> Option<&'a str> {
-    style.split(';').find_map(|declaration| {
-        let (property, value) = declaration.split_once(':')?;
-        property.trim().eq_ignore_ascii_case(name).then_some(value.trim())
-    })
 }
 
 /// Font size and fill colour out of a `/DA` string such as

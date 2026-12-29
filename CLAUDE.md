@@ -101,11 +101,11 @@ OpenPdfReader/
 ├── packaging/                 ← openpdfreader.desktop
 ├── crates/
 │   ├── pdf-core/              ← Traits + shared types (no engine code here)
-│   │   └── src/lib.rs
+│   │   └── src/{lib.rs, text_runs.rs}
 │   ├── pdf-render/            ← Poppler-backed reading/rendering
 │   │   └── src/{lib.rs, document.rs, renderer.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
 │   ├── pdf-write/             ← lopdf/qpdf-backed manipulation
-│   │   └── src/{lib.rs, annotations.rs, free_text.rs, text_face.rs, pages.rs, rotation.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
+│   │   └── src/{lib.rs, annotations.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
 │   ├── pdf-ocr/               ← Tesseract-backed recognition (leptess)
 │   │   └── src/lib.rs
 │   └── app/                   ← The Slint application
@@ -126,6 +126,8 @@ OpenPdfReader/
 │           ├── bindings.rs    ← Slint ↔ Rust data bridge
 │           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs / search_settings.rs / signature_stamps.rs  ← Config-dir persistence
 │           ├── text_fonts.rs     ← Installed fonts for text boxes, loaded lazily
+│           ├── text_looks.rs     ← Changing how words of a box look (pure)
+│           ├── text_draft.rs     ← The box being typed: words, looks, caret, undo (pure)
 │           ├── stamp_geometry.rs ← Size and place of a stamp (pure)
 │           ├── export.rs      ← Page export as PNG/JPEG
 │           ├── links.rs       ← Link previews (geometry), openable-URI rules, launching
@@ -418,28 +420,9 @@ text boxes have always been base-14 Helvetica.)
       replacement in `commit_text_box` and the "can only be deleted" rule
       for foreign boxes should shrink accordingly. Needs `FreeText` to carry
       a font, `/DA` to name it, and `free_text_content` to read it back.
-- [ ] **Styled runs inside one box** (user request 2026-11-16: "when I
-      select only some words, changing the colour should affect only those
-      words"). Today a box has **one** colour and size: `FreeText` holds a
-      plain `text` + a single `color`, and the typing box is a plain Slint
-      `TextInput`, which draws one colour. Per-word styling means:
-      (1) *model* — `FreeText` carries runs (byte range → colour, later
-      bold/italic/font), and `wrap_free_text` returns lines of runs;
-      (2) *writer* — an `rg` (and later `Tf`) change per run inside the
-      `/AP` stream, which is the easy part;
-      (3) *read-back* — runs must survive adoption (move / re-edit of a box
-      already in the file): store them in the annotation, preferably as the
-      standard `/RC` rich-text string, else a private key, and read them in
-      `free_text_content`;
-      (4) *typing box* — the selection is available (`TextInput` exposes
-      `cursor-position-byte-offset` / `anchor-position-byte-offset`), but
-      the input cannot *show* several colours: either accept that colours
-      appear only once the box is committed (the pending overlay can draw
-      runs exactly — one `HorizontalLayout` of `Text`s per line), or draw
-      the runs behind a transparent-text input, which needs our own wrapping
-      to line up; and edits must shift/merge the run ranges (diff old vs new
-      text). Do this **once, together with bold/italic and font choice** —
-      all three are per-run attributes on the same structure.
+- [x] **Styled runs inside one box** and **underline** — done 2026-12-28, see
+      the snapshot. Font, bold, italic, underline and colour per word; one size
+      per box.
 - [x] **Bold / italic** — done 2026-12-28, see the snapshot. Through the
       family's own faces, not synthesized.
 - [ ] **Resize handles** on a selected text box (today a box only moves, and
@@ -523,7 +506,7 @@ Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
 **Phase 12 (signature stamps) was completed on 2026-12-28.** Next is
 **Phase 13 (text box typography) in progress: font choice and bold/italic
-done 2026-12-28, styled runs are next, then resize handles**, then Phase 14
+underline and per-word looks done 2026-12-28, resize handles are next**, then Phase 14
 (advanced search), Phase 15 (custom markup colours) and Phase 16 (usability). None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
@@ -2382,6 +2365,36 @@ font; `TextFonts::screen_family` uses what fontconfig stands in for it. And
 (shared colour profiles set up without a lock; about 1 run in 10 of the
 `text_layer` tests, older builds too): `document.rs::prepare_colour_profiles`
 does that first read under a `Once`; 300 runs clean afterwards.
+**Per-word looks and underline** (2026-12-28 — Phase 13, third item; replaces
+the "one look per box" parts of the snapshots above).
+*Model* (`pdf-core/src/text_runs.rs`): `FreeText.runs` / `FreeTextContent.runs`,
+a list of `TextRun {len in bytes, look: TextLook {font, style, underline,
+color}}` that must cover the text exactly (`runs_fit`; the writer refuses
+otherwise). A box has one font size, by choice.
+*Layout* (`pdf-write/src/text_layout.rs`): **`TextLayout`** is the only layout,
+for writer, preview and typing box alike; it replaces `TextFace::wrap` /
+`height` / `leading`. It also answers where the caret, a click and a selection
+go. Runs of spaces are kept now. The underline has fixed metrics
+(`UNDERLINE_OFFSET` / `_THICKNESS`), so it is one line across fonts.
+*File* (`rich_text.rs`): `/DS` holds the first look, `/RC` (standard XHTML
+subset) the runs when there are several. Reading ignores an `/RC` whose text is
+not that of `/Contents`.
+*Typing box* (`canvas.slint`): Slint's `TextInput` draws one look only, so it is
+kept **transparent**, for the keyboard, clipboard and input methods, and the
+words (`LaidOutText`), caret and selection are drawn from the layout. A
+`TouchArea` over it handles the mouse; Up/Down/Home/End and Ctrl+Z/Y are
+intercepted, because the field would answer from its own invisible layout and
+its undo knows no looks. `text_draft.rs::TextDraft` works out each edit from old
+text, new text and caret, and keeps the undo history of words *and* looks.
+*Controls*: with words selected a change applies to them; with none, to what is
+typed next (Ctrl+A for all); on a selected box, to all of it. The tool's setting
+follows only in a new box with nothing selected. Mixed looks show as "Several
+fonts" / no swatch. Underline: U button, Ctrl+U, `underline` in `textbox-style`.
+Checked with simulated input, mixed fonts and turned pages included; **input
+methods (dead keys, IBus) could not be simulated**.
+*Checking on screen:* `winit-software` stretches page pictures by up to 0.4%
+(its scale has 8 fractional bits) and ignores `transform-rotation`: neither is
+the app's doing.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming

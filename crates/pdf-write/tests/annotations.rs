@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use lopdf::Document;
 use pdf_core::{
-    AnnotationKind, FontStyle, FreeText, Markup, MarkupKind, PageRect, PageRotation, PdfDocument, Rgb,
+    AnnotationKind, FreeText, Markup, MarkupKind, PageRect, PageRotation, PdfDocument, Rgb, TextLook, TextRun,
     Rotation,
 };
 use pdf_render::PopplerDocument;
@@ -27,6 +27,11 @@ fn temp_target(name: &str) -> PathBuf {
 
 const YELLOW: Rgb = Rgb::new(0xff, 0xe6, 0x00);
 const RED: Rgb = Rgb::new(0xe5, 0x39, 0x35);
+
+/// The whole of `text` in red Helvetica.
+fn in_red(text: &str) -> Vec<TextRun> {
+    vec![TextRun { len: text.len(), look: TextLook { color: RED, ..TextLook::default() } }]
+}
 
 /// Over "Hello world" on the 200x100pt text.pdf page.
 const TEXT_RECT: PageRect = PageRect { x: 20.0, y: 28.0, width: 70.0, height: 12.0 };
@@ -49,10 +54,8 @@ fn annotated(name: &str) -> PathBuf {
             page: 0,
             rect: BOX_RECT,
             text: "Hello".to_owned(),
-            font: None,
-            style: FontStyle::default(),
+            runs: in_red("Hello"),
             font_size: 10.0,
-            color: RED,
             rotation: Rotation::R0,
         }],
         ..Edits::default()
@@ -106,7 +109,7 @@ fn lists_markup_and_text_boxes_where_they_were_drawn() {
     let content = text_box.free_text.as_ref().unwrap();
     assert_eq!(content.text, "Hello");
     assert_eq!(content.font_size, 10.0);
-    assert_eq!(content.color, RED);
+    assert_eq!(content.runs, in_red("Hello"));
     assert_eq!(content.rotation, Rotation::R0);
 
     // A plain document lists nothing.
@@ -241,10 +244,8 @@ fn a_text_box_read_back_can_be_written_again_identically() {
             page: 0,
             rect: PageRect { x: 10.0, y: 12.0, width: 60.0, height: 40.0 },
             text: "Señor “X”\nline two".to_owned(),
-            font: None,
-            style: FontStyle::default(),
+            runs: in_red("Señor “X”\nline two"),
             font_size: 9.0,
-            color: RED,
             rotation: view,
         };
         save_with_edits(&source, &first, &Edits { free_texts: vec![original.clone()], ..Edits::default() }).unwrap();
@@ -254,7 +255,7 @@ fn a_text_box_read_back_can_be_written_again_identically() {
         let content = listed[0].free_text.clone().unwrap();
         assert_eq!(content.text, original.text, "{label}");
         assert_eq!(content.font_size, 9.0, "{label}");
-        assert_eq!(content.color, RED, "{label}");
+        assert_eq!(content.runs, original.runs, "{label}");
         assert_eq!(content.rotation, view, "{label}");
         assert!(close(listed[0].rects[0], original.rect), "{label}: {:?}", listed[0].rects);
 
@@ -262,10 +263,8 @@ fn a_text_box_read_back_can_be_written_again_identically() {
             page: 0,
             rect: listed[0].rects[0],
             text: content.text,
-            font: content.font,
-            style: content.style,
+            runs: content.runs,
             font_size: content.font_size,
-            color: content.color,
             rotation: content.rotation,
         };
         save_with_edits(&first, &second, &Edits { deleted_annotations: vec![listed[0].id], free_texts: vec![rewritten], ..Edits::default() }).unwrap();

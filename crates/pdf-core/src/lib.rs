@@ -6,6 +6,12 @@
 
 use thiserror::Error;
 
+mod text_runs;
+
+pub use text_runs::{
+    look_before, merged_runs, runs_fit, runs_in, with_runs_replaced, TextLook, TextRun,
+};
+
 /// Errors produced by PDF engines. Messages may be shown to the user.
 #[derive(Debug, Error)]
 pub enum PdfError {
@@ -412,13 +418,10 @@ pub struct FreeText {
     pub rect: PageRect,
     /// What the box says; `\n` starts a new line, long lines wrap.
     pub text: String,
-    /// The installed font family it is written in; `None` is the built-in
-    /// Helvetica.
-    pub font: Option<String>,
-    pub style: FontStyle,
-    /// Font size in points.
+    /// How it looks: runs that cover `text` exactly.
+    pub runs: Vec<TextRun>,
+    /// Font size in points, the same for the whole box.
     pub font_size: f64,
-    pub color: Rgb,
     /// How the page view was turned (on top of the stored page) when the
     /// box was made: the text reads upright in *that* view, so its lines
     /// run along the rect's height when this is sideways.
@@ -482,11 +485,9 @@ pub enum AnnotationKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FreeTextContent {
     pub text: String,
-    /// As in [`FreeText::font`]: `None` when the annotation names no family.
-    pub font: Option<String>,
-    pub style: FontStyle,
+    /// As in [`FreeText::runs`]. Helvetica where the annotation names no family.
+    pub runs: Vec<TextRun>,
     pub font_size: f64,
-    pub color: Rgb,
     /// Extra clockwise turn of the text relative to the stored page, as in
     /// [`FreeText::rotation`].
     pub rotation: Rotation,

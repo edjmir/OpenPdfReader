@@ -66,8 +66,53 @@ export struct MarkupRect {
     color: color,
 }
 
+// A word of a text box, in its own look: `x` and `baseline` from the top left
+// of the text, where the writer puts it.
+export struct TextPiece {
+    text: string,
+    x: length,
+    baseline: length,
+    font: string,
+    bold: bool,
+    italic: bool,
+    color: color,
+}
+
+// A selection in the typing box, in bytes of its text.
+export struct TextSpan {
+    anchor: int,
+    cursor: int,
+}
+
+// The text of a box, laid out by Rust.
+component LaidOutText inherits Rectangle {
+    in property <[TextPiece]> pieces;
+    in property <[MarkupRect]> underlines;
+    in property <length> font-size;
+
+    for piece in root.pieces: Text {
+        x: piece.x;
+        y: piece.baseline - self.font-metrics.ascent;
+        text: piece.text;
+        font-family: piece.font;
+        font-weight: piece.bold ? 700 : 400;
+        font-italic: piece.italic;
+        font-size: root.font-size;
+        color: piece.color;
+        wrap: no-wrap;
+    }
+
+    for line in root.underlines: Rectangle {
+        x: line.x;
+        y: line.y;
+        width: line.width;
+        height: line.height;
+        background: line.color;
+    }
+}
+
 // A pending (unsaved) text box, drawn the way it will be written: Rust
-// wraps the text with the writer's own metrics and hands over the lines.
+// lays out the text with the writer's own metrics and hands over the words.
 // `x`…`height` is the box as displayed (content coordinates);
 // `text-width`/`text-height` is the same box in its reading frame, which
 // differs by a quarter turn when the page was rotated after the box was
@@ -79,14 +124,10 @@ export struct FreeTextBox {
     height: length,
     text-width: length,
     text-height: length,
-    lines: [string],
-    font: string,
-    bold: bool,
-    italic: bool,
+    pieces: [TextPiece],
+    underlines: [MarkupRect],
     font-size: length,
-    leading: length,
     padding: length,
-    color: color,
     rotation: float,
 }
 
@@ -188,14 +229,27 @@ export component PageCanvas inherits Rectangle {
     in property <length> textbox-y;
     in property <length> textbox-width;
     in property <length> textbox-height;
-    in property <string> textbox-font: "Helvetica";
-    in property <bool> textbox-bold: false;
-    in property <bool> textbox-italic: false;
+    in property <[TextPiece]> textbox-pieces;
+    in property <[MarkupRect]> textbox-underlines;
+    in property <[SelectionRect]> textbox-selection;
+    in property <length> textbox-caret-x;
+    in property <length> textbox-caret-y;
+    in property <length> textbox-caret-height;
     in property <length> textbox-font-size: 12px;
     in property <length> textbox-padding: 2px;
-    in property <color> textbox-color: black;
     in-out property <string> textbox-text;
     callback textbox-commit();
+    // The words, anchor and caret after a change of any of them.
+    callback textbox-synced(string, int, int);
+    // What an input method is composing.
+    callback textbox-composing(string);
+    // Undo, or redo when true; a negative caret means there was nothing.
+    callback textbox-history(bool) -> TextSpan;
+    // Where up (0), down (1), Home (2) and End (3) take the caret.
+    callback textbox-caret-key(int) -> int;
+    // The caret position, and the word, at a point of the text.
+    callback textbox-offset-at(length, length) -> int;
+    callback textbox-word-at(length, length) -> TextSpan;
     // Whether a form text field is being typed into: while it is, text
     // shortcuts (Ctrl+Z, Ctrl+C, Home…) belong to it, not to the document.
     // Rust clears it when the widgets are rebuilt (a rebuilt field cannot
@@ -467,18 +521,12 @@ export component PageCanvas inherits Rectangle {
                 transform-rotation: b.rotation * 1deg;
                 clip: true;
 
-                for line[index] in b.lines: Text {
+                LaidOutText {
                     x: b.padding;
-                    y: b.padding + index * b.leading;
-                    height: b.leading;
-                    text: line;
-                    font-family: b.font;
-                    font-weight: b.bold ? 700 : 400;
-                    font-italic: b.italic;
+                    y: b.padding;
+                    pieces: b.pieces;
+                    underlines: b.underlines;
                     font-size: b.font-size;
-                    color: b.color;
-                    vertical-alignment: center;
-                    wrap: no-wrap;
                 }
             }
         }
@@ -522,28 +570,148 @@ export component PageCanvas inherits Rectangle {
             x: flick.content-offset + root.textbox-x;
             y: root.textbox-y;
             width: root.textbox-width;
-            height: max(root.textbox-height, textbox-input.preferred-height + 2 * root.textbox-padding);
+            height: root.textbox-height;
             background: #ffffffe6;
             border-width: 1px;
             border-color: #4a90d9;
 
+            // Takes the keyboard, the clipboard and input methods, but shows
+            // nothing: a field draws all its text in one look.
             textbox-input := TextInput {
+                property <bool> caret-on: true;
+                property <string> composing: self.preedit-text;
+
+                function sync() {
+                    self.caret-on = true;
+                    blink.running = false;
+                    blink.running = true;
+                    root.textbox-synced(
+                        self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                }
+
                 x: root.textbox-padding;
                 y: root.textbox-padding;
                 width: parent.width - 2 * root.textbox-padding;
                 text <=> root.textbox-text;
-                font-family: root.textbox-font;
-                font-weight: root.textbox-bold ? 700 : 400;
-                font-italic: root.textbox-italic;
                 font-size: root.textbox-font-size;
-                color: root.textbox-color;
+                color: transparent;
+                selection-foreground-color: transparent;
+                selection-background-color: transparent;
+                text-cursor-width: 0px;
                 single-line: false;
                 wrap: word-wrap;
-                init => { self.focus(); }
+                init => {
+                    self.focus();
+                    // The end; positions past it stop there.
+                    self.set-selection-offsets(10000000, 10000000);
+                }
+                edited => { self.sync(); }
+                cursor-position-changed(position) => { self.sync(); }
+                changed composing => { root.textbox-composing(self.composing); }
+                key-pressed(event) => {
+                    if (event.modifiers.control
+                            && (event.text.to-lowercase() == "z" || event.text.to-lowercase() == "y")) {
+                        self.go-to(root.textbox-history(
+                            event.modifiers.shift || event.text.to-lowercase() == "y"));
+                        return accept;
+                    }
+                    if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+                        return reject;
+                    }
+                    if (event.text == Key.UpArrow) {
+                        self.move-to(root.textbox-caret-key(0), event.modifiers.shift);
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow) {
+                        self.move-to(root.textbox-caret-key(1), event.modifiers.shift);
+                        return accept;
+                    }
+                    if (event.text == Key.Home) {
+                        self.move-to(root.textbox-caret-key(2), event.modifiers.shift);
+                        return accept;
+                    }
+                    if (event.text == Key.End) {
+                        self.move-to(root.textbox-caret-key(3), event.modifiers.shift);
+                        return accept;
+                    }
+                    return reject;
+                }
                 changed has-focus => {
                     if (!self.has-focus) {
                         root.textbox-commit();
                     }
+                }
+
+                function go-to(span: TextSpan) {
+                    if (span.cursor >= 0) {
+                        self.set-selection-offsets(span.anchor, span.cursor);
+                        self.sync();
+                    }
+                }
+
+                function move-to(offset: int, extend: bool) {
+                    self.set-selection-offsets(
+                        extend ? self.anchor-position-byte-offset : offset, offset);
+                }
+            }
+
+            blink := Timer {
+                interval: 530ms;
+                running: true;
+                triggered => { textbox-input.caret-on = !textbox-input.caret-on; }
+            }
+
+            for part in root.textbox-selection: Rectangle {
+                x: root.textbox-padding + part.x;
+                y: root.textbox-padding + part.y;
+                width: part.width;
+                height: part.height;
+                background: #4a90d966;
+            }
+
+            LaidOutText {
+                x: root.textbox-padding;
+                y: root.textbox-padding;
+                pieces: root.textbox-pieces;
+                underlines: root.textbox-underlines;
+                font-size: root.textbox-font-size;
+            }
+
+            if textbox-input.caret-on: Rectangle {
+                x: root.textbox-padding + root.textbox-caret-x;
+                y: root.textbox-padding + root.textbox-caret-y;
+                width: 1px;
+                height: root.textbox-caret-height;
+                background: #202020;
+            }
+
+            // On top, so that clicks go where the words are drawn. It takes
+            // no focus, so the typing goes on.
+            typing-area := TouchArea {
+                // Until the button is up, a double click's word stays.
+                property <bool> word-taken: false;
+                mouse-cursor: text;
+
+                function offset() -> int {
+                    return root.textbox-offset-at(
+                        self.mouse-x - root.textbox-padding, self.mouse-y - root.textbox-padding);
+                }
+
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        self.word-taken = false;
+                        textbox-input.move-to(self.offset(), event.modifiers.shift);
+                    }
+                }
+                moved => {
+                    if (self.pressed && !self.word-taken) {
+                        textbox-input.move-to(self.offset(), true);
+                    }
+                }
+                double-clicked => {
+                    self.word-taken = true;
+                    textbox-input.go-to(root.textbox-word-at(
+                        self.mouse-x - root.textbox-padding, self.mouse-y - root.textbox-padding));
                 }
             }
         }

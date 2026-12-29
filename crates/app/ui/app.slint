@@ -7,7 +7,7 @@ import { Button, CheckBox, LineEdit } from "std-widgets.slint";
 import { PasswordField } from "password_field.slint";
 import { ToolBar, OcrLanguage } from "toolbar.slint";
 import { StatusBar } from "statusbar.slint";
-import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, MarkupRect, FreeTextBox, TextEditRect, ImagePreview, FormWidget } from "canvas.slint";
+import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, FormWidget } from "canvas.slint";
 import { Sidebar, OutlineRow } from "sidebar.slint";
 import { OrganizerGrid, GridCell } from "organizer.slint";
 import { StampLibrary, StampRow } from "stamp_library.slint";
@@ -21,7 +21,7 @@ export struct SignatureRow {
     kind: int,        // 0 = valid, 1 = warning, 2 = error
 }
 
-export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, MarkupRect, FreeTextBox, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow }
+export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow }
 
 export component AppWindow inherits Window {
     // File name of the currently open document; empty when none is open.
@@ -281,20 +281,29 @@ export component AppWindow inherits Window {
     in property <length> textbox-height;
     in property <length> textbox-font-size: 12px;
     in property <length> textbox-padding: 2px;
-    in property <color> textbox-color: black;
+    in property <[TextPiece]> textbox-pieces;
+    in property <[MarkupRect]> textbox-underlines;
+    in property <[SelectionRect]> textbox-selection;
+    in property <length> textbox-caret-x;
+    in property <length> textbox-caret-y;
+    in property <length> textbox-caret-height;
     in-out property <string> textbox-text;
     callback textbox-commit();
+    callback textbox-synced(string, int, int);
+    callback textbox-composing(string);
+    callback textbox-history(bool) -> TextSpan;
+    callback textbox-caret-key(int) -> int;
+    callback textbox-offset-at(length, length) -> int;
+    callback textbox-word-at(length, length) -> TextSpan;
     in property <string> textbox-size-label: "12";
     in property <[color]> textbox-palette: [];
     in property <int> textbox-color-index: 0;
     callback textbox-size-step(int);
-    in property <string> textbox-font: "Helvetica";
-    in property <bool> textbox-bold: false;
-    in property <bool> textbox-italic: false;
-    // What the B / I buttons show; the two above are the box being typed.
     in property <bool> textbox-bold-active: false;
     in property <bool> textbox-italic-active: false;
-    callback textbox-style-toggled(bool);
+    in property <bool> textbox-underline-active: false;
+    // 0 bold, 1 italic, 2 underline.
+    callback textbox-style-toggled(int);
     in property <string> textbox-font-label;
     // The font list (first entry: the built-in font).
     in-out property <bool> font-picker-open: false;
@@ -984,11 +993,13 @@ export component AppWindow inherits Window {
                 root.redo-requested();
                 return accept;
             }
-            // Bold / italic. Not menu entries: a click on one would end the
+            // Bold / italic / underline. Not menu entries: a click on one would end the
             // typing before it could apply. The typing box passes them on.
             if (event.modifiers.control && toolbar.text-controls
-                    && (event.text.to-lowercase() == "b" || event.text.to-lowercase() == "i")) {
-                root.textbox-style-toggled(event.text.to-lowercase() == "i");
+                    && (event.text.to-lowercase() == "b" || event.text.to-lowercase() == "i"
+                        || event.text.to-lowercase() == "u")) {
+                root.textbox-style-toggled(event.text.to-lowercase() == "b" ? 0
+                    : event.text.to-lowercase() == "i" ? 1 : 2);
                 return accept;
             }
             if (event.text == Key.F8) {
@@ -1074,7 +1085,8 @@ export component AppWindow inherits Window {
                 textbox-font-label: root.textbox-font-label;
                 textbox-bold: root.textbox-bold-active;
                 textbox-italic: root.textbox-italic-active;
-                textbox-style-toggled(italic) => { root.textbox-style-toggled(italic); }
+                textbox-underline: root.textbox-underline-active;
+                textbox-style-toggled(which) => { root.textbox-style-toggled(which); }
                 font-picker-requested(x, y) => {
                     root.font-picker-x = x;
                     root.font-picker-y = y;
@@ -1179,14 +1191,22 @@ export component AppWindow inherits Window {
                         textbox-y: root.textbox-y;
                         textbox-width: root.textbox-width;
                         textbox-height: root.textbox-height;
-                        textbox-font: root.textbox-font;
-                        textbox-bold: root.textbox-bold;
-                        textbox-italic: root.textbox-italic;
+                        textbox-pieces: root.textbox-pieces;
+                        textbox-underlines: root.textbox-underlines;
+                        textbox-selection: root.textbox-selection;
+                        textbox-caret-x: root.textbox-caret-x;
+                        textbox-caret-y: root.textbox-caret-y;
+                        textbox-caret-height: root.textbox-caret-height;
                         textbox-font-size: root.textbox-font-size;
                         textbox-padding: root.textbox-padding;
-                        textbox-color: root.textbox-color;
                         textbox-text <=> root.textbox-text;
                         textbox-commit => { root.textbox-commit(); }
+                        textbox-synced(text, anchor, cursor) => { root.textbox-synced(text, anchor, cursor); }
+                        textbox-composing(text) => { root.textbox-composing(text); }
+                        textbox-history(redo) => { return root.textbox-history(redo); }
+                        textbox-caret-key(key) => { return root.textbox-caret-key(key); }
+                        textbox-offset-at(x, y) => { return root.textbox-offset-at(x, y); }
+                        textbox-word-at(x, y) => { return root.textbox-word-at(x, y); }
                         selection: root.selection-rects;
                         pending-highlights: root.pending-highlight-rects;
                         text-edits: root.text-edit-rects;

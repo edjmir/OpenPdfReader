@@ -5,9 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use lopdf::Document;
-use pdf_core::{FontStyle, FreeText, PageRect, PageRotation, PdfDocument, RenderedPage, Rgb, Rotation};
+use pdf_core::{
+    FontStyle, FreeText, PageRect, PageRotation, PdfDocument, RenderedPage, Rgb, Rotation, TextLook, TextRun,
+};
 use pdf_render::PopplerDocument;
-use pdf_write::{installed_fonts, list_annotations, save_with_edits, Edits, TextFace, WriteError};
+use pdf_write::{installed_fonts, list_annotations, save_with_edits, Edits, TextFace, TextLayout, WriteError};
 
 fn corpus(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -21,16 +23,28 @@ fn temp_target(name: &str) -> PathBuf {
 
 const RED: Rgb = Rgb::new(0xe5, 0x39, 0x35);
 
+/// Plain Helvetica in red.
+fn red() -> TextLook {
+    TextLook { color: RED, ..TextLook::default() }
+}
+
+/// The whole of `text` in one look.
+fn all(text: &str, look: TextLook) -> Vec<TextRun> {
+    vec![TextRun { len: text.len(), look }]
+}
+
+fn sample_in(text: &str, look: TextLook) -> FreeText {
+    FreeText { runs: all(text, look), ..sample(text) }
+}
+
 /// A red box in the empty lower-right of the 200x100pt text.pdf page.
 fn sample(text: &str) -> FreeText {
     FreeText {
         page: 0,
         rect: PageRect { x: 100.0, y: 60.0, width: 90.0, height: 30.0 },
         text: text.to_owned(),
-        font: None,
-        style: FontStyle::default(),
+        runs: all(text, red()),
         font_size: 10.0,
-        color: RED,
         rotation: Rotation::R0,
     }
 }
@@ -159,7 +173,11 @@ fn long_text_wraps_onto_several_lines_inside_the_box() {
     free_text.rect.height = 38.0;
     let rect = free_text.rect;
     // The layout the app previews is the layout that is written.
-    let lines = TextFace::built_in(FontStyle::default()).wrap(&free_text.text, free_text.font_size, rect.width);
+    let layout = TextLayout::new(&free_text.text, &free_text.runs, free_text.font_size, rect.width, |look| {
+        TextFace::built_in(look.style)
+    });
+    let lines: Vec<&str> =
+        layout.lines.iter().map(|line| free_text.text[line.range.clone()].trim_end()).collect();
     assert_eq!(lines, ["Hello Hello Hello", "Hello Hello Hello"]);
     save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![free_text], ..Edits::default() }).unwrap();
 
@@ -210,10 +228,8 @@ fn the_text_reads_upright_on_a_turned_page_and_in_a_turned_view() {
                 height: (ay - by).abs(),
             },
             text: "Hello".to_owned(),
-            font: None,
-            style: FontStyle::default(),
-            font_size: 10.0,
-            color: RED,
+            runs: all("Hello", red()),
+        font_size: 10.0,
             rotation: view,
         };
         save_with_edits(&source, &target, &Edits { free_texts: vec![free_text], rotations: vec![PageRotation { page: 0, rotation: view }], ..Edits::default() }).unwrap();
@@ -272,7 +288,7 @@ fn a_box_in_an_installed_font_draws_text_helvetica_cannot() {
     let Some(family) = fonts_for_foreign_text().into_iter().next() else { return };
     let target = temp_target("installed");
     let _ = std::fs::remove_file(&target);
-    let free_text = FreeText { font: Some(family.clone()), ..sample(FOREIGN) };
+    let free_text = sample_in(FOREIGN, TextLook { font: Some(family.clone()), ..red() });
     save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![free_text.clone()], ..Edits::default() })
         .unwrap();
 
@@ -290,15 +306,13 @@ fn a_box_in_an_installed_font_draws_text_helvetica_cannot() {
     // pixel for pixel alike, so moving it later changes nothing.
     let listed = list_annotations(&target, None).unwrap();
     let content = listed[0].free_text.clone().unwrap();
-    assert_eq!((content.text.as_str(), content.font.as_deref()), (FOREIGN, Some(family.as_str())));
+    assert_eq!((content.text.as_str(), &content.runs), (FOREIGN, &free_text.runs));
     let again = temp_target("installed-again");
     let _ = std::fs::remove_file(&again);
     let rewritten = FreeText {
         text: content.text,
-        font: content.font,
-        style: content.style,
+        runs: content.runs,
         font_size: content.font_size,
-        color: content.color,
         ..free_text
     };
     let edits = Edits {
@@ -320,8 +334,7 @@ fn each_font_is_embedded_once_and_boxes_keep_their_own() {
     let _ = std::fs::remove_file(&target);
     let at = |y: f64, font: Option<&String>, text: &str| FreeText {
         rect: PageRect { x: 100.0, y, width: 90.0, height: 16.0 },
-        font: font.cloned(),
-        ..sample(text)
+        ..sample_in(text, TextLook { font: font.cloned(), ..red() })
     };
     let free_texts = vec![
         at(5.0, Some(first), "Ωμέγα"),
@@ -343,7 +356,7 @@ fn each_font_is_embedded_once_and_boxes_keep_their_own() {
         .unwrap()
         .into_iter()
         .filter_map(|annotation| annotation.free_text)
-        .map(|content| content.font)
+        .map(|content| content.runs[0].look.font.clone())
         .collect();
     assert_eq!(families, [Some(first.clone()), Some(second.clone()), Some(first.clone()), None]);
     std::fs::remove_file(target).unwrap();
@@ -353,7 +366,7 @@ fn each_font_is_embedded_once_and_boxes_keep_their_own() {
 fn a_font_that_is_not_installed_fails_the_save_instead_of_changing_the_text() {
     let target = temp_target("no-such-font");
     let _ = std::fs::remove_file(&target);
-    let free_text = FreeText { font: Some("No Such Family 42".to_owned()), ..sample("hello") };
+    let free_text = sample_in("hello", TextLook { font: Some("No Such Family 42".to_owned()), ..red() });
     let result = save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![free_text], ..Edits::default() });
     assert!(matches!(result, Err(WriteError::Malformed(_))));
     assert!(!target.exists());
@@ -382,16 +395,16 @@ fn check_styles(name: &str, font: Option<&str>, styles: &[FontStyle]) {
             let again = temp_target(&format!("style-{name}-{index}-again"));
             let _ = std::fs::remove_file(&target);
             let _ = std::fs::remove_file(&again);
-            let free_text = FreeText { font: font.map(str::to_owned), style, ..sample("Hamburg nn") };
+            let free_text = sample_in("Hamburg nn", TextLook { font: font.map(str::to_owned), style, ..red() });
             let edits = Edits { free_texts: vec![free_text.clone()], ..Edits::default() };
             save_with_edits(&corpus("text.pdf"), &target, &edits).unwrap();
 
             let listed = list_annotations(&target, None).unwrap();
             let content = listed[0].free_text.clone().unwrap();
-            assert_eq!((content.font.as_deref(), content.style), (font, style), "{name}");
+            assert_eq!(content.runs, free_text.runs, "{name}");
             let edits = Edits {
                 deleted_annotations: vec![listed[0].id],
-                free_texts: vec![FreeText { font: content.font, style: content.style, ..free_text }],
+                free_texts: vec![FreeText { runs: content.runs, ..free_text }],
                 ..Edits::default()
             };
             save_with_edits(&target, &again, &edits).unwrap();
@@ -437,4 +450,91 @@ fn installed_families_draw_with_their_own_bold_and_italic() {
     if checked == 0 {
         eprintln!("skipped: none of the families is installed");
     }
+}
+
+#[test]
+fn words_in_one_box_can_look_different_and_survive_a_rewrite() {
+    const BLUE: Rgb = Rgb::new(0x1e, 0x6f, 0xe0);
+    let target = temp_target("runs");
+    let again = temp_target("runs-again");
+    let _ = std::fs::remove_file(&target);
+    let _ = std::fs::remove_file(&again);
+    let bold = TextLook { style: FontStyle { bold: true, italic: false }, ..red() };
+    let blue = TextLook { color: BLUE, underline: true, ..TextLook::default() };
+    // The line break belongs to the bold run, and "ñ" is two bytes long.
+    let free_text = FreeText {
+        runs: vec![
+            TextRun { len: 5, look: red() },
+            TextRun { len: 5, look: bold },
+            TextRun { len: 5, look: blue },
+        ],
+        ..sample("uno <dos>\nañil")
+    };
+    let edits = Edits { free_texts: vec![free_text.clone()], ..Edits::default() };
+    save_with_edits(&corpus("text.pdf"), &target, &edits).unwrap();
+
+    let listed = list_annotations(&target, None).unwrap();
+    let content = listed[0].free_text.clone().unwrap();
+    assert_eq!((&content.text, &content.runs), (&free_text.text, &free_text.runs));
+    let edits = Edits {
+        deleted_annotations: vec![listed[0].id],
+        free_texts: vec![FreeText { runs: content.runs, text: content.text, ..free_text }],
+        ..Edits::default()
+    };
+    save_with_edits(&target, &again, &edits).unwrap();
+    let page = render(&target, 4.0);
+    assert_eq!(page.pixels, render(&again, 4.0).pixels);
+
+    // Red on the first line only; blue on the second.
+    let (_, y0, _, y1) = red_ink(&page, 4.0).unwrap();
+    assert!(y0 > 60.0 && y1 < 75.5, "{y0}..{y1}");
+    let blue_rows: Vec<u32> = (0..page.height)
+        .filter(|y| {
+            (0..page.width).any(|x| {
+                let offset = ((y * page.width + x) * 4) as usize;
+                page.pixels[offset] < 90 && page.pixels[offset + 2] > 190
+            })
+        })
+        .collect();
+    assert!(f64::from(blue_rows[0]) / 4.0 > 74.0, "{blue_rows:?}");
+    std::fs::remove_file(target).unwrap();
+    std::fs::remove_file(again).unwrap();
+}
+
+#[test]
+fn an_underline_runs_under_the_whole_piece_spaces_included() {
+    let target = temp_target("underline");
+    let _ = std::fs::remove_file(&target);
+    let look = TextLook { underline: true, ..red() };
+    let edits = Edits { free_texts: vec![sample_in("mm mm", look)], ..Edits::default() };
+    save_with_edits(&corpus("text.pdf"), &target, &edits).unwrap();
+    // "mm mm" has nothing below the baseline, so the lowest red is the line.
+    let page = render(&target, 8.0);
+    let red_in_row = |y: u32| {
+        (0..page.width)
+            .filter(|x| {
+                let offset = ((y * page.width + x) * 4) as usize;
+                page.pixels[offset] > 170 && page.pixels[offset + 1] < 120
+            })
+            .count()
+    };
+    let widest = (0..page.height).map(red_in_row).max().unwrap();
+    // 4 × 8.33 + 2.78 points, unbroken: letters alone never fill a row.
+    assert!((widest as f64 / 8.0 - 36.1).abs() < 0.5, "{widest}");
+    let listed = list_annotations(&target, None).unwrap();
+    assert!(listed[0].free_text.as_ref().unwrap().runs[0].look.underline);
+    std::fs::remove_file(target).unwrap();
+}
+
+#[test]
+fn looks_that_do_not_cover_the_text_fail_the_save() {
+    let target = temp_target("bad-runs");
+    let _ = std::fs::remove_file(&target);
+    for runs in [vec![], all("he", red())] {
+        let free_text = FreeText { runs, ..sample("hello") };
+        let edits = Edits { free_texts: vec![free_text], ..Edits::default() };
+        let result = save_with_edits(&corpus("text.pdf"), &target, &edits);
+        assert!(matches!(result, Err(WriteError::Malformed(_))));
+    }
+    assert!(!target.exists());
 }

@@ -51,6 +51,7 @@ component QuietButton inherits Rectangle {
     in property <bool> active: false;
     in property <int> font-weight: 400;
     in property <bool> font-italic: false;
+    in property <bool> underlined: false;
     callback clicked();
     width: 36px;
     border-radius: 4px;
@@ -61,7 +62,7 @@ component QuietButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
-    Text {
+    label := Text {
         width: parent.width - 8px;
         text: root.text;
         font-weight: root.font-weight;
@@ -70,6 +71,12 @@ component QuietButton inherits Rectangle {
         overflow: elide;
         horizontal-alignment: center;
         vertical-alignment: center;
+    }
+    if root.underlined: Rectangle {
+        y: root.height / 2 + 8px;
+        width: 9px;
+        height: 1px;
+        background: label.color;
     }
     touch := TouchArea {
         clicked => { root.clicked(); }
@@ -141,7 +148,9 @@ export component ToolBar inherits Rectangle {
     in property <bool> textbox-bold: false;
     in property <bool> textbox-italic: false;
     // Bold (false) or italic (true) was switched.
-    callback textbox-style-toggled(bool);
+    in property <bool> textbox-underline: false;
+    // 0 bold, 1 italic, 2 underline.
+    callback textbox-style-toggled(int);
     // Asks for the font list, below the button (window coordinates).
     callback font-picker-requested(length, length);
     callback textbox-color-selected(int);
@@ -592,7 +601,7 @@ export component ToolBar inherits Rectangle {
                 font-weight: 800;
                 active: root.textbox-bold;
                 accessible-label: "Bold";
-                clicked => { root.textbox-style-toggled(false); }
+                clicked => { root.textbox-style-toggled(0); }
             }
 
             if root.text-controls: QuietButton {
@@ -601,7 +610,16 @@ export component ToolBar inherits Rectangle {
                 font-italic: true;
                 active: root.textbox-italic;
                 accessible-label: "Italic";
-                clicked => { root.textbox-style-toggled(true); }
+                clicked => { root.textbox-style-toggled(1); }
+            }
+
+            if root.text-controls: QuietButton {
+                width: 28px;
+                text: "U";
+                underlined: true;
+                active: root.textbox-underline;
+                accessible-label: "Underline";
+                clicked => { root.textbox-style-toggled(2); }
             }
 
             if root.text-controls: QuietButton {

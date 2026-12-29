@@ -1,8 +1,5 @@
-//! The typefaces a text box can be written in, and how text is laid out in
-//! them.
-//!
-//! Layout is public and shared: the app previews a box with the very lines,
-//! line pitch and height the writer uses, whatever the font.
+//! The typefaces a text box can be written in: which are installed, what
+//! they can draw and how wide it is. `text_layout` puts the text in lines.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -11,7 +8,7 @@ use std::sync::Arc;
 
 use pdf_core::FontStyle;
 
-use crate::free_text::{helvetica_advance, FREE_TEXT_PADDING};
+use crate::free_text::helvetica_advance;
 use crate::system_font::{self, SystemFont};
 
 /// Helvetica's ascender and descender (AFM), and the usual pitch between
@@ -266,9 +263,10 @@ impl TextFace {
     }
 
     /// The advance, in thousandths of an em, of each distinct character of
-    /// `text` this face can draw.
-    fn advances(&self, text: &str) -> HashMap<char, f64> {
-        let mut characters: Vec<char> = text.chars().chain([' ']).collect();
+    /// `text` this face can draw — and of the space and the question mark,
+    /// which stand in for tabs and for what it cannot.
+    pub(crate) fn advances(&self, text: &str) -> HashMap<char, f64> {
+        let mut characters: Vec<char> = text.chars().chain([' ', '?']).collect();
         characters.sort_unstable();
         characters.dedup();
         match &self.installed {
@@ -290,62 +288,12 @@ impl TextFace {
             Some(font) => (font.ascent as f64 / 1000.0, -font.descent as f64 / 1000.0),
         }
     }
+}
 
-    /// Distance between consecutive baselines, in points: 1.2 × the size,
-    /// more for a font whose lines would collide at that.
-    pub fn leading(&self, font_size: f64) -> f64 {
-        let (ascent, descent) = self.extents();
-        font_size * (ascent + descent).clamp(LEADING, MAX_LEADING)
-    }
-
-    /// Height a box needs to show `line_count` lines, padding included.
-    pub fn height(&self, line_count: usize, font_size: f64) -> f64 {
-        line_count.max(1) as f64 * self.leading(font_size) + 2.0 * FREE_TEXT_PADDING
-    }
-
-    /// Breaks `text` into the lines a box `box_width` points wide shows at
-    /// `font_size`: explicit line breaks are kept, words wrap at spaces, and
-    /// a word wider than the box is split rather than left to overflow.
-    /// Characters the face cannot draw take no room.
-    pub fn wrap(&self, text: &str, font_size: f64, box_width: f64) -> Vec<String> {
-        let advances = self.advances(text);
-        let width_of = |text: &str| -> f64 {
-            let units: f64 = text.chars().filter_map(|character| advances.get(&character)).sum();
-            units * font_size / 1000.0
-        };
-        let available = (box_width - 2.0 * FREE_TEXT_PADDING).max(font_size);
-        let mut lines = Vec::new();
-        for paragraph in text.replace('\r', "").split('\n') {
-            let mut line = String::new();
-            for word in paragraph.split([' ', '\t']).filter(|word| !word.is_empty()) {
-                let candidate = if line.is_empty() {
-                    word.to_owned()
-                } else {
-                    format!("{line} {word}")
-                };
-                if width_of(&candidate) <= available {
-                    line = candidate;
-                    continue;
-                }
-                if !line.is_empty() {
-                    lines.push(std::mem::take(&mut line));
-                }
-                // The word starts a line of its own; split it while it is
-                // wider than the box.
-                for character in word.chars() {
-                    let mut grown = line.clone();
-                    grown.push(character);
-                    if !line.is_empty() && width_of(&grown) > available {
-                        lines.push(std::mem::replace(&mut line, character.to_string()));
-                    } else {
-                        line = grown;
-                    }
-                }
-            }
-            lines.push(line);
-        }
-        lines
-    }
+/// Distance between consecutive baselines, in points, for text with these
+/// extents: 1.2 × the size, more for a font whose lines would collide at that.
+pub(crate) fn line_pitch((ascent, descent): (f64, f64), font_size: f64) -> f64 {
+    font_size * (ascent + descent).clamp(LEADING, MAX_LEADING)
 }
 
 /// Whether drawing `character` right takes a shaping engine — joining,
@@ -373,36 +321,6 @@ fn needs_shaping(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn wrap(text: &str, size: f64, width: f64) -> Vec<String> {
-        TextFace::built_in(FontStyle::default()).wrap(text, size, width)
-    }
-
-    #[test]
-    fn wrapping_breaks_at_spaces_keeps_line_breaks_and_splits_long_words() {
-        // "Hello" is 22.78pt at 10pt, a space 2.78pt: two words need 48.34.
-        let wide = 48.34 + 2.0 * FREE_TEXT_PADDING + 0.01;
-        assert_eq!(wrap("Hello Hello", 10.0, wide), ["Hello Hello"]);
-        assert_eq!(wrap("Hello Hello", 10.0, wide - 0.5), ["Hello", "Hello"]);
-
-        // Explicit breaks survive, blank lines included; runs of spaces fold.
-        assert_eq!(wrap("one\n\ntwo   three\r\nfour", 10.0, 400.0), ["one", "", "two three", "four"]);
-        assert_eq!(wrap("", 10.0, 100.0), [""]);
-
-        // A word wider than the box is split, never left to overflow.
-        let lines = wrap("WWWWWWWW", 10.0, 30.0 + 2.0 * FREE_TEXT_PADDING);
-        assert_eq!(lines, ["WWW", "WWW", "WW"]);
-        // Even an absurdly narrow box makes progress (one glyph per line).
-        assert_eq!(wrap("ab", 10.0, 0.0), ["a", "b"]);
-    }
-
-    #[test]
-    fn height_grows_by_one_leading_per_line() {
-        let face = TextFace::built_in(FontStyle::default());
-        assert_eq!(face.height(1, 10.0), 12.0 + 2.0 * FREE_TEXT_PADDING);
-        assert_eq!(face.height(3, 10.0), 36.0 + 2.0 * FREE_TEXT_PADDING);
-        assert_eq!(face.height(0, 10.0), face.height(1, 10.0));
-    }
 
     #[test]
     fn helvetica_reports_what_it_cannot_draw_once_each() {
