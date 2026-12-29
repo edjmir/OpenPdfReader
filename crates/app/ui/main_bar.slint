@@ -158,7 +158,7 @@ export component MainBar inherits Rectangle {
             tip: "Zoom";
             opens-list: true;
             border-width: 1px;
-            border-color: Theme.control-border;
+            border-color: Theme.control-border.with-alpha(self.enabled ? 1 : 0.45);
             enabled: root.reading;
             accessible-label: "Zoom, " + self.text;
             clicked => {
