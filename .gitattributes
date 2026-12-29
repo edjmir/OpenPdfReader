@@ -1,0 +1,2 @@
+# The offsets and the signatures of a PDF count bytes: no line ending may change.
+*.pdf binary

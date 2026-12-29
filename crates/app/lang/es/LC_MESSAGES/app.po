@@ -473,14 +473,6 @@ msgid "Delete the annotation"
 msgstr "Eliminar la anotación"
 
 #: ui/app.slint
-msgid "Resize the text box or the stamp"
-msgstr "Cambiar el tamaño del cuadro de texto o del sello"
-
-#: ui/app.slint
-msgid "Alt+Shift+arrows"
-msgstr "Alt+Mayús+flechas"
-
-#: ui/app.slint
 msgid "Place a text box or a stamp, with its tool"
 msgstr "Colocar un cuadro de texto o un sello, con su herramienta"
 
@@ -491,6 +483,14 @@ msgstr "Moverlo / moverlo más"
 #: ui/app.slint
 msgid "Arrows / Shift+arrows"
 msgstr "Flechas / Mayús+flechas"
+
+#: ui/app.slint
+msgid "Resize the text box or the stamp"
+msgstr "Cambiar el tamaño del cuadro de texto o del sello"
+
+#: ui/app.slint
+msgid "Alt+Shift+arrows"
+msgstr "Alt+Mayús+flechas"
 
 #: ui/app.slint
 msgid "Typing a text box"
