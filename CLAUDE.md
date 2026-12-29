@@ -105,7 +105,7 @@ OpenPdfReader/
 │   ├── pdf-render/            ← Poppler-backed reading/rendering
 │   │   └── src/{lib.rs, document.rs, renderer.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
 │   ├── pdf-write/             ← lopdf/qpdf-backed manipulation
-│   │   └── src/{lib.rs, annotations.rs, free_text.rs, pages.rs, rotation.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
+│   │   └── src/{lib.rs, annotations.rs, free_text.rs, text_face.rs, pages.rs, rotation.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
 │   ├── pdf-ocr/               ← Tesseract-backed recognition (leptess)
 │   │   └── src/lib.rs
 │   └── app/                   ← The Slint application
@@ -118,12 +118,14 @@ OpenPdfReader/
 │       │   ├── organizer.slint
 │       │   ├── password_field.slint
 │       │   ├── stamp_library.slint
+│       │   ├── font_picker.slint
 │       │   └── statusbar.slint
 │       └── src/
 │           ├── main.rs        ← Entry point, app init
 │           ├── app.rs         ← App state, top-level logic
 │           ├── bindings.rs    ← Slint ↔ Rust data bridge
 │           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs / search_settings.rs / signature_stamps.rs  ← Config-dir persistence
+│           ├── text_fonts.rs     ← Installed fonts for text boxes, loaded lazily
 │           ├── stamp_geometry.rs ← Size and place of a stamp (pure)
 │           ├── export.rs      ← Page export as PNG/JPEG
 │           ├── links.rs       ← Link previews (geometry), openable-URI rules, launching
@@ -405,7 +407,7 @@ deliberately scheduled rather than squeezed in: it changes how a text box is
 *written*, not just how it is picked. (What already exists is different —
 Phase 7's text *replacement* embeds the matching system font automatically;
 text boxes have always been base-14 Helvetica.)
-- [ ] **Font choice for text boxes** — a family picker (installed fonts via
+- [x] **Font choice for text boxes** — done 2026-12-28, see the snapshot. A family picker (installed fonts via
       `fc-list`, the CLI-subprocess pattern of `fc-match`), stored per box
       and as a tool setting. The writer embeds the chosen font through the
       existing `substitute_font.rs` machinery (subsetted Type0/Identity-H +
@@ -472,6 +474,23 @@ takes any `Rgb`; the limits are in the settings and the UI.
 - [ ] **Same picker when recolouring** a selected markup, and for the text
       box colour, which shares `LINE_PALETTE`.
 
+### Phase 16 — Usability and accessibility
+Asked for by the user on 2026-12-28 (single-key tools: "t" for text, "i" for
+images, "s" for stamps). The keys and the other items below are a proposal, to
+be confirmed when the phase starts.
+- [ ] **Single-key tools** — V select, H highlight, U underline, K
+      strike-through, T text box, I image, S stamp (Escape already returns to
+      Select). As `MenuItem` shortcuts gated on `document-keys`, so they show in
+      the menu and never fire while something is being typed (search, form
+      fields, the typing box, any panel). Check presentation and organizer mode.
+- [ ] **Tooltips** on the toolbar buttons, naming the action and its key.
+- [ ] **Shortcut list** — a panel with every shortcut, opened with "?" or F1.
+- [ ] **Keyboard and screen-reader pass** — reach every control without the
+      mouse, visible focus, `accessible-label` on icon-only controls. Today only
+      a few custom controls have labels.
+- [ ] *(Optional)* **Switch to turn single keys off**, for people who press
+      keys by accident or use voice input (WCAG 2.1.4).
+
 ### Later / deferred
 - [ ] *(Maybe never)* Text editing **with reflow** — essentially half a word
       processor. Will only be scoped if the project matures far enough.
@@ -498,8 +517,9 @@ text boxes and recolour markup) done 2026-11-16 — **Phase 10 is complete.
 Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
 **Phase 12 (signature stamps) was completed on 2026-12-28.** Next is
-**Phase 13 (text box typography: font choice, bold/italic, resize handles),
-then Phase 14 (advanced search) and Phase 15 (custom markup colours).** None of Phase 10's on-canvas
+**Phase 13 (text box typography) in progress: font choice done 2026-12-28,
+bold/italic is next, then styled runs and resize handles**, then Phase 14
+(advanced search), Phase 15 (custom markup colours) and Phase 16 (usability). None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
 **Audit 2026-11-15:** this file was checked against the code — build and
@@ -2284,8 +2304,38 @@ plans them for text boxes — do both together); like other pending
 edits, unsaved stamps show on the reading canvas only. Checked with
 simulated window events: place, drag, resize, turn, undo, save, delete.
 Confirmed working by the user.
-*Checking on screen:* `take_snapshot` often returns an older frame than the
-current state; trust the models, or take several in a row.
+*Checking on screen:* `take_snapshot` returns stale frames while the window is
+not visible; run with `SLINT_BACKEND=winit-software`, which does not.
+**Font choice for text boxes** (2026-12-28 — Phase 13, first item; replaces
+the "WinAnsi only" limits of the free-text snapshots above).
+`FreeText.font` / `FreeTextContent.font: Option<String>` is a family name,
+`None` = the built-in Helvetica, still written exactly as before.
+*Layout* moved to `pdf-write/src/text_face.rs`: **`TextFace`** (Helvetica or an
+installed font) has `wrap`, `leading`, `height`, `supports`, `unsupported`, and
+replaces the free `wrap_free_text` / `free_text_*` functions. App and writer
+share it. The line pitch is 1.2 em, or the font's own ascent + descent if that
+is larger. `installed_fonts()` runs `fc-list` and keeps, per family, the
+upright face nearest Regular, *only* if it is TrueType with index 0 (for a
+variable font: the instance its outlines draw by default); otherwise the family
+is left out rather than offered in its Thin. CFF/.otf fonts are not offered.
+**Scripts that need shaping** (Arabic, Hebrew, Indic, Thai, combining marks)
+are refused by `needs_shaping` even if the font has them: text is written one
+glyph per character and would come out garbled.
+*Writer*: `free_text.rs::BoxFonts` draws through `SubstituteFonts::draw`, so a
+font is one compressed subset per save however many boxes use it. The family is
+stored in the standard `/DS` style string (`font-family:'…'`) and read back
+from there; a box whose font is not installed can only be deleted, and a save
+naming a missing font fails instead of changing the text.
+*App*: `text_fonts.rs::TextFonts` (on `AppState`) lists and loads fonts lazily;
+`textbox-font` in `markup-settings`. The font button and list act on whatever
+is in hand, like size and colour (`TextBoxChange`). A font that lacks characters
+already in the box is refused, with a message; on commit, characters the font
+lacks still become `?`, and the message names them. `font_picker.slint` is an
+in-window panel, **not a `PopupWindow`, and holds nothing that takes the
+keyboard**: the typing box commits when its input loses the focus.
+Checked with simulated clicks and keys: typing survives opening the list and
+choosing. Known limits: no search field in the list; a save that also embeds a
+substitute font for a text edit does not share its subset with the boxes.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming

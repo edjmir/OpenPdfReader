@@ -27,6 +27,7 @@ use crate::error::AppError;
 use crate::export;
 use crate::markup_settings::{palette, LINE_PALETTE, MARKUP_KINDS};
 use crate::signature_stamps;
+use crate::text_fonts::BUILT_IN_FONT_NAME;
 use crate::stamp_geometry::{default_stamp_size, stamp_view_rect};
 use crate::render_worker::{RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
 use crate::{
@@ -230,6 +231,8 @@ struct TextBoxDraft {
     /// view the user is typing in.
     rect: pdf_core::PageRect,
     rotation: Rotation,
+    /// Font family; `None` is the built-in Helvetica.
+    font: Option<String>,
     font_size: f64,
     color: pdf_core::Rgb,
     /// The text box this re-edits (its words were loaded into the typing
@@ -635,6 +638,7 @@ fn install_document(
         // Freshly opened rendering documents hide nothing.
         cache_ref.hidden_annotations.clear();
     }
+    window.set_font_picker_open(false);
     window.set_textbox_editing(false);
     window.set_textbox_outline(ModelRc::default());
     window.set_stamp_draft(ModelRc::default());
@@ -896,7 +900,7 @@ fn text_box_move_pressed(window: &AppWindow, state: &SharedAppState, cache: &Sha
     };
     if armed.is_none() {
         window.set_status_text(
-            "This text box uses characters the editor cannot write yet: it can be deleted, not moved or edited".into(),
+            "This text box uses a font or characters that cannot be written on this computer: it can be deleted, not moved or edited".into(),
         );
     }
     cache.borrow_mut().text_box_move = armed;
@@ -984,7 +988,7 @@ fn reedit_selected_text_box(window: &AppWindow, state: &SharedAppState, cache: &
         let Some(free_text) = state_ref.free_text_of(target) else {
             drop(state_ref);
             window.set_status_text(
-                "This text box uses characters the editor cannot write yet: it can be deleted, not moved or edited".into(),
+                "This text box uses a font or characters that cannot be written on this computer: it can be deleted, not moved or edited".into(),
             );
             return;
         };
@@ -1002,6 +1006,7 @@ fn reedit_selected_text_box(window: &AppWindow, state: &SharedAppState, cache: &
                 page: free_text.page,
                 rect: rotation.apply_to_rect(free_text.rect, page_size),
                 rotation,
+                font: free_text.font,
                 font_size: free_text.font_size,
                 color: free_text.color,
                 replaces: Some(target),
@@ -2741,15 +2746,18 @@ fn text_box_released(window: &AppWindow, state: &SharedAppState, cache: &SharedV
         let rotation = state_ref.page_rotation(drag.page);
         let settings = state_ref.markup_settings();
         let font_size = f64::from(settings.text_size());
+        let font = state_ref.text_box_font();
+        let face = text_face(&state_ref, font.as_deref());
         TextBoxDraft {
             page: drag.page,
             rect: text_box_view_rect(
                 drag.start,
                 drag.end,
                 rotation.apply_to_size(page_size),
-                pdf_write::free_text_height(1, font_size),
+                face.height(1, font_size),
             ),
             rotation,
+            font,
             font_size,
             color: settings.text_color(),
             replaces: None,
@@ -2784,10 +2792,11 @@ fn place_text_box_editor(window: &AppWindow, state: &SharedAppState, cache: &Sha
                     (draft.font_size * scale) as f32,
                     (pdf_write::FREE_TEXT_PADDING * scale) as f32,
                     slint::Color::from_rgb_u8(draft.color.r, draft.color.g, draft.color.b),
+                    font_name(draft.font.as_deref()),
                 )
             })
     };
-    let Some((x, y, width, height, font_size, padding, color)) = placed else {
+    let Some((x, y, width, height, font_size, padding, color, font)) = placed else {
         commit_text_box(window, state, cache);
         return;
     };
@@ -2798,6 +2807,7 @@ fn place_text_box_editor(window: &AppWindow, state: &SharedAppState, cache: &Sha
     window.set_textbox_font_size(font_size);
     window.set_textbox_padding(padding);
     window.set_textbox_color(color);
+    window.set_textbox_font(font);
     window.set_textbox_editing(true);
     // The text controls now stand for this box.
     refresh_text_box_settings(window, state, cache);
@@ -2815,20 +2825,14 @@ fn commit_text_box(window: &AppWindow, state: &SharedAppState, cache: &SharedVie
     window.set_textbox_editing(false);
     window.set_textbox_text("".into());
 
-    // The writer draws WinAnsi only (v1). Rather than lose the whole box to
-    // one stray character, swap what it cannot draw for "?" and say so.
-    let mut replaced = 0usize;
+    // Rather than lose the whole box to one stray character, swap what its
+    // font cannot draw for "?" and say so.
+    let face = text_face(&state.borrow(), draft.font.as_deref());
+    let missing = face.unsupported(typed.trim());
     let text: String = typed
         .trim()
         .chars()
-        .map(|character| {
-            if pdf_write::free_text_supported(character) {
-                character
-            } else {
-                replaced += 1;
-                '?'
-            }
-        })
+        .map(|character| if missing.contains(&character) { '?' } else { character })
         .collect();
     if text.is_empty() && draft.replaces.is_none() {
         return;
@@ -2842,8 +2846,8 @@ fn commit_text_box(window: &AppWindow, state: &SharedAppState, cache: &SharedVie
         return;
     };
     // The box grows downwards to hold every line, as the typing box did.
-    let lines = pdf_write::wrap_free_text(&text, draft.font_size, draft.rect.width);
-    let needed = pdf_write::free_text_height(lines.len(), draft.font_size);
+    let lines = face.wrap(&text, draft.font_size, draft.rect.width);
+    let needed = face.height(lines.len(), draft.font_size);
     let view_rect = fit_in_view(
         pdf_core::PageRect {
             height: draft.rect.height.max(needed),
@@ -2855,6 +2859,7 @@ fn commit_text_box(window: &AppWindow, state: &SharedAppState, cache: &SharedVie
         page: draft.page,
         rect: view_rect_to_page(view_rect, page_size, draft.rotation),
         text,
+        font: draft.font.clone(),
         font_size: draft.font_size,
         color: draft.color,
         rotation: draft.rotation,
@@ -2871,10 +2876,14 @@ fn commit_text_box(window: &AppWindow, state: &SharedAppState, cache: &SharedVie
     // A full refresh: a box from the file that was just rewritten has to be
     // hidden natively as well as drawn as a pending one.
     refresh_view(window, state, cache);
-    if replaced > 0 {
+    if !missing.is_empty() {
+        let characters: String = missing.iter().collect();
         window.set_status_text(
-            format!("{replaced} character(s) a text box cannot draw yet were replaced with \"?\"")
-                .into(),
+            format!(
+                "{} cannot draw “{characters}”: replaced with \"?\" — choose another font for it",
+                font_name(draft.font.as_deref())
+            )
+            .into(),
         );
     }
 }
@@ -2912,11 +2921,12 @@ fn rebuild_free_text_overlay(window: &AppWindow, state: &SharedAppState, cache: 
                         .apply_to_size((free_text.rect.width, free_text.rect.height));
                     let turned =
                         (view.degrees() - free_text.rotation.degrees()).rem_euclid(360);
-                    let lines: Vec<slint::SharedString> =
-                        pdf_write::wrap_free_text(&free_text.text, free_text.font_size, text_width)
-                            .into_iter()
-                            .map(Into::into)
-                            .collect();
+                    let face = text_face(&state_ref, free_text.font.as_deref());
+                    let lines: Vec<slint::SharedString> = face
+                        .wrap(&free_text.text, free_text.font_size, text_width)
+                        .into_iter()
+                        .map(Into::into)
+                        .collect();
                     let color = free_text.color;
                     Some(FreeTextBox {
                         x: (placement.x + rect.x * scale) as f32,
@@ -2926,8 +2936,9 @@ fn rebuild_free_text_overlay(window: &AppWindow, state: &SharedAppState, cache: 
                         text_width: (text_width * scale) as f32,
                         text_height: (text_height * scale) as f32,
                         lines: ModelRc::from(Rc::new(VecModel::from(lines))),
+                        font: font_name(free_text.font.as_deref()),
                         font_size: (free_text.font_size * scale) as f32,
-                        leading: (pdf_write::free_text_leading(free_text.font_size) * scale) as f32,
+                        leading: (face.leading(free_text.font_size) * scale) as f32,
                         padding: (pdf_write::FREE_TEXT_PADDING * scale) as f32,
                         color: slint::Color::from_rgb_u8(color.r, color.g, color.b),
                         rotation: turned as f32,
@@ -2944,18 +2955,90 @@ fn rebuild_free_text_overlay(window: &AppWindow, state: &SharedAppState, cache: 
 /// The font size and colour the text controls currently stand for: the box
 /// being typed, else the selected text box, else the Text tool's setting
 /// for new boxes.
-fn text_box_style(state: &AppState, cache: &ViewCache) -> (f64, pdf_core::Rgb) {
+fn text_box_style(state: &AppState, cache: &ViewCache) -> (f64, pdf_core::Rgb, Option<String>) {
     if let Some(draft) = cache.text_box_editing.as_ref() {
-        return (draft.font_size, draft.color);
+        return (draft.font_size, draft.color, draft.font.clone());
     }
     if let Some(free_text) = state
         .selected_annotation()
         .and_then(|target| state.free_text_of(target))
     {
-        return (free_text.font_size, free_text.color);
+        return (free_text.font_size, free_text.color, free_text.font);
     }
     let settings = state.markup_settings();
-    (f64::from(settings.text_size()), settings.text_color())
+    (f64::from(settings.text_size()), settings.text_color(), state.text_box_font())
+}
+
+/// The typeface for `font`. A box is only ever given one that is installed;
+/// should its file vanish meanwhile, it shows in Helvetica and the save says
+/// what is wrong.
+fn text_face(state: &AppState, font: Option<&str>) -> pdf_write::TextFace {
+    state
+        .text_fonts()
+        .face(font)
+        .unwrap_or_else(pdf_write::TextFace::helvetica)
+}
+
+/// What a text box's font is called on screen.
+fn font_name(font: Option<&str>) -> slint::SharedString {
+    font.unwrap_or(BUILT_IN_FONT_NAME).into()
+}
+
+/// Opens the font list on the font of whatever is in hand.
+fn open_font_picker(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let state_ref = state.borrow();
+    let (_, _, current) = text_box_style(&state_ref, &cache.borrow());
+    let installed = state_ref.text_fonts().installed();
+    let names: Vec<slint::SharedString> = std::iter::once(BUILT_IN_FONT_NAME)
+        .chain(installed.iter().map(|font| font.family.as_str()))
+        .map(Into::into)
+        .collect();
+    let index = current
+        .and_then(|current| installed.iter().position(|font| font.family == current))
+        .and_then(|index| i32::try_from(index + 1).ok())
+        .unwrap_or(0);
+    window.set_font_names(ModelRc::from(Rc::new(VecModel::from(names))));
+    window.set_font_index(index);
+    window.set_font_picker_open(true);
+}
+
+/// A font picked from the list goes to whatever is in hand, unless it lacks
+/// characters that are already there.
+fn choose_font(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, index: usize) {
+    let (font, missing) = {
+        let state_ref = state.borrow();
+        let font = match index.checked_sub(1) {
+            None => None,
+            Some(index) => match state_ref.text_fonts().installed().get(index) {
+                Some(font) => Some(font.family.clone()),
+                None => return,
+            },
+        };
+        let Some(face) = state_ref.text_fonts().face(font.as_deref()) else {
+            drop(state_ref);
+            window.set_status_text("This font cannot be put in a PDF".into());
+            return;
+        };
+        let text = if cache.borrow().text_box_editing.is_some() {
+            window.get_textbox_text().to_string()
+        } else {
+            state_ref
+                .selected_annotation()
+                .and_then(|target| state_ref.free_text_of(target))
+                .map(|free_text| free_text.text)
+                .unwrap_or_default()
+        };
+        (font, face.unsupported(&text))
+    };
+    if !missing.is_empty() {
+        let characters: String = missing.iter().collect();
+        window.set_status_text(
+            format!("{} cannot draw “{characters}”", font_name(font.as_deref())).into(),
+        );
+        return;
+    }
+    let change = TextBoxChange { font: Some(font), ..TextBoxChange::default() };
+    restyle_text_box(window, state, cache, change);
 }
 
 /// Syncs the text controls (size label, palette, active colour) and the
@@ -2963,7 +3046,8 @@ fn text_box_style(state: &AppState, cache: &ViewCache) -> (f64, pdf_core::Rgb) {
 /// they show.
 fn refresh_text_box_settings(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     let state_ref = state.borrow();
-    let (size, color) = text_box_style(&state_ref, &cache.borrow());
+    let (size, color, font) = text_box_style(&state_ref, &cache.borrow());
+    window.set_textbox_font_label(font_name(font.as_deref()));
     let swatches: Vec<slint::Color> = LINE_PALETTE
         .iter()
         .map(|color| slint::Color::from_rgb_u8(color.r, color.g, color.b))
@@ -3111,9 +3195,30 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     let cache_size = cache.clone();
     window.on_textbox_size_step(move |steps| {
         let Some(window) = weak.upgrade() else { return };
-        let (size, _) = text_box_style(&state_size.borrow(), &cache_size.borrow());
+        let (size, ..) = text_box_style(&state_size.borrow(), &cache_size.borrow());
         let stepped = crate::markup_settings::stepped_text_size(size, steps);
-        restyle_text_box(&window, &state_size, &cache_size, Some((stepped, steps)), None);
+        let change = TextBoxChange { size: Some((stepped, steps)), ..TextBoxChange::default() };
+        restyle_text_box(&window, &state_size, &cache_size, change);
+    });
+
+    let weak = window.as_weak();
+    let state_fonts = state.clone();
+    let cache_fonts = cache.clone();
+    window.on_font_picker_requested(move || {
+        if let Some(window) = weak.upgrade() {
+            open_font_picker(&window, &state_fonts, &cache_fonts);
+        }
+    });
+
+    let weak = window.as_weak();
+    let state_font = state.clone();
+    let cache_font = cache.clone();
+    window.on_font_chosen(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        window.set_font_picker_open(false);
+        if let Ok(index) = usize::try_from(index) {
+            choose_font(&window, &state_font, &cache_font, index);
+        }
     });
 
     let weak = window.as_weak();
@@ -3121,9 +3226,20 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         let Some(window) = weak.upgrade() else { return };
         let Ok(index) = usize::try_from(index) else { return };
         if index < LINE_PALETTE.len() {
-            restyle_text_box(&window, &state, &cache, None, Some(index));
+            let change = TextBoxChange { color_index: Some(index), ..TextBoxChange::default() };
+            restyle_text_box(&window, &state, &cache, change);
         }
     });
+}
+
+/// A change made with the text controls; what is `None` stays as it is.
+#[derive(Default)]
+struct TextBoxChange {
+    /// The new size, and the steps along the listed sizes that led to it.
+    size: Option<(f64, i32)>,
+    color_index: Option<usize>,
+    /// The new font (inner `None`: Helvetica).
+    font: Option<Option<String>>,
 }
 
 /// Applies a size (`(new size, steps taken)`) and/or colour (palette index)
@@ -3137,9 +3253,9 @@ fn restyle_text_box(
     window: &AppWindow,
     state: &SharedAppState,
     cache: &SharedViewCache,
-    size: Option<(f64, i32)>,
-    color_index: Option<usize>,
+    change: TextBoxChange,
 ) {
+    let TextBoxChange { size, color_index, font } = change;
     let color = color_index.and_then(|index| LINE_PALETTE.get(index).copied());
     let change_setting = |state: &SharedAppState| {
         let mut state_ref = state.borrow_mut();
@@ -3149,6 +3265,9 @@ fn restyle_text_box(
         if let Some(index) = color_index {
             state_ref.set_text_box_color_index(index);
         }
+        if let Some(font) = &font {
+            state_ref.set_text_box_font(font.clone());
+        }
     };
 
     let typing = cache.borrow_mut().text_box_editing.as_mut().map(|draft| {
@@ -3157,6 +3276,9 @@ fn restyle_text_box(
         }
         if let Some(color) = color {
             draft.color = color;
+        }
+        if let Some(font) = &font {
+            draft.font = font.clone();
         }
         draft.replaces.is_none()
     });
@@ -3178,7 +3300,7 @@ fn restyle_text_box(
             if selected_text_box {
                 let restyled = state
                     .borrow_mut()
-                    .restyle_selected_text_box(size.map(|(new_size, _)| new_size), color);
+                    .restyle_selected_text_box(size.map(|(new_size, _)| new_size), color, font.clone());
                 if restyled {
                     // Hides a box from the file natively and redraws the
                     // pending copy in its new style.

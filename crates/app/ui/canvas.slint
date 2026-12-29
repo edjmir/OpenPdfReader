@@ -80,6 +80,7 @@ export struct FreeTextBox {
     text-width: length,
     text-height: length,
     lines: [string],
+    font: string,
     font-size: length,
     leading: length,
     padding: length,
@@ -183,6 +184,7 @@ export component PageCanvas inherits Rectangle {
     in property <length> textbox-y;
     in property <length> textbox-width;
     in property <length> textbox-height;
+    in property <string> textbox-font: "Helvetica";
     in property <length> textbox-font-size: 12px;
     in property <length> textbox-padding: 2px;
     in property <color> textbox-color: black;
@@ -463,7 +465,7 @@ export component PageCanvas inherits Rectangle {
                     y: b.padding + index * b.leading;
                     height: b.leading;
                     text: line;
-                    font-family: "Helvetica";
+                    font-family: b.font;
                     font-size: b.font-size;
                     color: b.color;
                     vertical-alignment: center;
@@ -521,7 +523,7 @@ export component PageCanvas inherits Rectangle {
                 y: root.textbox-padding;
                 width: parent.width - 2 * root.textbox-padding;
                 text <=> root.textbox-text;
-                font-family: "Helvetica";
+                font-family: root.textbox-font;
                 font-size: root.textbox-font-size;
                 color: root.textbox-color;
                 single-line: false;

@@ -115,6 +115,7 @@ const DEFAULT_TEXT_COLOR: Rgb = LINE_PALETTE[3];
 
 const TEXT_SIZE_KEY: &str = "textbox-size";
 const TEXT_COLOR_KEY: &str = "textbox-color";
+const TEXT_FONT_KEY: &str = "textbox-font";
 
 /// The markup tool's settings. Invariant: each kind's colour is always one
 /// of its [`palette`].
@@ -127,6 +128,9 @@ pub struct MarkupSettings {
     text_size: u32,
     /// Colour of new text boxes, one of [`LINE_PALETTE`].
     text_color: Rgb,
+    /// Font family of new text boxes; `None` is the built-in Helvetica. Kept
+    /// even while that font is not installed.
+    text_font: Option<String>,
     /// `None` (tests): in-memory only.
     storage: Option<PathBuf>,
 }
@@ -140,6 +144,7 @@ impl Default for MarkupSettings {
             colors: MARKUP_KINDS.map(default_color),
             text_size: DEFAULT_TEXT_SIZE,
             text_color: DEFAULT_TEXT_COLOR,
+            text_font: None,
             storage: None,
         }
     }
@@ -186,6 +191,10 @@ impl MarkupSettings {
                 if let Some(color) = Rgb::from_hex(value).filter(|color| LINE_PALETTE.contains(color)) {
                     settings.text_color = color;
                 }
+                continue;
+            }
+            if key == TEXT_FONT_KEY {
+                settings.text_font = (!value.is_empty()).then(|| value.to_owned());
                 continue;
             }
             for kind in MARKUP_KINDS {
@@ -274,6 +283,20 @@ impl MarkupSettings {
         self.save()
     }
 
+    /// Font family new text boxes are written in (`None`: Helvetica).
+    pub fn text_font(&self) -> Option<&str> {
+        self.text_font.as_deref()
+    }
+
+    /// Picks the text font and persists it.
+    pub fn set_text_font(&mut self, font: Option<String>) -> io::Result<()> {
+        if font == self.text_font {
+            return Ok(());
+        }
+        self.text_font = font;
+        self.save()
+    }
+
     fn save(&self) -> io::Result<()> {
         let Some(storage) = &self.storage else {
             return Ok(()); // in-memory only
@@ -291,6 +314,9 @@ impl MarkupSettings {
         }
         contents.push_str(&format!("{TEXT_SIZE_KEY}\t{}\n", self.text_size));
         contents.push_str(&format!("{TEXT_COLOR_KEY}\t{}\n", self.text_color.to_hex()));
+        if let Some(font) = &self.text_font {
+            contents.push_str(&format!("{TEXT_FONT_KEY}\t{font}\n"));
+        }
         // Atomic replace: never leave half-written settings behind.
         let temp = storage.with_extension("tmp");
         fs::write(&temp, contents)?;
@@ -429,6 +455,20 @@ mod tests {
         let settings = MarkupSettings::load_from(storage.clone());
         assert_eq!(settings.color(HIGHLIGHT), HIGHLIGHT_PALETTE[2]);
         assert_eq!(settings.kind(), HIGHLIGHT);
+        fs::remove_file(storage).unwrap();
+    }
+
+    #[test]
+    fn the_text_font_persists_and_helvetica_is_the_default() {
+        let storage = std::env::temp_dir()
+            .join(format!("openpdfreader-text-font-{}", std::process::id()));
+        let _ = fs::remove_file(&storage);
+        let mut settings = MarkupSettings::load_from(storage.clone());
+        assert_eq!(settings.text_font(), None);
+        settings.set_text_font(Some("Open Sans".to_owned())).unwrap();
+        assert_eq!(MarkupSettings::load_from(storage.clone()).text_font(), Some("Open Sans"));
+        settings.set_text_font(None).unwrap();
+        assert_eq!(MarkupSettings::load_from(storage.clone()).text_font(), None);
         fs::remove_file(storage).unwrap();
     }
 }

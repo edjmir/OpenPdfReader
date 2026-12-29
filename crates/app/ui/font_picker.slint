@@ -1,0 +1,87 @@
+// The font list of the text controls. Drawn inside the window rather than as
+// a popup, and without anything that takes the keyboard: the text box being
+// typed commits as soon as its input loses the focus, and choosing a font
+// must not end the typing.
+
+import { ListView } from "std-widgets.slint";
+
+export component FontPicker inherits Rectangle {
+    // Every family; the first is the built-in one.
+    in property <[string]> fonts;
+    in property <int> current-index;
+    // Where the button that opened it is.
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    callback chosen(int);
+    callback closed();
+
+    property <length> row-height: 30px;
+
+    // A click anywhere else closes the list, and does nothing more.
+    TouchArea {
+        clicked => { root.closed(); }
+        scroll-event(event) => { return accept; }
+    }
+
+    Rectangle {
+        x: min(root.anchor-x, root.width - self.width - 8px);
+        y: root.anchor-y;
+        width: 320px;
+        height: min(420px, root.height - self.y - 8px, root.fonts.length * root.row-height + 12px);
+        background: #383838;
+        border-width: 1px;
+        border-color: #555555;
+        border-radius: 4px;
+
+        TouchArea {}
+
+        list := ListView {
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
+            height: parent.height - 12px;
+            // Opens with the current font in sight.
+            init => {
+                self.viewport-y = -max(0px, min(
+                    root.current-index * root.row-height - self.height / 2,
+                    root.fonts.length * root.row-height - self.height));
+            }
+
+            for font[index] in root.fonts: Rectangle {
+                height: root.row-height;
+                background: touch.has-hover ? #4b4b4b
+                    : (index == root.current-index ? #2f5f8f : transparent);
+                border-radius: 3px;
+                accessible-role: button;
+                accessible-label: font;
+                accessible-action-default => { root.chosen(index); }
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    // The name in the interface font: symbol fonts could not
+                    // spell theirs.
+                    Text {
+                        text: font;
+                        color: #e8e8e8;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: "Abc 123";
+                        font-family: font;
+                        font-size: 15px;
+                        color: #c8c8c8;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                }
+                touch := TouchArea {
+                    clicked => { root.chosen(index); }
+                }
+            }
+        }
+    }
+}

@@ -405,6 +405,9 @@ pub struct FreeText {
     pub rect: PageRect,
     /// What the box says; `\n` starts a new line, long lines wrap.
     pub text: String,
+    /// The installed font family it is written in; `None` is the built-in
+    /// Helvetica.
+    pub font: Option<String>,
     /// Font size in points.
     pub font_size: f64,
     pub color: Rgb,
@@ -471,6 +474,8 @@ pub enum AnnotationKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FreeTextContent {
     pub text: String,
+    /// As in [`FreeText::font`]: `None` when the annotation names no family.
+    pub font: Option<String>,
     pub font_size: f64,
     pub color: Rgb,
     /// Extra clockwise turn of the text relative to the stored page, as in

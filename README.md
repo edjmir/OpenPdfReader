@@ -28,7 +28,8 @@ printing.
 - **Signature stamps**: keep pictures of your signature and place them on any
   page (a picture, not a digital signature).
 - **Annotate**: highlight, underline and strike through text in your choice of
-  colours; type text boxes straight onto a page; select, recolour, move,
+  colours; type text boxes straight onto a page, in any
+  installed TrueType font; select, recolour, move,
   re-edit and delete annotations — all saved into the file.
 - **Organize pages**: reorder, delete, extract, rotate, and merge PDFs — with a
   PDF-Arranger-style multi-select grid.

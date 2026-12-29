@@ -147,6 +147,9 @@ fn free_text_content(
         .unwrap_or_default()
         .replace("\r\n", "\n")
         .replace('\r', "\n");
+    let font = string_at(b"DS")
+        .map(crate::forms::decode_pdf_string)
+        .and_then(|style| style_font_family(&style));
     let (font_size, color) = string_at(b"DA")
         .map(parse_default_appearance)
         .unwrap_or((DEFAULT_FREE_TEXT_SIZE, Rgb::new(0, 0, 0)));
@@ -177,10 +180,22 @@ fn free_text_content(
 
     FreeTextContent {
         text,
+        font,
         font_size,
         color,
         rotation,
     }
+}
+
+/// The family a `/DS` style string (`font-family:'Open Sans'; …`) asks for
+/// first; `None` when it names none, or Helvetica, the built-in one.
+fn style_font_family(style: &str) -> Option<String> {
+    let value = style.split(';').find_map(|declaration| {
+        let (property, value) = declaration.split_once(':')?;
+        property.trim().eq_ignore_ascii_case("font-family").then_some(value)
+    })?;
+    let family = value.split(',').next()?.trim().trim_matches(['\'', '"']).trim();
+    (!family.is_empty() && !family.eq_ignore_ascii_case("Helvetica")).then(|| family.to_owned())
 }
 
 /// Font size and fill colour out of a `/DA` string such as

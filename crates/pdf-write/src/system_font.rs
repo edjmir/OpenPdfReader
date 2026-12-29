@@ -21,7 +21,8 @@
 //! when their OS/2 fsType forbids embedding, or when they are secondary
 //! faces of a collection.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// FontDescriptor flag bits (PDF 32000, table 123).
@@ -98,6 +99,23 @@ pub(crate) fn advance(font: &SystemFont, glyph: u16) -> i64 {
     face.glyph_hor_advance(ttf_parser::GlyphId(glyph))
         .map(|advance| i64::from(advance) * PDF_GLYPH_UNITS / i64::from(units))
         .unwrap_or(0)
+}
+
+/// The advance (thousandths of an em) of each of `characters` the face has
+/// a real glyph for; the others are left out.
+pub(crate) fn advances(font: &SystemFont, characters: &[char]) -> HashMap<char, f64> {
+    let Some(face) = font.face() else {
+        return HashMap::new();
+    };
+    let units = f64::from(face.units_per_em());
+    characters
+        .iter()
+        .filter_map(|&character| {
+            let glyph = face.glyph_index(character).filter(|glyph| glyph.0 != 0)?;
+            let advance = f64::from(face.glyph_hor_advance(glyph).unwrap_or(0));
+            Some((character, advance * PDF_GLYPH_UNITS as f64 / units))
+        })
+        .collect()
 }
 
 /// Resolves `base_font` (a PDF `/BaseFont` value, subset prefix included) to
@@ -188,13 +206,23 @@ fn fc_match(pattern: &str) -> Option<FcCandidate> {
     })
 }
 
-/// Reads and validates the candidate's font file; computes the embedding
-/// metadata. `None` when the font cannot be embedded safely.
+/// Loads the candidate, unless it is a secondary face of a .ttc —
+/// `/FontFile2` wants one font.
 fn load_and_validate(candidate: &FcCandidate) -> Option<SystemFont> {
     if candidate.index != "0" {
-        return None; // secondary face of a .ttc — /FontFile2 wants one font
+        return None;
     }
-    let bytes = std::fs::read(&candidate.file).ok()?;
+    if candidate.postscript_name.is_empty() {
+        let name = format!("{}{}", normalize(&candidate.family), normalize(&candidate.style));
+        return load_file(&candidate.file, &name);
+    }
+    load_file(&candidate.file, &candidate.postscript_name)
+}
+
+/// Reads and validates a font file; computes the embedding metadata. `None`
+/// when the font cannot be embedded safely.
+pub(crate) fn load_file(path: &Path, postscript_name: &str) -> Option<SystemFont> {
+    let bytes = std::fs::read(path).ok()?;
     let face = ttf_parser::Face::parse(&bytes, 0).ok()?;
 
     // CFF outlines (.otf) are rejected: /FontFile2 requires TrueType.
@@ -223,13 +251,9 @@ fn load_and_validate(candidate: &FcCandidate) -> Option<SystemFont> {
     }
 
     Some(SystemFont {
-        path: candidate.file.clone(),
+        path: path.to_owned(),
         index: 0,
-        postscript_name: if candidate.postscript_name.is_empty() {
-            format!("{}{}", normalize(&candidate.family), normalize(&candidate.style))
-        } else {
-            candidate.postscript_name.clone()
-        },
+        postscript_name: postscript_name.to_owned(),
         bbox: (
             scale(i64::from(bbox.x_min)),
             scale(i64::from(bbox.y_min)),

@@ -11,6 +11,7 @@ import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, Mark
 import { Sidebar, OutlineRow } from "sidebar.slint";
 import { OrganizerGrid, GridCell } from "organizer.slint";
 import { StampLibrary, StampRow } from "stamp_library.slint";
+import { FontPicker } from "font_picker.slint";
 
 // One digital signature, precomputed by Rust for the signatures panel.
 export struct SignatureRow {
@@ -287,6 +288,16 @@ export component AppWindow inherits Window {
     in property <[color]> textbox-palette: [];
     in property <int> textbox-color-index: 0;
     callback textbox-size-step(int);
+    in property <string> textbox-font: "Helvetica";
+    in property <string> textbox-font-label;
+    // The font list (first entry: the built-in font).
+    in-out property <bool> font-picker-open: false;
+    property <length> font-picker-x;
+    property <length> font-picker-y;
+    in property <[string]> font-names: [];
+    in property <int> font-index;
+    callback font-picker-requested();
+    callback font-chosen(int);
     callback textbox-color-selected(int);
     // A markup kind button was clicked (see `markup-kind`).
     callback markup-kind-selected(int);
@@ -774,6 +785,10 @@ export component AppWindow inherits Window {
                 }
                 return accept;
             }
+            if (root.font-picker-open && event.text == Key.Escape) {
+                root.font-picker-open = false;
+                return accept;
+            }
             // Ctrl+arrows rotate; checked before the plain-arrow navigation.
             if (event.text == Key.RightArrow && event.modifiers.control) {
                 root.rotate-clockwise-requested();
@@ -937,6 +952,12 @@ export component AppWindow inherits Window {
                 annotation-color-selected(index) => { root.annotation-color-selected(index); }
                 annotation-edit-clicked => { root.annotation-edit-requested(); }
                 textbox-size-label: root.textbox-size-label;
+                textbox-font-label: root.textbox-font-label;
+                font-picker-requested(x, y) => {
+                    root.font-picker-x = x;
+                    root.font-picker-y = y;
+                    root.font-picker-requested();
+                }
                 textbox-editing: root.textbox-editing;
                 textbox-palette: root.textbox-palette;
                 textbox-color-index: root.textbox-color-index;
@@ -1035,6 +1056,7 @@ export component AppWindow inherits Window {
                         textbox-y: root.textbox-y;
                         textbox-width: root.textbox-width;
                         textbox-height: root.textbox-height;
+                        textbox-font: root.textbox-font;
                         textbox-font-size: root.textbox-font-size;
                         textbox-padding: root.textbox-padding;
                         textbox-color: root.textbox-color;
@@ -1508,6 +1530,18 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+        }
+
+        if root.font-picker-open: FontPicker {
+            width: 100%;
+            height: 100%;
+            fonts: root.font-names;
+            current-index: root.font-index;
+            // Window coordinates, less where this container starts.
+            anchor-x: root.font-picker-x - self.absolute-position.x;
+            anchor-y: root.font-picker-y - self.absolute-position.y;
+            chosen(index) => { root.font-chosen(index); }
+            closed => { root.font-picker-open = false; }
         }
 
         if root.stamps-prompt: StampLibrary {

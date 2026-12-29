@@ -57,8 +57,10 @@ component QuietButton inherits Rectangle {
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
     Text {
+        width: parent.width - 8px;
         text: root.text;
         color: #e8e8e8;
+        overflow: elide;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -128,6 +130,9 @@ export component ToolBar inherits Rectangle {
     in property <[color]> textbox-palette: [];
     in property <int> textbox-color-index: 0;
     callback textbox-size-step(int);
+    in property <string> textbox-font-label;
+    // Asks for the font list, below the button (window coordinates).
+    callback font-picker-requested(length, length);
     callback textbox-color-selected(int);
     // Whether an annotation is selected (shows "Delete annotation").
     in property <bool> annotation-selected: false;
@@ -560,7 +565,16 @@ export component ToolBar inherits Rectangle {
                 clicked => { root.markup-color-selected(index); }
             }
 
-            // The text controls: size stepper, then the colour.
+            // The text controls: font, size stepper, then the colour.
+            if root.text-controls: font-button := QuietButton {
+                width: 150px;
+                text: root.textbox-font-label + " ▾";
+                clicked => {
+                    root.font-picker-requested(
+                        self.absolute-position.x, self.absolute-position.y + self.height + 4px);
+                }
+            }
+
             if root.text-controls: QuietButton {
                 text: "A−";
                 clicked => { root.textbox-size-step(-1); }

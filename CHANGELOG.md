@@ -19,6 +19,10 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Search options (the "Aa" button beside the search field): match case, whole
   words, and ignore accents ("pagina" also finds "página"). Remembered
   between sessions.
+- Text boxes can be written in any installed TrueType font, picked from a list
+  beside the text size. With a font that has them, Greek, Cyrillic, Chinese,
+  Japanese and other characters can be written too. Not yet: scripts such as
+  Arabic, Hebrew or Hindi.
 - Signature stamps (Tools menu): a library for pictures of your signature
   (add, rename, remove), stored only on your computer, and a Stamp tool that
   places one on any page: click, or drag to choose the size. A placed

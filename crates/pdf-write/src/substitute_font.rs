@@ -29,6 +29,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use subsetter::GlyphRemapper;
@@ -63,7 +64,7 @@ pub(crate) struct Substitute {
 /// An embedded, subsetted system font: Type0/Identity-H, text written as
 /// 2-byte remapped glyph ids.
 struct SystemEntry {
-    font: SystemFont,
+    font: Arc<SystemFont>,
     /// Grown by every edit that uses this font; `remap` is idempotent, so
     /// ids handed to an earlier edit never move.
     remapper: GlyphRemapper,
@@ -136,13 +137,31 @@ impl SubstituteFonts {
     ) -> Option<Substitute> {
         let base_font = base_font?;
         let index = self.system_entry(document, base_font)?;
+        self.encode(index, replacement)
+    }
+
+    /// `text` drawn in an already loaded font — the typeface a text box was
+    /// given. `None` when it lacks a glyph for some character.
+    pub(crate) fn draw(
+        &mut self,
+        document: &mut Document,
+        font: &Arc<SystemFont>,
+        text: &str,
+    ) -> Option<Substitute> {
+        let index = self.entry_of(document, font.clone());
+        self.encode(index, text)
+    }
+
+    /// Writes `text` as glyph ids of the system font at `index`, which will
+    /// be embedded with (at least) those glyphs.
+    fn encode(&mut self, index: usize, text: &str) -> Option<Substitute> {
         let Entry::System(entry) = &mut self.entries[index] else {
             return None;
         };
 
         // Every character must have a real glyph, or we would draw .notdef
         // boxes — base-14 is the better answer then.
-        let glyphs = system_font::glyph_ids(&entry.font, replacement)?;
+        let glyphs = system_font::glyph_ids(&entry.font, text)?;
         let mut text = Vec::with_capacity(glyphs.len() * 2);
         for (ch, old_gid) in glyphs {
             let new_gid = entry.remapper.remap(old_gid);
@@ -167,31 +186,34 @@ impl SubstituteFonts {
         // One fc-match spawn and one file read per distinct /BaseFont, miss
         // or hit — the previous code did both on *every* edit.
         let found = system_font::find_system_font(base_font);
-        let index = found.map(|font| {
-            let identity = font.identity();
-            // Two /BaseFont names can resolve to the same file; share it.
-            if let Some(&existing) = self.by_file.get(&identity) {
-                return existing;
-            }
-            let ids = self.reserve(document, 5);
-            let resource = resource_name(&format!("{}\0{}", identity.0.display(), identity.1));
-            let index = self.entries.len();
-            self.entries.push(Entry::System(Box::new(SystemEntry {
-                font,
-                remapper: GlyphRemapper::new(),
-                unicode: BTreeMap::new(),
-                type0_id: ids[0],
-                cid_font_id: ids[1],
-                descriptor_id: ids[2],
-                font_file_id: ids[3],
-                to_unicode_id: ids[4],
-                resource,
-            })));
-            self.own.insert(ids[0]);
-            self.by_file.insert(identity, index);
-            index
-        });
+        let index = found.map(|font| self.entry_of(document, Arc::new(font)));
         self.resolved.insert(base_font.to_owned(), index);
+        index
+    }
+
+    /// Index of the entry for `font`, reserving its objects on first sight.
+    /// The same file is shared however it was asked for.
+    fn entry_of(&mut self, document: &mut Document, font: Arc<SystemFont>) -> usize {
+        let identity = font.identity();
+        if let Some(&existing) = self.by_file.get(&identity) {
+            return existing;
+        }
+        let ids = self.reserve(document, 5);
+        let resource = resource_name(&format!("{}\0{}", identity.0.display(), identity.1));
+        let index = self.entries.len();
+        self.entries.push(Entry::System(Box::new(SystemEntry {
+            font,
+            remapper: GlyphRemapper::new(),
+            unicode: BTreeMap::new(),
+            type0_id: ids[0],
+            cid_font_id: ids[1],
+            descriptor_id: ids[2],
+            font_file_id: ids[3],
+            to_unicode_id: ids[4],
+            resource,
+        })));
+        self.own.insert(ids[0]);
+        self.by_file.insert(identity, index);
         index
     }
 

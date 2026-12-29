@@ -17,14 +17,14 @@ mod rotation;
 mod substitute_font;
 mod system_font;
 mod text_edit;
+mod text_face;
 mod text_layer;
 
 pub use encrypt::{save_encrypted, Encryption, Permissions};
 pub use annotations::list_annotations;
 pub use forms::list_fields;
-pub use free_text::{
-    free_text_height, free_text_leading, free_text_supported, wrap_free_text, FREE_TEXT_PADDING,
-};
+pub use free_text::FREE_TEXT_PADDING;
+pub use text_face::{installed_fonts, InstalledFont, TextFace};
 pub use images::list_images;
 pub use text_edit::{
     can_replace_text, check_text_edit, normalize_tounicode_streams, TextEditability,

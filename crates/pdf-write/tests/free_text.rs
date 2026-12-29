@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use lopdf::Document;
 use pdf_core::{FreeText, PageRect, PageRotation, PdfDocument, RenderedPage, Rgb, Rotation};
 use pdf_render::PopplerDocument;
-use pdf_write::{save_with_edits, Edits, WriteError};
+use pdf_write::{installed_fonts, list_annotations, save_with_edits, Edits, TextFace, WriteError};
 
 fn corpus(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -27,6 +27,7 @@ fn sample(text: &str) -> FreeText {
         page: 0,
         rect: PageRect { x: 100.0, y: 60.0, width: 90.0, height: 30.0 },
         text: text.to_owned(),
+        font: None,
         font_size: 10.0,
         color: RED,
         rotation: Rotation::R0,
@@ -157,7 +158,7 @@ fn long_text_wraps_onto_several_lines_inside_the_box() {
     free_text.rect.height = 38.0;
     let rect = free_text.rect;
     // The layout the app previews is the layout that is written.
-    let lines = pdf_write::wrap_free_text(&free_text.text, free_text.font_size, rect.width);
+    let lines = TextFace::helvetica().wrap(&free_text.text, free_text.font_size, rect.width);
     assert_eq!(lines, ["Hello Hello Hello", "Hello Hello Hello"]);
     save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![free_text], ..Edits::default() }).unwrap();
 
@@ -208,6 +209,7 @@ fn the_text_reads_upright_on_a_turned_page_and_in_a_turned_view() {
                 height: (ay - by).abs(),
             },
             text: "Hello".to_owned(),
+            font: None,
             font_size: 10.0,
             color: RED,
             rotation: view,
@@ -242,5 +244,114 @@ fn text_the_box_cannot_draw_fails_and_leaves_no_target_behind() {
     out_of_bounds.page = 9;
     let result = save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![out_of_bounds], ..Edits::default() });
     assert!(matches!(result, Err(WriteError::PageOutOfBounds(9))));
+    assert!(!target.exists());
+}
+
+/// Greek, Cyrillic and accents: only an installed font can draw all of it.
+const FOREIGN: &str = "Ωμέγα Жук ñ";
+
+/// Installed families that can draw [`FOREIGN`]; tests needing one skip on a
+/// machine without them.
+fn fonts_for_foreign_text() -> Vec<String> {
+    let fonts: Vec<String> = installed_fonts()
+        .iter()
+        .filter(|font| TextFace::load(font).is_some_and(|face| face.supports(FOREIGN)))
+        .map(|font| font.family.clone())
+        .take(3)
+        .collect();
+    if fonts.len() < 2 {
+        eprintln!("skipped: fewer than two suitable fonts installed");
+    }
+    fonts
+}
+
+#[test]
+fn a_box_in_an_installed_font_draws_text_helvetica_cannot() {
+    let Some(family) = fonts_for_foreign_text().into_iter().next() else { return };
+    let target = temp_target("installed");
+    let _ = std::fs::remove_file(&target);
+    let free_text = FreeText { font: Some(family.clone()), ..sample(FOREIGN) };
+    save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![free_text.clone()], ..Edits::default() })
+        .unwrap();
+
+    // Real glyphs, inside the box: a blank or .notdef font would not span it.
+    let (x0, y0, x1, y1) = red_ink(&render(&target, 4.0), 4.0).unwrap();
+    assert!(x0 >= 100.0 && x1 <= 190.0 && y0 >= 60.0 && y1 <= 90.0, "{x0} {y0} {x1} {y1}");
+    assert!(x1 - x0 > 30.0, "{x0}..{x1}");
+
+    // The font is a compressed subset, not the whole file.
+    let size = std::fs::metadata(&target).unwrap().len();
+    let plain = std::fs::metadata(corpus("text.pdf")).unwrap().len();
+    assert!(size - plain < 40_000, "grew by {} bytes", size - plain);
+
+    // Read back, it says and looks the same — and written again it renders
+    // pixel for pixel alike, so moving it later changes nothing.
+    let listed = list_annotations(&target, None).unwrap();
+    let content = listed[0].free_text.clone().unwrap();
+    assert_eq!((content.text.as_str(), content.font.as_deref()), (FOREIGN, Some(family.as_str())));
+    let again = temp_target("installed-again");
+    let _ = std::fs::remove_file(&again);
+    let rewritten = FreeText {
+        text: content.text,
+        font: content.font,
+        font_size: content.font_size,
+        color: content.color,
+        ..free_text
+    };
+    let edits = Edits {
+        deleted_annotations: vec![listed[0].id],
+        free_texts: vec![rewritten],
+        ..Edits::default()
+    };
+    save_with_edits(&target, &again, &edits).unwrap();
+    assert_eq!(render(&target, 2.0).pixels, render(&again, 2.0).pixels);
+    std::fs::remove_file(target).unwrap();
+    std::fs::remove_file(again).unwrap();
+}
+
+#[test]
+fn each_font_is_embedded_once_and_boxes_keep_their_own() {
+    let fonts = fonts_for_foreign_text();
+    let [first, second, ..] = fonts.as_slice() else { return };
+    let target = temp_target("several-fonts");
+    let _ = std::fs::remove_file(&target);
+    let at = |y: f64, font: Option<&String>, text: &str| FreeText {
+        rect: PageRect { x: 100.0, y, width: 90.0, height: 16.0 },
+        font: font.cloned(),
+        ..sample(text)
+    };
+    let free_texts = vec![
+        at(5.0, Some(first), "Ωμέγα"),
+        at(25.0, Some(second), "Ωμέγα"),
+        at(45.0, Some(first), "Жук"),
+        at(65.0, None, "plain"),
+    ];
+    save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts, ..Edits::default() }).unwrap();
+
+    let written = Document::load(&target).unwrap();
+    let programs = written
+        .objects
+        .values()
+        .filter_map(|object| object.as_dict().ok())
+        .filter(|dictionary| dictionary.has(b"FontFile2"))
+        .count();
+    assert_eq!(programs, 2);
+    let families: Vec<Option<String>> = list_annotations(&target, None)
+        .unwrap()
+        .into_iter()
+        .filter_map(|annotation| annotation.free_text)
+        .map(|content| content.font)
+        .collect();
+    assert_eq!(families, [Some(first.clone()), Some(second.clone()), Some(first.clone()), None]);
+    std::fs::remove_file(target).unwrap();
+}
+
+#[test]
+fn a_font_that_is_not_installed_fails_the_save_instead_of_changing_the_text() {
+    let target = temp_target("no-such-font");
+    let _ = std::fs::remove_file(&target);
+    let free_text = FreeText { font: Some("No Such Family 42".to_owned()), ..sample("hello") };
+    let result = save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![free_text], ..Edits::default() });
+    assert!(matches!(result, Err(WriteError::Malformed(_))));
     assert!(!target.exists());
 }
