@@ -78,9 +78,9 @@ sudo dnf install gcc gcc-c++ make pkg-config \
 > bindgen at the resource dir explicitly (versioned path — remove that
 > workaround once clang is in).
 > Signature *validation* needs a Poppler crypto backend (NSS/GnuTLS —
-> present in the Fedora poppler-glib build). Only *generating* the signed
-> test fixture (`tests/corpus/generate_signed.sh`) needs `nss-tools`
-> (certutil/pk12util), not installed by default.
+> present in the Fedora poppler-glib build). The signed files of the corpus are
+> checked in; `tests/corpus/generate_signed.py` remakes them with `openssl` and
+> `qpdf` alone.
 
 ---
 
@@ -98,6 +98,7 @@ OpenPdfReader/
 ├── assets/
 │   └── icons/                 ← App icon; `lucide/` = interface icons (ISC, licence beside them)
 ├── docs/redesign/             ← Specification of Phase 17
+├── docs/screenshots/          ← The ones of the README (a made-up document)
 ├── docs/PACKAGING.md          ← Per-distro build + Flatpak sketch
 ├── packaging/                 ← openpdfreader.desktop
 ├── crates/
@@ -106,7 +107,7 @@ OpenPdfReader/
 │   ├── pdf-render/            ← Poppler-backed reading/rendering
 │   │   └── src/{lib.rs, document.rs, renderer.rs, memory.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
 │   ├── pdf-write/             ← lopdf/qpdf-backed manipulation
-│   │   └── src/{lib.rs, annotations.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
+│   │   └── src/{lib.rs, annotations.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, signatures.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
 │   ├── pdf-ocr/               ← Tesseract-backed recognition (leptess)
 │   │   └── src/lib.rs
 │   └── app/                   ← The Slint application
@@ -152,7 +153,7 @@ OpenPdfReader/
 │           ├── accessibility_tests.rs ← Names, states, Tab and F6 order, single keys
 │           └── error.rs       ← Unified error types (thiserror)
 └── tests/
-    ├── corpus/                ← Hand-built reference PDFs (`generate.py`) only — see "Corpus licensing"
+    ├── corpus/                ← Hand-built reference PDFs (`generate.py`, `generate_signed.py`) only — see "Corpus licensing"
     └── golden/                ← Reserved for golden render images (**empty** — see Testing)
 ```
 
@@ -474,23 +475,22 @@ lost; never claim that the app "complies" with WCAG or ISO.
 - [x] **Step 3. Search bar, Organize, error prevention** — done 2026-12-28 on
       `rediseno-ui`, see the snapshot.
 - [x] **Step 4. Keyboard and accessibility** — done 2026-12-28 on `rediseno-ui`,
-      see the snapshot; the user has yet to approve it and to try it with Orca.
+      see the snapshot; the user tried it with Orca on 2026-12-29.
 - [x] **Step 5. Texts and sharpness** — done 2026-12-29 on `rediseno-ui`, see the
-      snapshot; the user has yet to approve it, and to decide on the merge.
+      snapshot. Approved by the user the same day, with Orca, accents and a saved PDF
+      in another reader tried; then reviewed ("Final review") and merged into `main`.
 
-### After the redesign — rasterize only what is visible
-Its own task, asked for by the user on 2026-12-28, to be done once Phase 17
-ends. Today a page is rasterized whole, up to 128 megapixels, and its neighbours
-up to 32: an A0 plan stays under 1.5 GB but is stretched beyond some 300 %.
-- [ ] Rasterize the visible part of a page, plus a margin, at high zoom.
-      `render_region` / `render_into` already draw a part of a page.
-
-### After the redesign — the text of the document without a mouse or a screen
-Asked for by the user on 2026-12-29, as projects of their own.
-- [ ] **A caret to select text with the keyboard** in the document. Today only a
+### After the redesign — the next projects
+In this order, set by the user on 2026-12-29. Each is a project of its own.
+- [ ] **a. Text of the document readable with Orca**, starting with one accessible
+      element per line. Pages are pictures today.
+- [ ] **b. A caret to select text with the keyboard** in the document. Today only a
       search match can be marked without a mouse.
-- [ ] **Text of the document readable with Orca**, starting with one accessible
-      element per line.
+- [ ] **c. Rasterize only what is visible** of a page, plus a margin, at high zoom.
+      Today a page is rasterized whole, up to 128 megapixels, and its neighbours up
+      to 32: an A0 plan stays under 1.5 GB but is stretched beyond some 300 %.
+      `render_region` / `render_into` already draw a part of a page.
+- [ ] **d. Try Windows and macOS.** Neither has been built or tested.
 
 ### Phase 14 — Advanced search
 Asked for by the user on 2026-12-28; the scope below is a proposal, to be
@@ -569,8 +569,9 @@ text boxes and recolour markup) done 2026-11-16 — **Phase 10 is complete.
 Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
 **Phase 12 (signature stamps) was completed on 2026-12-28.**
-**Phase 13 (text box typography) was completed the same day.** Now in **Phase 17
-(interface redesign, urgent): all steps done on `rediseno-ui`, waiting for the user's review and merge**, then Phase 14
+**Phase 13 (text box typography) was completed the same day.** **Phase 17
+(interface redesign) was completed and approved on 2026-12-29.** Next, the list
+"After the redesign", in its order; then Phase 14
 (advanced search), Phase 15 (custom markup colours) and Phase 16 (usability). None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
@@ -1210,16 +1211,10 @@ detail, kind}` — kind 0/1/2 = valid(green)/warning(amber)/error(red);
 "valid signature but untrusted/self-signed cert" is the amber middle
 case, digest-mismatch/invalid are red. A toolbar **"🔏 Signatures (N)"**
 button (only when `has-signatures`) opens a read-only modal listing them;
-`refresh_signatures` runs in `install_document`. Test fixture:
-`tests/corpus/generate_signed.sh` (self-signed cert via openssl + NSS db +
-`pdfsig -add-signature`) makes `signed.pdf` — **needs `nss-tools`
-(`certutil`/`pk12util`), not installed here**, so it is not committed yet;
-the integration test (`signed.pdf` → signature Valid, certificate
-Unknown/UntrustedIssuer) skips until the fixture exists. The no-signature
-path is pinned against the plain corpus.
+`refresh_signatures` runs in `install_document`. The wording, the coverage and the
+fixtures are of 2026-12-29: see "Final review".
 **Phase 6 complete** except **creating** signatures (deferred by roadmap).
-Still open: register a Forgejo Runner to get CI green (its apt list needs
-`libnss3-tools` too if the signed fixture is generated in CI);
+Still open: register a Forgejo Runner to get CI green;
 Windows/macOS CI jobs.
 **Form filling / AcroForm** (done — first Phase 7 item): fill text,
 checkbox and choice fields and save a filled copy. **Both reading and
@@ -2469,8 +2464,8 @@ has corners only and keeps its proportions, opposite corner fixed. The gesture
 is `TextBoxMove` with a `handle`, worked out in `frame`: the view the box's text
 reads upright in, so it is right on a page turned since. `hover-kind` 4–7 are
 the handle cursors. One undo step per drag. Limits: a stamp already in the file,
-or a text box that cannot be rewritten here, has no handles; a text box has no
-way yet to be resized from the keyboard. Checked with simulated drags: new and
+or a text box that cannot be rewritten here, has no handles; (from the keyboard:
+see "Final review"). Checked with simulated drags: new and
 saved boxes, turned page, stamps, undo, save.
 **Visual base** (2026-12-28 — Phase 17, step 1; positions unchanged, that is
 step 2). **Rules, enforced by `crates/app/tests/interface.rs`:** literal colours
@@ -2600,6 +2595,25 @@ fit in 900×480.
 Poppler draws, with both `winit-femtovg` and `winit-software`.
 *Checking on screen*: only one window at a time has the system's focus, so simulated
 keys need a `WindowActiveChanged(true)` first when several run at once.
+
+**Final review** (2026-12-29 — Phase 17, before the merge).
+*Digital signatures*: `pdf_write::signature_coverage` says how much of the file each
+signature covers: `WholeFile` only if its `/ByteRange` leaves out nothing but its own
+`/Contents` (Poppler's `pdfsig` accepts more: `signed_gap.pdf`). Without that, "The
+document has not changed" is not said. **None is shown green**: whether a certificate
+was revoked can only be asked over the Internet (OCSP), which is off; turning it on is
+the user's decision, because it tells the issuer who opens the file. `texts.rs` puts
+the warning first. Poppler crashes when two threads validate at once, hence the lock
+in `pdf-render/signatures.rs`.
+*Typing*: Undo and Redo of the bar are the ones of the box being typed
+(`textbox-can-undo` / `-redo`); any change empties what could be redone.
+*Alt+Shift+arrows* resize what is selected (`resize_selected`), 8 pt at a time, by its
+right or bottom edge as seen.
+*Menu*: `letters` of a `MenuRow` are its single keys, shown after the shortcut.
+*Protect*: `LabeledField` keeps its name above. The permissions password is the
+owner's (`asked_encryption`, checked with qpdf). **Known gap: the protected copy
+leaves out filled forms, replaced text and replaced images that are not saved yet.**
+*The page does not jump* is now a test, at the start, middle and end.
 
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a

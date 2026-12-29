@@ -265,7 +265,7 @@ El foco y el estado activo deben distinguirse entre sí.
 | Text | Texto |
 | Image | Imagen |
 | Stamp | Sello |
-| Bookmarks / Bookmark this page | Marcadores / Marcar esta página |
+| Bookmarks / Add bookmark | Marcadores / Agregar marcador |
 | Contents | Índice |
 | Organize pages | Organizar páginas |
 
@@ -315,7 +315,7 @@ En todas: `cargo build`, `cargo clippy -- -D warnings` y las pruebas pasan sin a
 - [x] Abrir, navegar, buscar, marcar, reordenar y guardar sin ratón.
 - [x] Foco siempre visible en ambos temas.
 - [x] Preferencia para desactivar atajos de una tecla.
-- [ ] Orca (Linux) lee nombre, función y estado de cada control. Los tres se declaran y se comprueban en pruebas automáticas; falta la prueba con Orca, que hará el usuario.
+- [x] Orca (Linux) lee nombre, función y estado de cada control. Los tres se declaran y se comprueban en pruebas automáticas; el usuario lo probó con Orca (29 de diciembre de 2026).
 
 **Fase 5. Textos y nitidez.**
 - [x] Interfaz completa en español e inglés, sin cadenas fuera de `@tr()`.
@@ -392,6 +392,20 @@ La auditoría está en `AUDITORIA.md`. Si otra sección contradice esta, manda e
 | Una tecla | "Use single-key shortcuts", activada por defecto. Incluye las letras, F P, F W, + y - |
 | Marcar sin ratón | Desde una coincidencia de búsqueda, con Mayús+F10. No hay cursor para seleccionar texto |
 | Texto del documento | Orca no puede leerlo; será un proyecto posterior al rediseño |
+
+### Aprobación de la fase 5 (29 de diciembre de 2026)
+
+El usuario aprobó la fase 5. Sus pruebas salieron bien: escribir con acentos, Orca, y un PDF guardado aquí y abierto en otro lector. Con ella termina el rediseño.
+
+### Decisiones de la revisión final (2026-12-29)
+
+| Tema | Decisión |
+|---|---|
+| Tamaño con el teclado | Alt+Mayús+flechas mueven 8 pt el borde derecho o el inferior del cuadro de texto o del sello seleccionado. Un cuadro nunca queda más bajo que su texto; un sello conserva sus proporciones. Mover y cambiar el tamaño seguidos son un solo paso de Deshacer |
+| Rehacer al escribir | Los botones Deshacer y Rehacer de la barra responden por las palabras del cuadro que se escribe. Cualquier cambio, también el de tamaño o aspecto, vacía lo que se podía rehacer |
+| Teclas sueltas en los menús | En la columna de atajos, tras una barra: `F8 / O`, `Ctrl+0 / F, P`. Desactivadas, no se muestran |
+| Proteger documento | Cada campo lleva su etiqueta encima |
+| Firmas digitales | Primero la advertencia. Ninguna firma lleva marca verde: saber si un certificado fue revocado exige consultar Internet, y el programa no lo hace. "El documento no cambió desde la firma" solo si la firma es correcta y cubre todo el archivo salvo ella misma |
 
 ### Decisiones de la fase 5 (2026-12-29)
 

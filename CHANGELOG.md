@@ -28,6 +28,7 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its parts. Closing a dialog or a menu brings the focus back to where it was.
 - Highlight, underline or strike a search match without the mouse (Shift+F10).
 - Preferences can turn off the single-key shortcuts.
+- Resize a selected text box or stamp with Alt+Shift+arrows.
 - Controls tell screen readers their name, role and state. The text of the
   document is not readable by them yet.
 - Preferences (Ctrl+,), Properties, and a list of keyboard shortcuts (Ctrl+?).
@@ -73,6 +74,11 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   selected pages.
 
 ### Changed
+- Digital signatures: the warning comes first, and a signature is never shown as
+  simply "valid". "The document has not changed" is only said when the signature
+  covers the whole file; one that leaves something out says that too.
+- Protect document: every field keeps its name in sight while you type.
+- Menus show the single keys in the column of shortcuts, and only while they are on.
 - Deleting pages offers Undo, and resetting their order asks first.
 - A file that does not open says why, by its name; one that is gone can be removed
   from the recent files there.
@@ -92,6 +98,7 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   previous query, so typing replaces it.
 
 ### Fixed
+- Redo looked available while typing a text box with nothing to bring back.
 - Highlights no longer fade the text under them before saving.
 - Changing the zoom could land on another page.
 - Pages are drawn pixel for pixel at any screen scale: uneven letter strokes at
