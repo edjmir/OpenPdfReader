@@ -758,6 +758,7 @@ export component AppWindow inherits Window {
             { id: "zoom-150", title: "150 %" },
             { id: "zoom-200", title: "200 %" },
             { id: "zoom-400", title: "400 %" },
+            { id: "zoom-600", title: "600 %" },
         ],
         [
             { id: "copy", title: "Copy", shortcut-text: "Ctrl+C" },
@@ -871,6 +872,7 @@ export component AppWindow inherits Window {
         else if (id == "zoom-150") { root.zoom-to-requested(150); }
         else if (id == "zoom-200") { root.zoom-to-requested(200); }
         else if (id == "zoom-400") { root.zoom-to-requested(400); }
+        else if (id == "zoom-600") { root.zoom-to-requested(600); }
         else if (id == "select-all-pages") { root.organizer-select-all-requested(); }
         else if (id == "find-next") { root.search-next-requested(); }
         else if (id == "find-previous") { root.search-previous-requested(); }

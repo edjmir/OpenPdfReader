@@ -26,9 +26,23 @@ use crate::text_looks::{restyled, LookChange};
 use crate::ocr_languages::OcrLanguages;
 use crate::recent::RecentFiles;
 
-/// Zoom limits and step, as factors over 100% (1.0 = one pixel per PDF point).
+/// Logical pixels per point at 100 %: 96 to the inch, 72 points to the inch.
+const ACTUAL_SIZE: f64 = 96.0 / 72.0;
+
+/// The view scale (logical pixels per PDF point) of a zoom percentage. With
+/// [`percent_of_scale`], the only place that knows what 100 % means.
+pub const fn scale_of_percent(percent: f64) -> f64 {
+    percent / 100.0 * ACTUAL_SIZE
+}
+
+/// The zoom percentage of a view scale, see [`scale_of_percent`].
+pub const fn percent_of_scale(scale: f64) -> f64 {
+    scale / ACTUAL_SIZE * 100.0
+}
+
+/// Limits of the view scale, and the step of one zoom in or out.
 pub const MIN_ZOOM: f64 = 0.1;
-pub const MAX_ZOOM: f64 = 8.0;
+pub const MAX_ZOOM: f64 = scale_of_percent(600.0);
 pub const ZOOM_STEP: f64 = 1.25;
 
 /// How the page scale is chosen. Fit modes recompute on viewport changes;
@@ -4833,6 +4847,21 @@ mod tests {
                     assert!((placement.width * pixel_ratio - raster).abs() < 1e-6);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn zoom_percentages_and_scales_convert_both_ways() {
+        // An inch of the page takes 96 logical pixels at 100 %.
+        assert!((scale_of_percent(100.0) * 72.0 - 96.0).abs() < 1e-9);
+        assert!((percent_of_scale(1.0) - 75.0).abs() < 1e-9);
+        assert!((percent_of_scale(MAX_ZOOM) - 600.0).abs() < 1e-9);
+        for percent in 1..=600 {
+            let back = percent_of_scale(scale_of_percent(f64::from(percent)));
+            assert!((back - f64::from(percent)).abs() < 1e-9, "{percent} % came back as {back}");
+        }
+        for scale in [MIN_ZOOM, 0.5, 0.93, 1.0, 1.25, 4.0, MAX_ZOOM] {
+            assert!((scale_of_percent(percent_of_scale(scale)) - scale).abs() < 1e-12);
         }
     }
 

@@ -21,7 +21,7 @@ use pdf_core::{Rotation, TextLook, TextRun};
 use crate::app::{
     fit_in_view, is_text_box_click, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout,
     PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, MAX_SEARCH_HITS,
-    ORGANIZER_CELL_WIDTH, PAGE_SPACING, raster_scale, scale_for_width,
+    ORGANIZER_CELL_WIDTH, PAGE_SPACING, percent_of_scale, raster_scale, scale_for_width, scale_of_percent,
 };
 use crate::error::AppError;
 use crate::export;
@@ -2235,7 +2235,7 @@ fn wire_zoom(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
     let cache_to = cache.clone();
     window.on_zoom_to_requested(move |percent| {
         let Some(window) = weak.upgrade() else { return };
-        state_to.borrow_mut().set_zoom_mode(ZoomMode::Manual(f64::from(percent) / 100.0));
+        state_to.borrow_mut().set_zoom_mode(ZoomMode::Manual(scale_of_percent(f64::from(percent))));
         refresh_view(&window, &state_to, &cache_to);
         scroll_to_current_page(&window, &state_to, &cache_to);
     });
@@ -6365,7 +6365,7 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
 
         window.set_document_name(document.file_name().into());
         window.set_page_count(state_ref.page_count() as i32);
-        window.set_zoom_percent((scale * 100.0).round() as i32);
+        window.set_zoom_percent(percent_of_scale(scale).round() as i32);
         // Drives the toolbar's "Save As…" enablement alongside pending
         // highlights; refresh_view is the single choke point for both
         // rotating and opening (which resets the rotation).
@@ -7368,6 +7368,25 @@ mod tests {
         assert_eq!(shown(&window), (1, 1), "deleted in the organizer");
         window.invoke_undo_requested();
         assert_eq!(window.get_page_count(), 3, "undone in the organizer");
+    }
+
+    #[test]
+    fn a_percentage_asked_for_is_the_one_shown() {
+        let (window, _state) = open_headless("text.pdf");
+        for percent in [50, 75, 100, 125, 150, 200, 400, 600] {
+            window.invoke_zoom_to_requested(percent);
+            assert_eq!(window.get_zoom_percent(), percent);
+        }
+        // A point is 96/72 pixels at 100 %, give or take the whole pixel.
+        window.invoke_zoom_to_requested(100);
+        let slot = window.get_page_slots().row_data(0).unwrap();
+        let points = crate::app::Document::open(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/text.pdf"),
+        )
+        .unwrap()
+        .page_size(0)
+        .unwrap();
+        assert!((f64::from(slot.width) - points.0 * 96.0 / 72.0).abs() <= 1.0);
     }
 
     #[test]
