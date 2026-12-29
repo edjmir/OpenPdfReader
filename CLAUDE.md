@@ -476,13 +476,17 @@ takes any `Rgb`; the limits are in the settings and the UI.
 
 ### Phase 16 — Usability and accessibility
 Asked for by the user on 2026-12-28 (single-key tools: "t" for text, "i" for
-images, "s" for stamps). The keys and the other items below are a proposal, to
-be confirmed when the phase starts.
-- [ ] **Single-key tools** — V select, H highlight, U underline, K
-      strike-through, T text box, I image, S stamp (Escape already returns to
-      Select). As `MenuItem` shortcuts gated on `document-keys`, so they show in
-      the menu and never fire while something is being typed (search, form
-      fields, the typing box, any panel). Check presentation and organizer mode.
+images, "s" for stamps). The remaining items are a proposal, to be confirmed
+when the phase starts.
+- [x] **Single-key tools** — done 2026-12-28, ahead of the phase; see the
+      snapshot.
+- [ ] **Settings, with configurable shortcuts** (user request 2026-12-28) — a
+      section called "Settings" where every shortcut, two-key sequences
+      included, can be changed, with a way to **restore the defaults** (one
+      and all). Warn about keys already in use; persist in the config dir like
+      the other settings. Needs one table of actions and keys in Rust as the
+      source for the menu, the key handler, tooltips and the shortcut list;
+      check first whether Slint can take a `keys` value built at run time.
 - [ ] **Tooltips** on the toolbar buttons, naming the action and its key.
 - [ ] **Shortcut list** — a panel with every shortcut, opened with "?" or F1.
 - [ ] **Keyboard and screen-reader pass** — reach every control without the
@@ -2336,6 +2340,28 @@ keyboard**: the typing box commits when its input loses the focus.
 Checked with simulated clicks and keys: typing survives opening the list and
 choosing. Known limits: no search field in the list; a save that also embeds a
 substitute font for a text edit does not share its subset with the boxes.
+**Single-key tools** (2026-12-28 — Phase 16, pulled forward). V / H / U / K /
+T / I / S in the Tools menu, where "Mark up text" became Highlight, Underline
+and Strike through (each sets the markup kind, then the tool). The shortcut
+itself is conditional, `shortcut: root.tool-keys ? @keys("t") : @keys()`, and
+**`enabled` is not used for it**: that greyed the entries out for the mouse
+while the search field had the focus. `tool-keys` = `document-keys` minus
+presentation, organizer and the open font list. Any new text field must be part
+of `text-editing` (or of `modal-open`), or it will lose these letters. Checked
+with simulated keys in all those states. As with the toolbar buttons, changing
+tool drops the text selection (Ctrl+H is what highlights it).
+**O, F P, F W and the dead menu** (same day). `O` (organize, both ways) and the
+two-key sequences `F P` / `F W` (fit page / width; `fit-armed`, 1.5 s) live in
+the root key handler (`letter-key`), because a `MenuItem` takes one shortcut and
+no sequences; the menu titles name them.
+**Slint trap:** a menu entry's id is renumbered whenever *any* property read by
+*any* `MenuItem` is touched, even to an equal value through a binding, and an
+open menu then ignores clicks. Opening a menu moves the focus, so **no
+`MenuItem` may read anything that depends on the focus**: `text-editing` is
+assigned, not bound, turns on with a field's focus and off only when the
+document is used again (`leave-text`); `save-ready` does the same for Save while
+a box is being typed. A relative path on the command line is made absolute in
+`main.rs`. Checked with simulated clicks and keys.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming

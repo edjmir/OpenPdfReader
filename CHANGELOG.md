@@ -23,6 +23,10 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   beside the text size. With a font that has them, Greek, Cyrillic, Chinese,
   Japanese and other characters can be written too. Not yet: scripts such as
   Arabic, Hebrew or Hindi.
+- Single-key tools: V select, H highlight, U underline, K strike through,
+  T text box, I image, S signature stamp. Also O to organize pages, F then P
+  to fit the page and F then W to fit its width. They are listed in the menus
+  and do nothing while you are typing.
 - Signature stamps (Tools menu): a library for pictures of your signature
   (add, rename, remove), stored only on your computer, and a Stamp tool that
   places one on any page: click, or drag to choose the size. A placed
@@ -33,6 +37,11 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Search from the keyboard: in the search field, Enter or Down goes to the
   next match and Shift+Enter or Up to the previous one. Ctrl+F selects the
   previous query, so typing replaces it.
+
+### Fixed
+- Menu entries did nothing when the menu was opened with the cursor in the
+  search field or in a text box.
+- A file given on the command line by a relative path did not open.
 
 ## [0.1.0] — 2026-11-15
 

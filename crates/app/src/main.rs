@@ -47,7 +47,10 @@ fn main() -> Result<(), slint::PlatformError> {
         .into(),
     );
     // The first argument, if any, is a document to open (`Exec=… %f`).
-    let initial_document = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    // Made absolute: Poppler opens documents by URI, which has no relative form.
+    let initial_document = std::env::args_os()
+        .nth(1)
+        .map(|path| std::path::absolute(&path).unwrap_or_else(|_| path.into()));
     bindings::wire(&window, state, initial_document);
     window.run()
 }

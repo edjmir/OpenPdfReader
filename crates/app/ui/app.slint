@@ -421,13 +421,90 @@ export component AppWindow inherits Window {
         || root.signatures-prompt || root.stamps-prompt || root.close-prompt;
     // Menu entries that need a document, plus the modal guard.
     property <bool> menu-ready: root.page-count > 0 && !root.modal-open;
-    // True while the user is typing in a text field. Shortcuts a text field
-    // also uses (undo, redo, copy, Home/End) are menu entries gated on this:
-    // disabled, the menu bar lets the key through to the field.
-    property <bool> text-editing: toolbar.search-focused || root.form-text-focused
+    // A text field has the keyboard focus right now.
+    property <bool> text-focused: toolbar.search-focused || root.form-text-focused
         || root.textbox-editing;
+    // True while the user is typing in a text field. Shortcuts a text field
+    // also uses (undo, redo, copy, letters) are menu entries gated on this:
+    // disabled, the menu bar lets the key through to the field.
+    //
+    // Not a binding on `text-focused`, on purpose. Opening a menu takes the
+    // focus from the field, and Slint renumbers the menu's entries whenever
+    // anything they read changes: the open menu would then hold dead entries
+    // and ignore the click. So this only turns off once the document itself
+    // is used again (`leave-text`), never because a menu opened.
+    property <bool> text-editing: false;
+    changed text-focused => {
+        if (self.text-focused) {
+            self.text-editing = true;
+        } else if (key-handler.has-focus) {
+            self.text-editing = false;
+        }
+    }
+    function leave-text() {
+        if (!root.text-focused && root.text-editing) {
+            root.text-editing = false;
+        }
+    }
+    // Whether "Save" is offered. A box being typed counts: opening the menu
+    // is what finishes it, too late to enable the entry (see above).
+    property <bool> save-ready: false;
+    changed has-unsaved-edits => { root.refresh-save-ready(); }
+    changed textbox-editing => { root.refresh-save-ready(); }
+    function refresh-save-ready() {
+        if (root.save-ready != (root.has-unsaved-edits || root.textbox-editing)) {
+            root.save-ready = root.has-unsaved-edits || root.textbox-editing;
+        }
+    }
     // A menu entry whose shortcut a text field would otherwise lose.
     property <bool> document-keys: root.menu-ready && !root.text-editing;
+    // The tools have single-letter shortcuts, so those also switch off wherever
+    // no tool can be used: presenting, organizing, or choosing a font. Only the
+    // shortcut goes: the menu entry stays clickable while a field has the focus.
+    property <bool> tool-keys: root.document-keys && !root.presentation
+        && !root.organizer && !root.font-picker-open;
+    // "F" was pressed: the next key says what to fit (P page, W width).
+    property <bool> fit-armed: false;
+    Timer {
+        interval: 1500ms;
+        running: root.fit-armed;
+        triggered => { root.fit-armed = false; }
+    }
+    // The single-letter keys that reach the key handler; true if used. The
+    // tools normally fire from the Tools menu: here they cover the first key
+    // after leaving a text field, when the menu has not caught up yet.
+    function letter-key(letter: string) -> bool {
+        if (letter == "o" && !root.presentation && !root.font-picker-open) {
+            root.organizer-toggle-requested();
+            return true;
+        }
+        if (!root.tool-keys) {
+            return false;
+        }
+        if (root.fit-armed) {
+            root.fit-armed = false;
+            if (letter == "p") {
+                root.fit-page-requested();
+                return true;
+            }
+            if (letter == "w") {
+                root.fit-width-requested();
+                return true;
+            }
+        }
+        if (letter == "f") {
+            root.fit-armed = true;
+            return true;
+        }
+        if (letter == "v") { root.tool-selected(0); return true; }
+        if (letter == "h") { root.markup-kind-selected(0); root.tool-selected(1); return true; }
+        if (letter == "u") { root.markup-kind-selected(1); root.tool-selected(1); return true; }
+        if (letter == "k") { root.markup-kind-selected(2); root.tool-selected(1); return true; }
+        if (letter == "t") { root.tool-selected(3); return true; }
+        if (letter == "i") { root.tool-selected(2); return true; }
+        if (letter == "s") { root.tool-selected(4); return true; }
+        return false;
+    }
 
     // Document-wide actions live here rather than in the toolbar: 34
     // controls in one row overflowed the window. Menu-bar shortcuts are
@@ -451,7 +528,7 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: "Save";
                 shortcut: @keys(Control + "s");
-                enabled: root.menu-ready && root.has-unsaved-edits;
+                enabled: root.menu-ready && root.save-ready;
                 activated => { root.save-requested(); }
             }
             MenuItem {
@@ -612,13 +689,13 @@ export component AppWindow inherits Window {
             }
             MenuItem {
                 // Acrobat's numbering: Ctrl+0 fits the page, Ctrl+2 its width.
-                title: "Fit page";
+                title: "Fit page (F, P)";
                 shortcut: @keys(Control + "0");
                 enabled: root.menu-ready;
                 activated => { root.fit-page-requested(); }
             }
             MenuItem {
-                title: "Fit width";
+                title: "Fit width (F, W)";
                 shortcut: @keys(Control + "2");
                 enabled: root.menu-ready;
                 activated => { root.fit-width-requested(); }
@@ -646,7 +723,7 @@ export component AppWindow inherits Window {
                 // Plain items, not `checkable`: activating one assigns its
                 // `checked`, which drops a one-way binding and leaves the
                 // mark stale. The toolbar shows which mode/tool is active.
-                title: "Organize pages";
+                title: "Organize pages (O)";
                 shortcut: @keys(F8);
                 enabled: root.menu-ready;
                 activated => { root.organizer-toggle-requested(); }
@@ -677,27 +754,45 @@ export component AppWindow inherits Window {
             title: "Tools";
             MenuItem {
                 title: "Select text";
+                shortcut: root.tool-keys ? @keys("v") : @keys();
                 enabled: root.menu-ready;
                 activated => { root.tool-selected(0); }
             }
+            MenuSeparator {}
             MenuItem {
-                title: "Mark up text";
+                title: "Highlight";
+                shortcut: root.tool-keys ? @keys("h") : @keys();
                 enabled: root.menu-ready;
-                activated => { root.tool-selected(1); }
+                activated => { root.markup-kind-selected(0); root.tool-selected(1); }
             }
             MenuItem {
+                title: "Underline";
+                shortcut: root.tool-keys ? @keys("u") : @keys();
+                enabled: root.menu-ready;
+                activated => { root.markup-kind-selected(1); root.tool-selected(1); }
+            }
+            MenuItem {
+                title: "Strike through";
+                shortcut: root.tool-keys ? @keys("k") : @keys();
+                enabled: root.menu-ready;
+                activated => { root.markup-kind-selected(2); root.tool-selected(1); }
+            }
+            MenuSeparator {}
+            MenuItem {
                 title: "Add text box";
+                shortcut: root.tool-keys ? @keys("t") : @keys();
                 enabled: root.menu-ready;
                 activated => { root.tool-selected(3); }
             }
             MenuItem {
                 title: "Pick image";
+                shortcut: root.tool-keys ? @keys("i") : @keys();
                 enabled: root.menu-ready;
                 activated => { root.tool-selected(2); }
             }
-            MenuSeparator {}
             MenuItem {
                 title: "Place a signature stamp";
+                shortcut: root.tool-keys ? @keys("s") : @keys();
                 enabled: root.menu-ready;
                 activated => { root.tool-selected(4); }
             }
@@ -733,6 +828,11 @@ export component AppWindow inherits Window {
     // keys (arrows move the cursor, letters type); only unhandled ones —
     // notably Escape — bubble up here.
     key-handler := FocusScope {
+        changed has-focus => {
+            if (self.has-focus) {
+                root.leave-text();
+            }
+        }
         key-pressed(event) => {
             // While a modal (unlock / encrypt) is up it owns the keyboard:
             // Escape cancels; anything else is rejected so the document
@@ -787,6 +887,12 @@ export component AppWindow inherits Window {
             }
             if (root.font-picker-open && event.text == Key.Escape) {
                 root.font-picker-open = false;
+                return accept;
+            }
+            root.leave-text();
+            if (!event.modifiers.control && !event.modifiers.alt
+                    && !event.modifiers.meta && !event.modifiers.shift
+                    && root.letter-key(event.text.to-lowercase())) {
                 return accept;
             }
             // Ctrl+arrows rotate; checked before the plain-arrow navigation.
@@ -1034,6 +1140,7 @@ export component AppWindow inherits Window {
                         text-tool-color: root.text-tool-color;
                         hovered(x, y) => { root.canvas-hovered(x, y); }
                         hover-left => { root.canvas-hover-left(); }
+                        pointer-moved => { root.leave-text(); }
                         link-hover-rects: root.link-hover-rects;
                         link-preview-visible: root.link-preview-visible;
                         link-preview-has-image: root.link-preview-has-image;

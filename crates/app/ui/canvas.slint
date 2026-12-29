@@ -171,6 +171,8 @@ export component PageCanvas inherits Rectangle {
     in property <color> markup-color: #ffe600;
     in property <color> text-tool-color: black;
     callback hovered(length, length);
+    // The pointer moved over the pages, whatever the tool.
+    callback pointer-moved();
     // Outline of the selected annotation (one rect per line fragment).
     in property <[SelectionRect]> annotation-selection: [];
     // Pending text boxes, and the outline of one being dragged out.
@@ -318,6 +320,7 @@ export component PageCanvas inherits Rectangle {
             }
             // Only the Select and stamp tools need to know what is under the pointer.
             changed mouse-x => {
+                root.pointer-moved();
                 if ((root.tool == 0 || root.tool == 4) && self.has-hover) {
                     root.hovered(self.mouse-x, self.mouse-y);
                 }

@@ -45,6 +45,9 @@ printing.
   of a page.
 - **Print**: through the system print dialog, with the on-screen edits applied.
 - **Undo / redo** (Ctrl+Z / Ctrl+Y) across every edit kind.
+- **Single-key tools**: V select, H highlight, U underline, K strike through,
+  T text box, I image, S signature stamp, O organize pages, F then P / F then W
+  fit page / width.
 
 The full roadmap and the architecture notes live in [CLAUDE.md](CLAUDE.md).
 
