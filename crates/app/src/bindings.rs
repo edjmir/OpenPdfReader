@@ -2090,12 +2090,25 @@ fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
     });
 
     let weak = window.as_weak();
+    let state_pick = state.clone();
+    let cache_pick = cache.clone();
+    window.on_search_match_picked(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let picked = state_pick.borrow_mut().select_current_hit();
+        if let Err(error) = picked {
+            window.notify_error(format!("Could not select the match: {error}"));
+        }
+        rebuild_selection_overlay(&window, &state_pick, &cache_pick);
+    });
+
+    let weak = window.as_weak();
     let state_next = state.clone();
     let cache_next = cache.clone();
     window.on_search_next_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         if state_next.borrow_mut().go_to_next_hit().is_some() {
             rebuild_search_highlights(&window, &state_next, &cache_next);
+            rebuild_selection_overlay(&window, &state_next, &cache_next);
             scroll_to_current_hit(&window, &state_next, &cache_next);
         }
     });
@@ -2105,6 +2118,7 @@ fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
         let Some(window) = weak.upgrade() else { return };
         if state.borrow_mut().go_to_previous_hit().is_some() {
             rebuild_search_highlights(&window, &state, &cache);
+            rebuild_selection_overlay(&window, &state, &cache);
             scroll_to_current_hit(&window, &state, &cache);
         }
     });

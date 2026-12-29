@@ -1660,6 +1660,25 @@ impl AppState {
         self.selection = None;
     }
 
+    /// Selects the text of the search match in use, so that what is done
+    /// with a selection can be done with it, without a mouse.
+    pub fn select_current_hit(&mut self) -> Result<(), AppError> {
+        let Some((page, rect)) =
+            self.search.as_ref().and_then(|search| search.hits.get(search.current)).map(|hit| (hit.page, hit.rect))
+        else {
+            return Ok(());
+        };
+        // Along the middle of the line, a little inside the ends, where the
+        // letters beside it begin.
+        let middle = rect.y + rect.height / 2.0;
+        let inside = (rect.width / 4.0).min(0.5);
+        self.update_selection(page, (rect.x + inside, middle), (rect.x + rect.width - inside, middle))?;
+        if let Some(selection) = &mut self.selection {
+            selection.rects = vec![rect];
+        }
+        Ok(())
+    }
+
     /// Turns the current selection into a pending highlight (consuming the
     /// selection) — the Select tool's Ctrl+H, whatever kind the markup tool
     /// is set to. Returns `false` when there is nothing highlightable.
@@ -2614,6 +2633,8 @@ impl AppState {
     /// Advances to the next hit, wrapping around. Returns its index.
     pub fn go_to_next_hit(&mut self) -> Option<usize> {
         let search = self.search.as_mut()?;
+        // It was the match before (see `select_current_hit`).
+        self.selection = None;
         search.current = (search.current + 1) % search.hits.len();
         Some(search.current)
     }
@@ -2621,6 +2642,7 @@ impl AppState {
     /// Goes back one hit, wrapping around. Returns its index.
     pub fn go_to_previous_hit(&mut self) -> Option<usize> {
         let search = self.search.as_mut()?;
+        self.selection = None;
         search.current = search
             .current
             .checked_sub(1)

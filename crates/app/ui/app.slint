@@ -488,6 +488,8 @@ export component AppWindow inherits Window {
     in property <SelectionRect> annotation-bounds;
     // A right click on the page: selects the annotation there, if any.
     callback context-pick(length, length);
+    // Selects the text of the match in use.
+    callback search-match-picked();
     // Pointer feedback (see `PageCanvas`): what the pointer is over, and
     // the colours the tool badge shows. `hovered` asks Rust what is there.
     in property <int> hover-kind: 0;
@@ -976,6 +978,7 @@ export component AppWindow inherits Window {
         ] },
         { title: "Searching", rows: [
             { title: "Next / previous match", shortcut-text: "Enter / Shift+Enter, ↓ / ↑" },
+            { title: "Highlight, underline or strike the match", shortcut-text: "Shift+F10" },
         ] },
         { title: "Organizing pages", rows: [
             { title: "Go from page to page", shortcut-text: "Arrows, Home, End" },
@@ -1152,6 +1155,11 @@ export component AppWindow inherits Window {
             root.show-list(6, @tr("Pages"),
                 root.grid-menu-x, root.grid-menu-y, true);
         } else {
+            // A match in use is what the menu is about, unless something is
+            // selected.
+            if (!root.selection-active && !root.annotation-selected && root.search-open && root.search-active) {
+                root.search-match-picked();
+            }
             root.show-list(root.selection-active ? 1 : (root.annotation-selected ? 2 : 3), @tr("Page"),
                 canvas.context-x, canvas.context-y, true);
         }
@@ -1987,6 +1995,10 @@ export component AppWindow inherits Window {
                         whole-words <=> root.search-whole-words;
                         ignore-accents <=> root.search-ignore-accents;
                         options-open: root.list-open(8);
+                        match-menu-requested(x, y) => {
+                            root.search-match-picked();
+                            root.show-list(1, @tr("Search match"), x, y, true);
+                        }
                         submitted(text) => { root.search-submitted(text); }
                         options-requested(x, y, by-key) => {
                             root.show-list(8, @tr("Search options"), x, y, by-key);

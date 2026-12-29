@@ -451,6 +451,34 @@ fn single_keys_do_nothing_when_turned_off_or_while_typing() {
 }
 
 #[test]
+fn a_search_match_is_marked_without_a_mouse() {
+    let screen = Screen::open(Some("text.pdf"));
+    screen.press_with(&[Key::Control], "f");
+    for letter in "hello".chars() {
+        screen.press(letter.to_string());
+    }
+    screen.press(Key::Return);
+    let hits = screen.state.borrow().search_hits().len();
+    assert!(hits > 0, "the corpus has the word");
+    screen.press_with(&[Key::Shift], Key::F10);
+    let found = |name: &str| {
+        screen.all().iter().any(|element| element.accessible_label().is_some_and(|label| label.starts_with(name)))
+    };
+    assert!(found("Highlight") && found("Underline") && found("Strikethrough"));
+    // From Copy, which the keyboard starts on, to Highlight.
+    screen.press(Key::DownArrow);
+    screen.press(Key::Return);
+    let state = screen.state.borrow();
+    assert_eq!(state.pending_markups().len(), 1);
+    let hit = &state.search_hits()[state.current_hit_index().unwrap()];
+    assert_eq!(state.pending_markups()[0].kind, pdf_core::MarkupKind::Highlight);
+    assert_eq!(state.pending_markups()[0].page, hit.page);
+    assert_eq!(state.pending_markups()[0].rects, vec![hit.rect]);
+    drop(state);
+    assert!(screen.focus().starts_with("Search"), "ready for the next match");
+}
+
+#[test]
 fn the_second_keys_of_an_action_work_too() {
     let screen = Screen::open(Some("text.pdf"));
     screen.press_with(&[Key::Control], "f");

@@ -31,6 +31,8 @@ export component SearchBar inherits Rectangle {
     // the keyboard asked.
     callback options-requested(length, length, bool);
     in property <bool> options-open;
+    // Asks for what can be done with the match in use, at that place.
+    callback match-menu-requested(length, length);
     callback cleared();
     callback previous();
     callback next();
@@ -112,6 +114,11 @@ export component SearchBar inherits Rectangle {
                 }
                 if (event.text == Key.UpArrow) {
                     root.step(false);
+                    return accept;
+                }
+                if (root.active && (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift))) {
+                    root.match-menu-requested(input.absolute-position.x,
+                        input.absolute-position.y + input.height + 8px);
                     return accept;
                 }
                 return reject;
