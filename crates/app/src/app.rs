@@ -1036,23 +1036,28 @@ impl AppState {
         self.current_page
     }
 
+    /// Pages of the pending view: the document's, less the deleted ones.
+    /// Every display position is below it.
+    pub fn page_count(&self) -> usize {
+        self.page_order.len()
+    }
+
     /// Sets the current page directly (derived from the scroll position in
-    /// continuous mode), clamped to the document. No-op without a document.
+    /// continuous mode), clamped to the pending view. No-op without a document.
     pub fn set_current_page(&mut self, index: usize) {
-        if let Some(document) = &self.document {
-            self.current_page = index.min(document.page_count().saturating_sub(1));
+        if self.document.is_some() {
+            self.current_page = index.min(self.page_count().saturating_sub(1));
         }
     }
 
     /// Advances one page. Returns `false` when already on the last page
     /// (or no document is open), so callers can skip re-rendering.
     pub fn go_to_next_page(&mut self) -> bool {
-        match &self.document {
-            Some(document) if self.current_page + 1 < document.page_count() => {
-                self.current_page += 1;
-                true
-            }
-            _ => false,
+        if self.document.is_some() && self.current_page + 1 < self.page_count() {
+            self.current_page += 1;
+            true
+        } else {
+            false
         }
     }
 
@@ -2320,7 +2325,7 @@ impl AppState {
         let mut capped = false;
         // Walked in *display order* so next/previous follow what is on
         // screen; `hit.page` stays an original index (engine space).
-        'pages: for position in 0..document.page_count() {
+        'pages: for position in 0..self.page_count() {
             let page = self.original_page(position);
             for rect in document.find_text(page, query, options)? {
                 hits.push(SearchHit { page, rect });
@@ -2436,7 +2441,7 @@ impl AppState {
             .page_rotation(current_original)
             .apply_to_size(document.page_size(current_original)?);
         if self.spread == SpreadMode::Dual {
-            if let Some(partner) = dual_partner(self.current_page, document.page_count()) {
+            if let Some(partner) = dual_partner(self.current_page, self.page_count()) {
                 let partner_original = self.original_page(partner);
                 let (partner_width, partner_height) = self
                     .page_rotation(partner_original)
@@ -4674,5 +4679,44 @@ mod tests {
 
     fn corpus_links() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/links.pdf")
+    }
+
+    #[test]
+    fn deleted_pages_are_gone_from_navigation_and_search() {
+        let mut state = AppState::default();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/text.pdf");
+        state.set_document(Document::open(&path).unwrap());
+        assert_eq!(state.page_count(), 2);
+        assert_eq!(state.run_search("world").unwrap(), 2);
+
+        // Only the second page is left.
+        assert!(state.delete_page(0));
+        assert_eq!(state.page_count(), 1);
+        assert_eq!(state.run_search("world").unwrap(), 1, "each page is searched once");
+        assert!(!state.go_to_next_page(), "there is no next page");
+        state.set_current_page(1);
+        assert_eq!(state.current_page(), 0);
+
+        assert!(state.undo());
+        assert_eq!(state.page_count(), 2);
+        assert!(state.go_to_next_page());
+        assert!(state.redo());
+        assert_eq!((state.page_count(), state.current_page()), (1, 0));
+        state.reset_page_edits();
+        assert_eq!(state.page_count(), 2);
+    }
+
+    #[test]
+    fn fitting_a_spread_ignores_deleted_pages() {
+        let mut state = AppState::default();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/three-pages.pdf");
+        state.set_document(Document::open(&path).unwrap());
+        state.set_spread_mode(SpreadMode::Dual);
+        state.set_zoom_mode(ZoomMode::FitWidth);
+        assert!(state.delete_page(0));
+        state.set_current_page(1);
+        // The 400pt page has no partner any more.
+        let scale = state.effective_scale((800.0, 800.0)).unwrap().unwrap();
+        assert!((scale - 2.0).abs() < 1e-9, "{scale}");
     }
 }

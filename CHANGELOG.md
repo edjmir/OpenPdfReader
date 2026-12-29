@@ -48,6 +48,8 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   previous query, so typing replaces it.
 
 ### Fixed
+- After deleting pages, the page counter kept the old total, a search listed
+  some matches twice, and "next page" could go past the last one.
 - Menu entries did nothing when the menu was opened with the cursor in the
   search field or in a text box.
 - A file given on the command line by a relative path did not open.

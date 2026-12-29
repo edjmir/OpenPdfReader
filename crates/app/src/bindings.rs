@@ -6164,7 +6164,7 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
         cache_ref.slots.set_vec(slots);
 
         window.set_document_name(document.file_name().into());
-        window.set_page_count(document.page_count() as i32);
+        window.set_page_count(state_ref.page_count() as i32);
         window.set_zoom_percent((scale * 100.0).round() as i32);
         // Drives the toolbar's "Save As…" enablement alongside pending
         // highlights; refresh_view is the single choke point for both
@@ -7058,5 +7058,69 @@ mod tests {
         assert_eq!(markup_overlay_rect(MarkupKind::Underline, tiny).height, MARKUP_LINE_MIN_THICKNESS);
         let hairline = PageRect { height: 0.5, ..line };
         assert_eq!(markup_overlay_rect(MarkupKind::Underline, hairline).height, 0.5);
+    }
+
+    /// A window without a screen, for tests that press what the user would.
+    /// Slint keeps the platform per thread, and each test has its own.
+    struct Headless(Rc<slint::platform::software_renderer::MinimalSoftwareWindow>);
+
+    impl slint::platform::Platform for Headless {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// The whole interface with `document` of the corpus open.
+    fn open_headless(document: &str) -> (AppWindow, SharedAppState) {
+        let adapter = slint::platform::software_renderer::MinimalSoftwareWindow::new(
+            slint::platform::software_renderer::RepaintBufferType::NewBuffer,
+        );
+        slint::platform::set_platform(Box::new(Headless(adapter))).unwrap();
+        let window = AppWindow::new().unwrap();
+        window.window().set_size(slint::PhysicalSize::new(1200, 900));
+        let state = SharedAppState::new(
+            AppState::new(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .into(),
+        );
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus")
+            .join(document);
+        wire(&window, state.clone(), Some(path));
+        (window, state)
+    }
+
+    #[test]
+    fn the_page_counter_follows_the_pages_of_the_pending_view() {
+        let (window, state) = open_headless("three-pages.pdf");
+        let shown = |window: &AppWindow| (window.get_current_page(), window.get_page_count());
+        assert_eq!(shown(&window), (1, 3));
+
+        window.invoke_thumbnail_delete_requested(0);
+        assert_eq!(shown(&window), (1, 2), "deleted");
+        window.invoke_undo_requested();
+        assert_eq!(shown(&window), (1, 3), "undone");
+        window.invoke_redo_requested();
+        assert_eq!(shown(&window), (1, 2), "redone");
+        window.invoke_reset_pages_requested();
+        // The page in view stays in view, and is the second one again.
+        assert_eq!(shown(&window), (2, 3), "reset");
+
+        // Several at once, from the organizer.
+        window.invoke_organizer_toggle_requested();
+        state.borrow_mut().organizer_click(0, false, false);
+        state.borrow_mut().organizer_click(1, true, false);
+        window.invoke_organizer_delete_requested();
+        assert_eq!(shown(&window), (1, 1), "deleted in the organizer");
+        window.invoke_undo_requested();
+        assert_eq!(window.get_page_count(), 3, "undone in the organizer");
     }
 }
