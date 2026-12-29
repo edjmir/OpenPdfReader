@@ -112,6 +112,39 @@ pub enum AnnotationTarget {
     PendingStamp(usize),
 }
 
+/// Where something is for a reader: its page as displayed, and its top left
+/// corner there.
+struct ReadingPlace {
+    position: usize,
+    y: f64,
+    x: f64,
+}
+
+impl ReadingPlace {
+    fn total_cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.position
+            .cmp(&other.position)
+            .then(self.y.total_cmp(&other.y))
+            .then(self.x.total_cmp(&other.x))
+    }
+}
+
+/// The next of several things in order, whose pages are `positions`, going
+/// round. With none selected: the first from page `current` on, or the last up
+/// to it.
+fn step_from(selected: Option<usize>, positions: &[usize], current: usize, forward: bool) -> Option<usize> {
+    let count = positions.len();
+    if count == 0 {
+        return None;
+    }
+    Some(match selected {
+        Some(index) if forward => (index + 1) % count,
+        Some(index) => (index + count - 1) % count,
+        None if forward => positions.iter().position(|&position| position >= current).unwrap_or(0),
+        None => positions.iter().rposition(|&position| position <= current).unwrap_or(count - 1),
+    })
+}
+
 /// The library picture the stamp tool places. Holds its own pixels, so a
 /// stamp already placed does not depend on the library any more.
 #[derive(Clone)]
@@ -1893,6 +1926,64 @@ impl AppState {
         let changed = hit != self.selected_annotation;
         self.selected_annotation = hit;
         changed
+    }
+
+    /// Whether the document has any annotation this app can select.
+    pub fn has_annotations(&self) -> bool {
+        !self.annotations_in_order().is_empty()
+    }
+
+    /// Every annotation still there, in reading order: the page as displayed,
+    /// then downwards, then across.
+    fn annotations_in_order(&self) -> Vec<(ReadingPlace, AnnotationTarget)> {
+        let existing = self.annotations.iter().map(|annotation| AnnotationTarget::Existing(annotation.id));
+        let mut found: Vec<_> = existing
+            .chain((0..self.markups.len()).map(AnnotationTarget::PendingMarkup))
+            .chain((0..self.free_texts.len()).map(AnnotationTarget::PendingFreeText))
+            .chain((0..self.stamps.len()).map(AnnotationTarget::PendingStamp))
+            .filter_map(|target| {
+                let (page, rects) = self.annotation_rects(target)?;
+                Some((self.reading_place(page, rects.first()?)?, target))
+            })
+            .collect();
+        found.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+        found
+    }
+
+    /// `None` on a deleted page.
+    fn reading_place(&self, page: usize, rect: &PageRect) -> Option<ReadingPlace> {
+        let position = self.order_position(page)?;
+        let page_size = self.document()?.page_size(page).ok()?;
+        let seen = self.page_rotation(page).apply_to_rect(*rect, page_size);
+        Some(ReadingPlace { position, y: seen.y, x: seen.x })
+    }
+
+    /// Selects the annotation after the selected one (or before it), going
+    /// round; without one, the first from the page in view on. Returns its
+    /// place among them, from 0, and how many there are.
+    pub fn step_annotation(&mut self, forward: bool) -> Option<(usize, usize)> {
+        let found = self.annotations_in_order();
+        let selected = found.iter().position(|(_, target)| Some(*target) == self.selected_annotation);
+        let places: Vec<usize> = found.iter().map(|(place, _)| place.position).collect();
+        let index = step_from(selected, &places, self.current_page, forward)?;
+        self.selected_annotation = Some(found[index].1);
+        Some((index, found.len()))
+    }
+
+    /// As [`Self::step_annotation`], for the pictures.
+    pub fn step_image(&mut self, forward: bool) -> Option<(usize, usize)> {
+        let mut found: Vec<(ReadingPlace, usize)> = self
+            .images
+            .iter()
+            .enumerate()
+            .filter_map(|(index, image)| Some((self.reading_place(image.page, &image.rect)?, index)))
+            .collect();
+        found.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+        let selected = found.iter().position(|(_, index)| Some(*index) == self.selected_image);
+        let places: Vec<usize> = found.iter().map(|(place, _)| place.position).collect();
+        let index = step_from(selected, &places, self.current_page, forward)?;
+        self.selected_image = Some(found[index].1);
+        Some((index, found.len()))
     }
 
     /// The link at `point` on original page `page` (the page's stored

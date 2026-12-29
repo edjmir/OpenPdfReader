@@ -19,6 +19,7 @@ import { OrganizerGrid, GridCell } from "organizer.slint";
 import { FocusRing, Keyboard, Zone } from "controls.slint";
 import { StampLibrary, StampRow } from "stamp_library.slint";
 import { FontPicker } from "font_picker.slint";
+import { Texts } from "texts.slint";
 import { MenuKeys, MenuLayer, MenuRow, MenuTitle } from "menu.slint";
 
 // One digital signature, precomputed by Rust for the signatures panel.
@@ -29,7 +30,7 @@ export struct SignatureRow {
     kind: int,        // 0 = valid, 1 = warning, 2 = error
 }
 
-export { Theme }
+export { Theme, Texts }
 export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow, PaletteColor, MenuKeys, MenuRow }
 
 export component AppWindow inherits Window {
@@ -517,6 +518,25 @@ export component AppWindow inherits Window {
     // request to remove it (toolbar button, Edit menu, Delete key).
     in property <[SelectionRect]> annotation-selection: [];
     in property <[ResizeHandle]> resize-handles: [];
+    // The selected text box or stamp can go elsewhere.
+    in property <bool> annotation-movable: false;
+    // What the keyboard selected, in words.
+    in property <string> selected-item;
+    // Alt+down (1) and Alt+up (-1): the next annotation, or picture with the
+    // image tool.
+    callback item-step(int);
+    // The arrows move something: 1 a text box about to be typed, 2 the
+    // selected text box or stamp. Rust owns it.
+    in property <int> arranging: 0;
+    // Enter with the text or the stamp tool: one in the middle of the view.
+    callback place-by-key();
+    callback arrange-selected();
+    // How many steps right and down, and whether they are long ones.
+    callback arrange-step(int, int, bool);
+    // True to go on (Enter), false to stop (Escape).
+    callback arrange-end(bool);
+    // The keyboard went elsewhere.
+    callback arrange-left();
     in property <bool> annotation-selected: false;
     callback annotation-delete-requested();
     // See the matching `ToolBar` properties: what kind is selected, the
@@ -970,6 +990,7 @@ export component AppWindow inherits Window {
             { title: "Next / previous control", shortcut-text: "Tab / Shift+Tab" },
             { title: "Menu", shortcut-text: "F10, Alt+letter" },
             { title: "Context menu", shortcut-text: "Shift+F10" },
+            { title: "Width of the side panel, on its edge", shortcut-text: "← / →" },
             { title: "Cancel or close", shortcut-text: "Esc" },
         ] },
         { title: "Reading", rows: [
@@ -991,6 +1012,14 @@ export component AppWindow inherits Window {
             { title: "Delete the selected pages", shortcut-text: "Delete" },
             { title: "Open the page", shortcut-text: "Enter" },
             { title: "Larger / smaller pages, one key", shortcut-text: "+ / -", kind: 1 },
+        ] },
+        { title: "Annotations and images", rows: [
+            { title: "Next / previous annotation, or image with its tool", shortcut-text: "Alt+↓ / Alt+↑" },
+            { title: "Options of the selected one", shortcut-text: "Enter" },
+            { title: "Actions on it", shortcut-text: "Shift+F10" },
+            { title: "Delete the annotation", shortcut-text: "Delete" },
+            { title: "Place a text box or a stamp, with its tool", shortcut-text: "Enter" },
+            { title: "Move it / move it further", shortcut-text: "Arrows / Shift+arrows" },
         ] },
         { title: "Typing a text box", rows: [
             { title: "Bold / italic / underline", shortcut-text: "Ctrl+B / Ctrl+I / Ctrl+U" },
@@ -1017,7 +1046,8 @@ export component AppWindow inherits Window {
     ];
     // The lists that open in place: 0 zoom, 1 selected text, 2 an annotation,
     // 3 the page, 4 a thumbnail, 5 the colours in the options bar, 6 the
-    // selected pages while organizing, 7 their size, 8 the search options.
+    // selected pages while organizing, 7 their size, 8 the search options,
+    // 9 a picture of the page.
     property <int> list: 0;
     property <bool> list-by-key: false;
     property <[[MenuRow]]> lists: [
@@ -1046,6 +1076,7 @@ export component AppWindow inherits Window {
         ],
         [
             { id: "edit-annotation", title: "Edit text", disabled: root.annotation-kind != 2 },
+            { id: "move-annotation", title: "Move with the arrows", disabled: !root.annotation-movable },
             { id: "delete-annotation", title: "Delete annotation", shortcut-text: "Delete" },
         ],
         [
@@ -1103,13 +1134,18 @@ export component AppWindow inherits Window {
             { id: "search-words", title: @tr("Whole words"), kind: 1, checked: root.search-whole-words },
             { id: "search-accents", title: @tr("Ignore accents"), kind: 1, checked: root.search-ignore-accents },
         ],
+        [
+            { id: "replace-image", title: "Replace image…" },
+            { id: "save-image", title: "Save image…" },
+        ],
     ];
     property <bool> all-selected: root.organizer-selection-count == root.page-count;
     property <[PaletteColor]> list-palette: options-bar.list-palette;
     property <int> list-color: options-bar.list-color;
     // Where the keyboard starts: never on an entry that cannot be chosen.
     pure function first-row(which: int) -> int {
-        return which == 3 && !root.can-go-back ? 2 : (which == 2 && root.annotation-kind != 2 ? 1 : 0);
+        return which == 3 && !root.can-go-back ? 2
+            : which == 2 && root.annotation-kind != 2 ? (root.annotation-movable ? 1 : 2) : 0;
     }
     pure function list-open(which: int) -> bool {
         return app-menu.open >= 100 && root.list == which;
@@ -1118,6 +1154,48 @@ export component AppWindow inherits Window {
         root.list = which;
         root.list-by-key = by-key;
         app-menu.show-list(name, x, y, !by-key ? -1 : root.first-row(which));
+    }
+    // The keys that act on what is on the page, with the keyboard on it.
+    function item-key(event: KeyEvent) -> EventResult {
+        if (event.modifiers.control || event.modifiers.meta || root.organizer || root.presentation) {
+            return reject;
+        }
+        if (event.modifiers.alt) {
+            if (event.text != Key.DownArrow && event.text != Key.UpArrow) {
+                return reject;
+            }
+            Keyboard.in-use = true;
+            root.focus-page();
+            root.item-step(event.text == Key.DownArrow ? 1 : -1);
+            return accept;
+        }
+        if (!page-keys.has-focus) {
+            return reject;
+        }
+        if (root.arranging != 0) {
+            if (event.text == Key.LeftArrow) { root.arrange-step(-1, 0, event.modifiers.shift); return accept; }
+            if (event.text == Key.RightArrow) { root.arrange-step(1, 0, event.modifiers.shift); return accept; }
+            if (event.text == Key.UpArrow) { root.arrange-step(0, -1, event.modifiers.shift); return accept; }
+            if (event.text == Key.DownArrow) { root.arrange-step(0, 1, event.modifiers.shift); return accept; }
+            if (event.text == Key.Return) { root.arrange-end(true); return accept; }
+            if (event.text == Key.Escape) { root.arrange-end(false); return accept; }
+            // Nothing is typed yet: Delete would take the page.
+            return root.arranging == 1 ? accept : reject;
+        }
+        if (event.text == Key.Return && !event.modifiers.shift) {
+            if (root.annotation-selected || root.image-selected) {
+                root.zone = 1;
+                Keyboard.in-use = true;
+                options-zone.enter();
+                return accept;
+            }
+            if (root.tool == 3 || root.tool == 4) {
+                Keyboard.in-use = true;
+                root.place-by-key();
+                return accept;
+            }
+        }
+        return reject;
     }
     // The keys over the pages while organizing.
     function grid-key(event: KeyEvent) -> EventResult {
@@ -1162,9 +1240,13 @@ export component AppWindow inherits Window {
             if (!root.selection-active && !root.annotation-selected && root.search-open && root.search-active) {
                 root.search-match-picked();
             }
-            root.show-list(root.selection-active ? 1 : (root.annotation-selected ? 2 : 3), @tr("Page"),
+            root.show-list(root.page-list(), @tr("Page"),
                 canvas.context-x, canvas.context-y, true);
         }
+    }
+    // The list about what is selected on the page, or about the page.
+    pure function page-list() -> int {
+        return root.selection-active ? 1 : root.annotation-selected ? 2 : root.image-selected ? 9 : 3;
     }
     function close-info() {
         root.info-dialog = 0;
@@ -1212,6 +1294,7 @@ export component AppWindow inherits Window {
         else if (id == "underline-selection") { root.mark-requested(1); }
         else if (id == "strike-selection") { root.mark-requested(2); }
         else if (id == "edit-annotation") { root.annotation-edit-requested(); }
+        else if (id == "move-annotation") { root.arrange-selected(); }
         else if (id == "properties") { root.properties-requested(); }
         else if (id == "preferences") { root.info-dialog = 4; }
         else if (id == "shortcuts") { root.info-dialog = 2; }
@@ -1473,6 +1556,15 @@ export component AppWindow inherits Window {
                 return accept;
             }
             root.leave-text();
+            if (root.item-key(event) == EventResult.accept) {
+                return accept;
+            }
+            // From the options of what is selected back to it.
+            if (event.text == Key.Escape && root.zone == 1 && !root.organizer
+                    && (root.annotation-selected || root.image-selected)) {
+                root.focus-page();
+                return accept;
+            }
             if (root.dragged-grid-cell >= 0) {
                 if (event.text == Key.Escape) {
                     root.grid-cancel-request += 1;
@@ -1595,6 +1687,8 @@ export component AppWindow inherits Window {
                     // A selected annotation is what Delete means; the page
                     // only goes when nothing smaller is selected.
                     root.annotation-delete-requested();
+                } else if (root.image-selected) {
+                    root.show-notice(Texts.image-not-deleted());
                 } else {
                     root.page-delete-requested();
                 }
@@ -1648,8 +1742,11 @@ export component AppWindow inherits Window {
                 changed panel-visible => { if (!self.panel-visible) { root.zone-gone(3); } }
                 changed options-shown => { if (!self.options-shown) { root.zone-gone(1); } }
                 // No wider than leaves room for the options of any tool.
-                property <length> panel-width: min(root.panel-width,
-                    max(180px, self.width - self.rail-space - options-bar.least-width));
+                property <length> widest-panel: clamp(self.width - self.rail-space - options-bar.least-width, 180px, 400px);
+                property <length> panel-width: min(root.panel-width, self.widest-panel);
+                function resize-panel(width: length) {
+                    root.panel-width = clamp(round(width / 1px) * 1px, 180px, self.widest-panel);
+                }
                 property <length> panel-space: self.panel-visible ? self.panel-width : 0px;
                 property <bool> options-shown: root.page-count > 0
                     && (root.organizer || root.tool != 0 || root.annotation-selected || root.textbox-editing);
@@ -1771,6 +1868,50 @@ export component AppWindow inherits Window {
                         emptied => { root.focus-page(); }
                         scrolled => { root.thumbnails-scrolled(); }
                     }
+
+                    // The edge of the panel for the keyboard; it is drawn, and
+                    // dragged, further down.
+                    edge-keys := FocusScope {
+                        x: parent.width - 4px;
+                        width: 8px;
+                        focus-on-click: false;
+                        focus-on-tab-navigation: !Keyboard.modal;
+                        accessible-role: slider;
+                        accessible-label: Texts.panel-width();
+                        accessible-value: content-area.panel-width / 1px;
+                        accessible-value-minimum: 180;
+                        accessible-value-maximum: content-area.widest-panel / 1px;
+                        accessible-value-step: 16;
+                        accessible-action-increment => { self.widen(16px); root.panel-changed(); }
+                        accessible-action-decrement => { self.widen(-16px); root.panel-changed(); }
+                        accessible-action-set-value(value) => {
+                            content-area.resize-panel(value.to-float() * 1px);
+                            root.panel-changed();
+                        }
+                        focus-gained => { Keyboard.last = 0; }
+                        function widen(by: length) {
+                            content-area.resize-panel(content-area.panel-width + by);
+                        }
+                        key-pressed(event) => {
+                            if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+                                return reject;
+                            }
+                            if (event.text == Key.LeftArrow) { self.widen(-16px); return accept; }
+                            if (event.text == Key.RightArrow) { self.widen(16px); return accept; }
+                            if (event.text == Key.Home) { content-area.resize-panel(180px); return accept; }
+                            if (event.text == Key.End) { content-area.resize-panel(content-area.widest-panel); return accept; }
+                            return reject;
+                        }
+                        // Not on every repetition of a key held down: it writes
+                        // to disk.
+                        key-released(event) => {
+                            if (event.text == Key.LeftArrow || event.text == Key.RightArrow
+                                || event.text == Key.Home || event.text == Key.End) {
+                                root.panel-changed();
+                            }
+                            return reject;
+                        }
+                    }
                 }
 
                 // The document's stop, before the fields and buttons on it.
@@ -1797,8 +1938,23 @@ export component AppWindow inherits Window {
                             root.search-had-focus = false;
                             root.textbox-commit();
                             root.leave-text();
+                        } else if (root.arranging != 0) {
+                            root.arrange-left();
                         }
                     }
+                    accessible-description: root.selected-item;
+                }
+
+                // Said when the keyboard selects something on the page; the
+                // outline is what shows it.
+                Text {
+                    width: 1px;
+                    height: 1px;
+                    opacity: 0;
+                    text: root.selected-item;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                    accessible-live-region: polite;
                 }
 
                 canvas-zone := Zone {
@@ -1827,8 +1983,7 @@ export component AppWindow inherits Window {
                                 root.focus-page();
                                 root.textbox-commit();
                                 root.context-pick(x, y);
-                                root.show-list(root.selection-active ? 1 : (root.annotation-selected ? 2 : 3),
-                                    "Page", window-x, window-y, false);
+                                root.show-list(root.page-list(), "Page", window-x, window-y, false);
                             }
                             textbox-leave => { options-bar.focus-request += 1; }
                             slots: root.page-slots;
@@ -1932,10 +2087,20 @@ export component AppWindow inherits Window {
                     x: content-area.rail-space + content-area.panel-space - 4px;
                     width: 8px;
                     background: edge-touch.has-hover || edge-touch.pressed ? Theme.accent.with-alpha(0.4) : transparent;
+                    if edge-keys.has-focus: Rectangle {
+                        width: 4px;
+                        height: parent.height - 12px;
+                        background: Theme.accent;
+                        FocusRing {
+                            radius: 0px;
+                            control-width: parent.width;
+                            control-height: parent.height;
+                        }
+                    }
                     edge-touch := TouchArea {
                         mouse-cursor: ew-resize;
                         moved => {
-                            root.panel-width = clamp(round((edge.x + self.mouse-x - content-area.rail-space) / 1px) * 1px, 180px, 400px);
+                            content-area.resize-panel(edge.x + self.mouse-x - content-area.rail-space);
                         }
                         pointer-event(event) => {
                             if (event.kind == PointerEventKind.up) { root.panel-changed(); }

@@ -38,8 +38,12 @@ use crate::render_worker::{Picture, RenderOutcome, RenderRequest, RenderTarget, 
 use crate::{
     AppWindow, MenuKeys, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PagePatch, PageSlot, RecentEntry,
     SearchHighlight, SelectionRect, SignatureRow, StampRow, TextEditRect,
-    PaletteColor, ResizeHandle,
+    PaletteColor, ResizeHandle, Texts,
 };
+
+mod page_items;
+
+use page_items::{stop_arranging, wire_page_items, Arranging};
 
 /// What the app has to say. A notice goes away by itself; an error stays until
 /// it is closed, and should say what to do.
@@ -403,6 +407,8 @@ struct ViewCache {
     stamp_drag: Option<TextBoxDrag>,
     /// Each placed picture as a UI image, found by identity.
     stamp_images: Vec<(Arc<pdf_core::StampPicture>, Image)>,
+    /// What the arrows are moving.
+    arranging: Option<Arranging>,
     // Links (Select tool): what the pointer rests on, where it was, the
     // timer that turns resting into a preview, the preview being rendered
     // (the serial tells a stale outcome from the current one), previews
@@ -485,6 +491,7 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         text_box_drag: None,
         text_box_editing: None,
         text_box_move: None,
+        arranging: None,
         stamp_drag: None,
         stamp_images: Vec::new(),
         link_hover: None,
@@ -548,6 +555,7 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     wire_text_edit(window, state.clone(), cache.clone());
     wire_image_edit(window, state.clone(), cache.clone());
     wire_print(window, state.clone(), cache.clone());
+    wire_page_items(window, state.clone(), cache.clone());
     wire_text_boxes(window, state.clone(), cache.clone());
     wire_links(window, state.clone(), cache.clone());
     wire_close(window, state.clone(), cache.clone());
@@ -995,12 +1003,20 @@ fn refresh_annotation_selection(window: &AppWindow, state: &SharedAppState, cach
             y: y as f32,
         })
         .collect();
+    let resize_handles_empty = resize_handles.is_empty();
     window.set_resize_handles(ModelRc::from(Rc::new(VecModel::from(resize_handles))));
+    window.set_annotation_movable(!resize_handles_empty);
     window.set_annotation_selected(!rects.is_empty());
+    if rects.is_empty() {
+        window.set_selected_item("".into());
+    }
     window.set_annotation_bounds(bounds_of(&rects));
     window.set_annotation_selection(ModelRc::from(Rc::new(VecModel::from(rects))));
     drop(state_ref);
     drop(cache_ref);
+    if !window.get_annotation_selected() && matches!(cache.borrow().arranging, Some(Arranging::Selected { .. })) {
+        stop_arranging(window, cache);
+    }
     // The text controls show the selected box's size and colour.
     refresh_text_box_settings(window, state, cache);
 }
@@ -2715,6 +2731,7 @@ fn select_tool(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCac
     // Leaving (or re-picking) a tool finishes the box being typed: the text
     // is never thrown away just because the user reached for something else.
     commit_text_box(window, state, cache);
+    stop_arranging(window, cache);
     cache.borrow_mut().text_box_drag = None;
     window.set_textbox_outline(ModelRc::default());
     cache.borrow_mut().stamp_drag = None;
@@ -2762,6 +2779,7 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         // typing box also commits when it loses the focus, but that
         // notification arrives after this press has been handled.)
         let typing = cache_start.borrow().text_box_editing.is_some();
+        stop_arranging(&window, &cache_start);
         commit_text_box(&window, &state_start, &cache_start);
         if state_start.borrow().tool() == Tool::TextBox {
             text_box_pressed(&window, &state_start, &cache_start, x, y, typing);
@@ -3071,6 +3089,24 @@ fn text_box_dragged(window: &AppWindow, state: &SharedAppState, cache: &SharedVi
     window.set_textbox_outline(ModelRc::from(Rc::new(VecModel::from(vec![outline]))));
 }
 
+/// The box that a drag, or a click, on a page makes with the tool's settings,
+/// in the page as it is turned now. See [`text_box_view_rect`].
+fn new_text_box(
+    state: &AppState,
+    page: usize,
+    start: (f64, f64),
+    end: (f64, f64),
+) -> Option<pdf_core::PageRect> {
+    let page_size = state.document()?.page_size(page).ok()?;
+    let runs = [TextRun { len: 0, look: state.text_box_look() }];
+    let font_size = f64::from(state.markup_settings().text_size());
+    let one_line = state
+        .text_fonts()
+        .layout("", &runs, font_size, pdf_write::FREE_TEXT_PADDING)
+        .height();
+    Some(text_box_view_rect(start, end, state.page_rotation(page).apply_to_size(page_size), one_line))
+}
+
 /// Text-box tool, release: the dragged rectangle (or, for a click, a
 /// default one) becomes the box to type in.
 fn text_box_released(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
@@ -3083,33 +3119,19 @@ fn text_box_released(window: &AppWindow, state: &SharedAppState, cache: &SharedV
     }
     let draft = {
         let state_ref = state.borrow();
-        let Some(page_size) = state_ref
-            .document()
-            .and_then(|document| document.page_size(drag.page).ok())
-        else {
+        let Some(rect) = new_text_box(&state_ref, drag.page, drag.start, drag.end) else {
             return;
         };
-        let rotation = state_ref.page_rotation(drag.page);
-        let settings = state_ref.markup_settings();
-        let font_size = f64::from(settings.text_size());
-        let content =
-            TextDraft::new(String::new(), vec![TextRun { len: 0, look: state_ref.text_box_look() }]);
-        let one_line = state_ref
-            .text_fonts()
-            .layout("", content.runs(), font_size, pdf_write::FREE_TEXT_PADDING)
-            .height();
         TextBoxDraft {
             page: drag.page,
-            rect: text_box_view_rect(
-                drag.start,
-                drag.end,
-                rotation.apply_to_size(page_size),
-                one_line,
+            rect,
+            rotation: state_ref.page_rotation(drag.page),
+            content: TextDraft::new(
+                String::new(),
+                vec![TextRun { len: 0, look: state_ref.text_box_look() }],
             ),
-            rotation,
-            content,
             composing: String::new(),
-            font_size,
+            font_size: f64::from(state_ref.markup_settings().text_size()),
             replaces: None,
         }
     };
@@ -4174,6 +4196,9 @@ fn refresh_image_selection(window: &AppWindow, state: &SharedAppState, cache: &S
         _ => Vec::new(),
     };
     window.set_image_selected(!rects.is_empty());
+    if rects.is_empty() && window.get_tool() == tool_index(Tool::PickImage) {
+        window.set_selected_item("".into());
+    }
     window.set_image_selection_rects(ModelRc::from(Rc::new(VecModel::from(rects))));
 }
 
@@ -6765,6 +6790,9 @@ fn canvas_size(window: &AppWindow) -> (f64, f64) {
 fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     // Zoom, an edit, a relayout: positions on screen mean something else now.
     clear_link_hover(window, cache);
+    if matches!(cache.borrow().arranging, Some(Arranging::NewTextBox { .. })) {
+        stop_arranging(window, cache);
+    }
     if cache.borrow().software_renderer {
         let longest = SOFTWARE_LONGEST_SIDE / f64::from(window.window().scale_factor());
         state.borrow_mut().set_longest_side(longest);

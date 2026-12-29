@@ -213,9 +213,10 @@ export component PageCanvas inherits Rectangle {
     // The selected text or annotation, whole, and where it is on screen.
     in property <SelectionRect> selection-bounds;
     in property <SelectionRect> annotation-bounds;
-    property <SelectionRect> marked: root.selection.length > 0 ? root.selection-bounds : root.annotation-bounds;
+    property <SelectionRect> marked: root.selection.length > 0 ? root.selection-bounds
+        : root.image-selection.length > 0 ? root.image-selection[0] : root.annotation-bounds;
     // Whether it lies where a notice at the bottom would cover it.
-    out property <bool> bottom-taken: (root.selection.length > 0 || root.annotation-selection.length > 0)
+    out property <bool> bottom-taken: (root.selection.length > 0 || root.annotation-selection.length > 0 || root.image-selection.length > 0)
         && root.marked.y + flick.viewport-y < root.visible-height
         && root.marked.y + root.marked.height + flick.viewport-y > root.visible-height - 110px;
     // A menu or a list is open.

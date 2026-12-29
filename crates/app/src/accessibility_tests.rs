@@ -531,3 +531,153 @@ fn pages_are_moved_without_a_mouse() {
     drop(state);
     assert!(screen.focus().starts_with("Page "), "back in the grid: {}", screen.focus());
 }
+
+#[test]
+fn the_side_panel_is_resized_without_a_mouse() {
+    let screen = Screen::open(Some("text.pdf"));
+    // The last stop of the panel, before the document.
+    screen.press(Key::F6);
+    screen.press(Key::F6);
+    screen.press(Key::F6);
+    screen.press(Key::F6);
+    assert!(screen.focus().starts_with("Document"));
+    screen.tab(true);
+    assert_eq!(screen.focus(), "Side panel width");
+    let width = |screen: &Screen| screen.window.get_panel_width();
+    screen.press(Key::RightArrow);
+    assert_eq!(width(&screen), 256.0);
+    assert_eq!(screen.control("Side panel width").accessible_value().as_deref(), Some("256"));
+    screen.press(Key::LeftArrow);
+    screen.press(Key::LeftArrow);
+    assert_eq!(width(&screen), 224.0);
+    screen.press(Key::Home);
+    screen.press(Key::LeftArrow);
+    assert_eq!(width(&screen), 180.0, "no narrower");
+    screen.press(Key::End);
+    screen.press(Key::RightArrow);
+    assert_eq!(width(&screen), 400.0, "no wider");
+    assert_eq!(screen.window.get_current_page(), 1, "the arrows are not for the pages");
+}
+
+#[test]
+fn a_text_box_is_placed_moved_and_typed_without_a_mouse() {
+    let screen = Screen::open(Some("text.pdf"));
+    screen.press("t");
+    screen.press(Key::Return);
+    assert_eq!(screen.window.get_arranging(), 1);
+    screen.press(Key::Delete);
+    assert_eq!((screen.window.get_arranging(), screen.window.get_page_count()), (1, 2), "Delete spares the page");
+    let outline = |screen: &Screen| slint::Model::row_data(&screen.window.get_textbox_outline(), 0).unwrap();
+    let start = outline(&screen);
+    screen.press(Key::DownArrow);
+    let step = outline(&screen).y - start.y;
+    assert!(step > 0.0);
+    screen.press_with(&[Key::Shift], Key::UpArrow);
+    assert!(start.y - outline(&screen).y > 3.0 * step, "Shift goes further");
+    screen.press(Key::Return);
+    assert!(screen.window.get_textbox_editing());
+    for letter in ["h", "i"] {
+        screen.press(letter);
+    }
+    screen.press(Key::Escape);
+    let state = screen.state.borrow();
+    assert_eq!(state.pending_free_texts().len(), 1);
+    assert_eq!(state.pending_free_texts()[0].text, "hi");
+    drop(state);
+    assert!(screen.focus().starts_with("Document"));
+
+    // Nothing typed, nothing left.
+    screen.press("t");
+    screen.press(Key::Return);
+    screen.press(Key::Escape);
+    assert_eq!(screen.window.get_arranging(), 0);
+    assert_eq!(screen.state.borrow().pending_free_texts().len(), 1);
+}
+
+#[test]
+fn a_stamp_is_placed_and_moved_without_a_mouse() {
+    let screen = Screen::open(Some("text.pdf"));
+    screen.state.borrow_mut().set_active_stamp(Some(crate::app::ActiveStamp {
+        name: "me".into(),
+        picture: std::sync::Arc::new(pdf_core::StampPicture { width: 2, height: 1, pixels: vec![255; 8] }),
+    }));
+    screen.press("s");
+    assert_eq!(screen.state.borrow().tool(), Tool::Stamp);
+    screen.press(Key::Return);
+    let place = |screen: &Screen| screen.state.borrow().pending_stamps()[0].rect;
+    let start = place(&screen);
+    screen.press(Key::RightArrow);
+    screen.press(Key::UpArrow);
+    let moved = place(&screen);
+    assert_eq!((moved.x - start.x, moved.y - start.y), (4.0, -4.0));
+    screen.press(Key::Escape);
+    assert_eq!(screen.window.get_arranging(), 0);
+    assert_eq!(screen.state.borrow().tool(), Tool::Stamp, "ready for another one");
+    // Placed and moved in one step.
+    screen.press_with(&[Key::Control], "z");
+    assert!(screen.state.borrow().pending_stamps().is_empty());
+}
+
+#[test]
+fn annotations_and_images_are_reached_without_a_mouse() {
+    let screen = Screen::open(Some("text.pdf"));
+    screen.press_with(&[Key::Alt], Key::DownArrow);
+    assert_eq!(screen.window.get_notice(), "This document has no annotations.");
+    {
+        let mut state = screen.state.borrow_mut();
+        for (page, y) in [(1, 30.0), (0, 80.0), (0, 20.0)] {
+            state.add_free_text(pdf_core::FreeText {
+                page,
+                rect: pdf_core::PageRect { x: 20.0, y, width: 100.0, height: 20.0 },
+                text: "x".into(),
+                runs: vec![pdf_core::TextRun { len: 1, look: Default::default() }],
+                font_size: 12.0,
+                rotation: pdf_core::Rotation::R0,
+            });
+        }
+    }
+    let selected = |screen: &Screen| screen.window.get_selected_item().to_string();
+    let scroll = screen.window.get_scroll_y();
+    screen.press_with(&[Key::Alt], Key::DownArrow);
+    assert_eq!(selected(&screen), "Text box, page 1. 1 of 3");
+    assert_eq!(screen.window.get_scroll_y(), scroll, "it was in sight");
+    screen.press_with(&[Key::Alt], Key::DownArrow);
+    screen.press_with(&[Key::Alt], Key::DownArrow);
+    assert_eq!(selected(&screen), "Text box, page 2. 3 of 3");
+    screen.press_with(&[Key::Alt], Key::DownArrow);
+    assert_eq!(selected(&screen), "Text box, page 1. 1 of 3", "round");
+    screen.press_with(&[Key::Alt], Key::UpArrow);
+    screen.press_with(&[Key::Alt], Key::UpArrow);
+    assert_eq!(selected(&screen), "Text box, page 1. 2 of 3");
+
+    // Its options and back, without letting go of it.
+    screen.press(Key::Return);
+    assert!(screen.focus().starts_with("Font"), "{}", screen.focus());
+    screen.press(Key::Escape);
+    assert!(screen.focus().starts_with("Document"));
+    assert!(screen.window.get_annotation_selected());
+
+    // From its menu, moved with the arrows.
+    screen.press_with(&[Key::Shift], Key::F10);
+    screen.press("m");
+    screen.press(Key::Return);
+    assert_eq!(screen.window.get_arranging(), 2);
+    screen.press(Key::RightArrow);
+    assert_eq!(screen.state.borrow().pending_free_texts()[1].rect.x, 24.0);
+    screen.press(Key::Return);
+    assert!(screen.window.get_annotation_selected());
+    screen.press(Key::Delete);
+    assert_eq!(screen.state.borrow().pending_free_texts().len(), 2);
+    assert_eq!(screen.window.get_page_count(), 2, "not the page");
+    assert_eq!(selected(&screen), "");
+
+    let screen = Screen::open(Some("images.pdf"));
+    screen.press("i");
+    screen.press_with(&[Key::Alt], Key::DownArrow);
+    assert!(selected(&screen).starts_with("Image, page 1. 1 of "), "{}", selected(&screen));
+    let pages = screen.window.get_page_count();
+    screen.press(Key::Delete);
+    assert_eq!(screen.window.get_page_count(), pages, "Delete does not take the page");
+    screen.press(Key::Return);
+    assert!(screen.focus().starts_with("Replace"), "{}", screen.focus());
+}
