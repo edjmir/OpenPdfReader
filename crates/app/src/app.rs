@@ -482,6 +482,9 @@ pub fn scale_for_width(width: f64, page_width: f64) -> f64 {
 /// Gap between organizer cells (both axes) and around the grid block.
 pub const ORGANIZER_SPACING: f64 = 16.0;
 
+/// Room below each cell for the number of its page.
+pub const ORGANIZER_NUMBER_HEIGHT: f64 = 22.0;
+
 /// Absolute cell placements for the organizer's thumbnail grid: fixed
 /// cell width, row-major, each row as tall as its tallest page, the
 /// whole block centered by the UI via a single content offset (the
@@ -536,7 +539,7 @@ impl GridLayout {
                     height,
                 });
             }
-            y += row_height + ORGANIZER_SPACING;
+            y += row_height + ORGANIZER_NUMBER_HEIGHT + ORGANIZER_SPACING;
         }
         Self {
             cells,
@@ -591,7 +594,7 @@ impl GridLayout {
             return scroll;
         };
         let top = cell.y - ORGANIZER_SPACING;
-        let bottom = cell.y + cell.height + ORGANIZER_SPACING;
+        let bottom = cell.y + cell.height + ORGANIZER_NUMBER_HEIGHT + ORGANIZER_SPACING;
         scroll.max(bottom - view_height).min(top)
     }
 
@@ -631,7 +634,7 @@ impl GridLayout {
                 .iter()
                 .map(|cell| cell.y + cell.height)
                 .fold(0.0, f64::max);
-            if y <= row_bottom + ORGANIZER_SPACING / 2.0 {
+            if y <= row_bottom + ORGANIZER_NUMBER_HEIGHT + ORGANIZER_SPACING / 2.0 {
                 for cell_index in row_start..row_end {
                     let cell = &self.cells[cell_index];
                     if x < cell.x + cell.width / 2.0 {

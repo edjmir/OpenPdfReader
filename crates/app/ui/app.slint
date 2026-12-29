@@ -501,6 +501,8 @@ export component AppWindow inherits Window {
     callback grid-reorder-started(int);
     callback grid-reorder-moved(length, length);
     callback grid-reorder-dropped();
+    callback grid-reorder-cancelled();
+    property <int> grid-cancel-request;
     callback grid-scrolled();
     callback organizer-delete-requested();
     callback organizer-extract-requested();
@@ -1298,6 +1300,13 @@ export component AppWindow inherits Window {
                 return accept;
             }
             root.leave-text();
+            if (root.dragged-grid-cell >= 0) {
+                if (event.text == Key.Escape) {
+                    root.grid-cancel-request += 1;
+                    root.grid-reorder-cancelled();
+                }
+                return accept;
+            }
             if (root.organizer && root.grid-key(event) == EventResult.accept) {
                 return accept;
             }
@@ -1629,6 +1638,7 @@ export component AppWindow inherits Window {
                     dragged-cell: root.dragged-grid-cell;
                     selection-dragged: root.grid-selection-dragged;
                     cursor: root.grid-cursor;
+                    cancel-request: root.grid-cancel-request;
                     changed cursor-x => { root.grid-menu-x = self.cursor-x; }
                     changed cursor-y => { root.grid-menu-y = self.cursor-y; }
                     cleared => { root.organizer-clear-requested(); }

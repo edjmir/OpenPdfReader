@@ -28,6 +28,10 @@ pub enum PdfError {
 
     #[error("Could not render page {index}: {reason}")]
     Render { index: usize, reason: String },
+
+    /// The picture of a page would not fit in the memory that is free.
+    #[error("There is not enough free memory: this page needs about {megabytes} MB")]
+    OutOfMemory { megabytes: u64 },
 }
 
 /// How a text search decides what matches. All off = the default search:

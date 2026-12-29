@@ -72,7 +72,7 @@ impl PopplerDocument {
         region: Option<PageRect>,
         scale: f64,
         rotation: Rotation,
-        allocate: impl FnOnce(u32, u32) -> B,
+        allocate: impl FnOnce(u32, u32) -> Option<B>,
     ) -> Result<B, PdfError> {
         let page = i32::try_from(index)
             .ok()

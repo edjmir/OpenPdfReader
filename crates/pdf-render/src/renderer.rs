@@ -6,6 +6,13 @@ use std::rc::Rc;
 
 use pdf_core::{PageRect, PdfError, RenderedPage, Rotation};
 
+use crate::memory;
+
+/// Bytes per pixel that must be free for a picture handed to the caller: its
+/// own four, and what reading its text takes on top (measured on an A0 page;
+/// encoding it takes less).
+const WORKING_BYTES_PER_PIXEL: u64 = 21;
+
 /// Renders `page` at `scale` (1.0 = one pixel per PDF point) rotated by
 /// `rotation` onto a white background and converts cairo's native-endian
 /// ARGB32 into tightly packed RGBA8. The surface takes the rotated size;
@@ -43,7 +50,16 @@ pub fn rasterize_region(
     scale: f64,
     rotation: Rotation,
 ) -> Result<RenderedPage, PdfError> {
-    let allocate = |width: u32, height: u32| vec![0; width as usize * height as usize * 4];
+    let allocate = |width: u32, height: u32| {
+        let pixels = u64::from(width) * u64::from(height);
+        let bytes = usize::try_from(pixels * 4).ok()?;
+        let mut buffer = Vec::new();
+        if !memory::has_room_for(pixels * WORKING_BYTES_PER_PIXEL) || buffer.try_reserve_exact(bytes).is_err() {
+            return None;
+        }
+        buffer.resize(bytes, 0);
+        Some(buffer)
+    };
     let (width, height, pixels) = rasterize_into(page, index, region, scale, rotation, allocate)?;
     Ok(RenderedPage { width, height, pixels })
 }
@@ -69,14 +85,15 @@ impl<B> Drop for Lent<B> {
 
 /// Like [`rasterize_region`], into the buffer that `allocate` makes for that
 /// many pixels across and down (four bytes each). The page is drawn in that
-/// very memory: a picture of hundreds of megabytes exists once.
+/// very memory: a picture of hundreds of megabytes exists once. `None` means
+/// that there is no memory for it.
 pub fn rasterize_into<B: AsMut<[u8]> + 'static>(
     page: &poppler::Page,
     index: usize,
     region: PageRect,
     scale: f64,
     rotation: Rotation,
-    allocate: impl FnOnce(u32, u32) -> B,
+    allocate: impl FnOnce(u32, u32) -> Option<B>,
 ) -> Result<(u32, u32, B), PdfError> {
     let render_error = |reason: String| PdfError::Render { index, reason };
 
@@ -102,7 +119,9 @@ pub fn rasterize_into<B: AsMut<[u8]> + 'static>(
         .checked_mul(4)
         .filter(|stride| stride.checked_mul(height).is_some())
         .ok_or_else(|| render_error(format!("{width}x{height} pixels are too many")))?;
-    let mut buffer = allocate(width as u32, height as u32);
+    let mut buffer = allocate(width as u32, height as u32).ok_or_else(|| PdfError::OutOfMemory {
+        megabytes: width as u64 * height as u64 * WORKING_BYTES_PER_PIXEL / 1_000_000,
+    })?;
     if buffer.as_mut().len() != stride as usize * height as usize {
         return Err(render_error("the buffer has another size".to_owned()));
     }

@@ -282,7 +282,7 @@ fn run(shared: &Shared, outcomes: &mpsc::Sender<RenderOutcome>, notify: &dyn Fn(
                             request.region,
                             request.scale,
                             request.rotation,
-                            |width, height| Canvas(Picture::new(width, height)),
+                            |width, height| Some(Canvas(Picture::new(width, height))),
                         )
                         .map(|canvas| canvas.0)
                         .map_err(|error| error.to_string()),

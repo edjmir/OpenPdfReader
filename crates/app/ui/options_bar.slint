@@ -75,8 +75,29 @@ export component OptionsBar inherits Rectangle {
     in property <int> selected-pages;
     in property <int> page-count;
     in property <bool> reordered;
-    // While organizing, there is room for the names of the rotations.
-    property <bool> spacious: root.width >= 1240px;
+    // While organizing, what fits: the words of "Reset…" before those of the
+    // rotations. Sizes from hidden copies, as below.
+    count-size := Text { visible: false; text: root.pages-text; font-size: Theme.text-size; font-weight: Theme.strong; }
+    all-size := ToolButton { visible: false; outlined: true; text: @tr("Select all"); }
+    clear-size := ToolButton { visible: false; outlined: true; text: @tr("Clear selection"); }
+    left-size := ToolButton { visible: false; icon: Icons.rotate-ccw; text: @tr("Rotate left"); }
+    right-size := ToolButton { visible: false; icon: Icons.rotate-cw; text: @tr("Rotate right"); }
+    move-size := ToolButton { visible: false; icon: Icons.move-horizontal; text: @tr("Move to…"); }
+    extract-size := ToolButton { visible: false; icon: Icons.file-output; text: @tr("Extract…"); }
+    remove-size := ToolButton { visible: false; icon: Icons.trash-2; text: @tr("Delete"); }
+    reset-size := ToolButton { visible: false; icon: Icons.list-restart; text: @tr("Reset page order and pages…"); }
+    property <string> pages-text: root.selected-pages == 0
+        ? @tr("Select pages to rotate, move, extract or delete them")
+        : @tr("{n} page selected" | "{n} pages selected" % root.selected-pages);
+    // With icons alone for the rotations and "Reset…".
+    property <length> pages-size: 16px + count-size.preferred-width + all-size.preferred-width
+        + 54px + Theme.control-size + 4 * root.gap
+        + (root.selected-pages == 0 ? 0px : clear-size.preferred-width + 9px + 2 * Theme.control-size
+            + move-size.preferred-width + extract-size.preferred-width + remove-size.preferred-width + 7 * root.gap);
+    property <length> with-reset: root.pages-size + reset-size.preferred-width - Theme.control-size;
+    property <bool> reset-words: root.width >= root.with-reset;
+    property <bool> spacious: root.width >= root.with-reset
+        + left-size.preferred-width + right-size.preferred-width - 2 * Theme.control-size;
     // Asks for the list of sizes, as `color-list-requested`.
     callback size-list-requested(length, length, bool);
     in property <int> size-focus-request;
@@ -366,14 +387,14 @@ export component OptionsBar inherits Rectangle {
 
         // Pages, while organizing.
         if root.organizer && root.selected-pages == 0: Text {
-            text: @tr("Select pages to rotate, move, extract or delete them");
-            color: Theme.text;
+            text: root.pages-text;
+            color: Theme.text-secondary;
             font-size: Theme.text-size;
             vertical-alignment: center;
             horizontal-stretch: 0;
         }
         if root.organizer && root.selected-pages > 0: Text {
-            text: @tr("{n} page selected" | "{n} pages selected" % root.selected-pages);
+            text: root.pages-text;
             color: Theme.text;
             font-size: Theme.text-size;
             font-weight: Theme.strong;
@@ -381,12 +402,14 @@ export component OptionsBar inherits Rectangle {
             horizontal-stretch: 0;
         }
         if root.organizer: ToolButton {
+            outlined: true;
             text: @tr("Select all");
             tip: @tr("Select all pages (Ctrl+A)");
             enabled: root.selected-pages < root.page-count;
             clicked => { root.command("select-all-pages"); }
         }
         if root.organizer && root.selected-pages > 0: ToolButton {
+            outlined: true;
             text: @tr("Clear selection");
             clicked => { root.command("clear-pages"); }
         }
@@ -451,7 +474,7 @@ export component OptionsBar inherits Rectangle {
         }
         if root.organizer: ToolButton {
             icon: Icons.list-restart;
-            text: root.width >= 1480px || root.selected-pages == 0 ? @tr("Reset page order and pages…") : "";
+            text: root.reset-words ? @tr("Reset page order and pages…") : "";
             tip: @tr("Reset page order and pages…");
             enabled: root.reordered;
             clicked => { root.command("reset-pages"); }

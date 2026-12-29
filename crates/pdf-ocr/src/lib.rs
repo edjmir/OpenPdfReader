@@ -8,7 +8,8 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use image::{ImageFormat, RgbaImage};
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder};
 use leptess::LepTess;
 use pdf_core::{OcrWord, PageRect, RenderedPage};
 use thiserror::Error;
@@ -99,16 +100,19 @@ pub fn recognize(
     })?;
 
     // Tesseract ingests encoded images; PNG round-trips RGBA8 losslessly.
-    let buffer = RgbaImage::from_raw(page.width, page.height, page.pixels.clone())
-        .ok_or_else(|| OcrError::Recognize("render buffer size mismatch".to_owned()))?;
+    // Straight from the page's own pixels: a big one is hundreds of megabytes.
+    if page.pixels.len() != page.width as usize * page.height as usize * 4 {
+        return Err(OcrError::Recognize("render buffer size mismatch".to_owned()));
+    }
     let mut encoded = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(buffer)
-        .write_to(&mut encoded, ImageFormat::Png)
+    PngEncoder::new(&mut encoded)
+        .write_image(&page.pixels, page.width, page.height, ExtendedColorType::Rgba8)
         .map_err(|error| OcrError::Recognize(error.to_string()))?;
 
     engine
         .set_image_from_mem(encoded.get_ref())
         .map_err(|error| OcrError::Recognize(error.to_string()))?;
+    drop(encoded);
     // Real dpi stops Tesseract from guessing one (and skewing box sizes).
     engine.set_source_resolution((72.0 * scale).round() as i32);
 

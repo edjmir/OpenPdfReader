@@ -53,10 +53,17 @@ export component OrganizerGrid inherits Rectangle {
     callback reorder-started(int);
     callback reorder-moved(length, length);
     callback reorder-dropped();
+    // Raised to forget the drag under way (Escape).
+    in property <int> cancel-request;
     callback scrolled();
     pure function on-pixel(position: length) -> length {
         return round(position / 1phx) * 1phx;
     }
+
+    // The pointer of a drag: across the pages, and down what is in sight.
+    property <length> drag-x;
+    property <length> drag-y;
+    property <length> edge: 48px;
 
     background: Theme.canvas;
 
@@ -143,23 +150,17 @@ export component OrganizerGrid inherits Rectangle {
                 }
             }
 
-            // Page number badge, bottom-center — this *is* the number
-            // the page gets when the result is saved.
-            Rectangle {
-                x: (parent.width - self.width) / 2;
-                y: parent.height - self.height - 4px;
-                width: badge.preferred-width + 10px;
-                height: badge.preferred-height + 4px;
-                background: Theme.badge;
-                border-radius: 3px;
-
-                badge := Text {
-                    x: 5px;
-                    y: 2px;
-                    text: index + 1;
-                    color: Theme.on-badge;
-                    font-size: Theme.small-text-size;
-                }
+            // The number the page gets when the result is saved, below it as
+            // in the side panel.
+            Text {
+                y: parent.height + 7px;
+                width: 100%;
+                text: index + 1;
+                color: Theme.text;
+                font-size: Theme.small-text-size;
+                font-weight: cell.selected ? Theme.strong : 400;
+                horizontal-alignment: center;
+                accessible-role: none;
             }
 
             // Click selects (with Ctrl/Shift semantics); dragging past a
@@ -168,7 +169,11 @@ export component OrganizerGrid inherits Rectangle {
             touch := TouchArea {
                 property <length> press-x;
                 property <length> press-y;
+                // The button is down and Escape has not been pressed since.
+                property <bool> armed: false;
                 property <bool> dragging: false;
+                property <int> cancelled: root.cancel-request;
+                changed cancelled => { self.armed = false; self.dragging = false; }
                 // An open hand says "this can be dragged"; it closes while
                 // pages are being carried.
                 mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.grab;
@@ -178,6 +183,7 @@ export component OrganizerGrid inherits Rectangle {
                         && event.button == PointerEventButton.left) {
                         self.press-x = self.mouse-x;
                         self.press-y = self.mouse-y;
+                        self.armed = true;
                         self.dragging = false;
                     }
                     if (event.kind == PointerEventKind.down
@@ -189,18 +195,19 @@ export component OrganizerGrid inherits Rectangle {
                         && event.button == PointerEventButton.left) {
                         if (self.dragging) {
                             root.reorder-dropped();
-                        } else {
+                        } else if (self.armed) {
                             root.cell-clicked(
                                 index,
                                 event.modifiers.control,
                                 event.modifiers.shift);
                         }
+                        self.armed = false;
                         self.dragging = false;
                     }
                 }
                 double-clicked => { root.cell-activated(index); }
                 moved => {
-                    if (!self.dragging
+                    if (self.armed && !self.dragging
                         && (self.mouse-x - self.press-x > 6px
                             || self.press-x - self.mouse-x > 6px
                             || self.mouse-y - self.press-y > 6px
@@ -209,12 +216,26 @@ export component OrganizerGrid inherits Rectangle {
                         root.reorder-started(index);
                     }
                     if (self.dragging) {
-                        // Content coordinates: cell origin + local mouse.
-                        root.reorder-moved(
-                            cell.x + self.mouse-x,
-                            cell.y + self.mouse-y);
+                        root.drag-x = cell.x + self.mouse-x;
+                        root.drag-y = cell.y + self.mouse-y + flick.viewport-y;
+                        root.reorder-moved(root.drag-x, root.drag-y - flick.viewport-y);
                     }
                 }
+            }
+        }
+
+        // Near the top or the bottom a drag scrolls, faster nearer the edge.
+        // The pointer may be still, so the drop follows from here.
+        Timer {
+            property <length> into-top: root.edge - root.drag-y;
+            property <length> into-bottom: root.drag-y - (root.height - root.edge);
+            interval: 16ms;
+            running: root.dragged-cell >= 0 && (self.into-top > 0px || self.into-bottom > 0px);
+            triggered => {
+                flick.viewport-y = clamp(flick.viewport-y
+                    + (self.into-top > 0px ? min(self.into-top, root.edge) : -min(self.into-bottom, root.edge)) / 3,
+                    flick.height - flick.viewport-height, 0px);
+                root.reorder-moved(root.drag-x, root.drag-y - flick.viewport-y);
             }
         }
 

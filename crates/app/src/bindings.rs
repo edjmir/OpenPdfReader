@@ -21,7 +21,7 @@ use pdf_core::{Rotation, TextLook, TextRun};
 use crate::app::{
     fit_in_view, is_text_box_click, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout, GridStep,
     PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, clear_of_cover,
-    ORGANIZER_SPACING, PAGE_SPACING, nearby_raster_scale, percent_of_scale, raster_scale, scale_for_width, scale_of_percent,
+    ORGANIZER_NUMBER_HEIGHT, ORGANIZER_SPACING, PAGE_SPACING, nearby_raster_scale, percent_of_scale, raster_scale, scale_for_width, scale_of_percent,
 };
 use crate::error::{AppError, OpenFailure};
 use crate::export;
@@ -117,9 +117,12 @@ struct BatchOcr {
     done: usize,
     /// Words staged so far, for the final status message.
     words: usize,
-    /// Pages that yielded nothing: vanished mid-batch, failed to render
-    /// or recognize, or contained no readable text.
+    /// Pages that yielded nothing: vanished mid-batch, or without readable
+    /// text, or failed.
     skipped: usize,
+    /// How many of those failed, and why the last one did.
+    failed: usize,
+    problem: String,
     /// Language spec snapshot — toggles mid-run apply to the next batch.
     spec: String,
     sender: mpsc::Sender<BatchOcrResult>,
@@ -5263,6 +5266,8 @@ fn start_ocr(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache
         done: 0,
         words: 0,
         skipped: 0,
+        failed: 0,
+        problem: String::new(),
         spec: state.borrow().ocr_languages().spec(),
         sender,
         receiver,
@@ -5321,14 +5326,18 @@ fn dispatch_next_batch_page(state: &SharedAppState, batch: &mut BatchOcr) {
                         }
                         result => result,
                     };
+                    // Before the next page is drawn: one picture at a time.
+                    drop(page);
                     // A failed send means the batch was cancelled.
                     let _ = sender.send((original, words));
                 });
                 return;
             }
-            Err(_) => {
+            Err(error) => {
                 batch.done += 1;
                 batch.skipped += 1;
+                batch.failed += 1;
+                batch.problem = error.to_string();
             }
         }
     }
@@ -5361,11 +5370,16 @@ fn poll_batch_results(window: &AppWindow, state: &SharedAppState, cache: &Shared
                 }
             }
             Ok(_) => batch.skipped += 1,  // no readable text
-            Err(_) => batch.skipped += 1, // engine failure on this page
+            Err(error) => {
+                batch.skipped += 1;
+                batch.failed += 1;
+                batch.problem = error.to_string();
+            }
         }
         dispatch_next_batch_page(state, &mut batch);
     }
-    if !progressed {
+    // All done without any news: not one page could be drawn.
+    if !progressed && batch.done < batch.total {
         cache.borrow_mut().batch_ocr = Some(batch);
         return;
     }
@@ -5375,12 +5389,19 @@ fn poll_batch_results(window: &AppWindow, state: &SharedAppState, cache: &Shared
         (0, _) => "No readable text was found.".to_owned(),
         (words, pages) => format!(
             "Recognized {words} word(s) on {pages} page(s){}. Save to keep them.",
-            match batch.skipped {
+            match batch.skipped - batch.failed {
                 0 => String::new(),
                 skipped => format!("; {skipped} had no readable text"),
             }
         ),
     };
+    let failure = (batch.failed > 0).then(|| {
+        let done = if batch.words > 0 { format!("{summary} ") } else { String::new() };
+        format!(
+            "{done}{} page(s) could not be recognized. {}. Close other programs or documents and try again.",
+            batch.failed, batch.problem
+        )
+    });
     cache.borrow_mut().batch_ocr = (!finished).then_some(batch);
 
     // Staged layers changed: sync Save As…, the current page's OCR ✓ and
@@ -5388,7 +5409,10 @@ fn poll_batch_results(window: &AppWindow, state: &SharedAppState, cache: &Shared
     update_current_page_indicator(window, state, cache);
     refresh_batch_ui(window, state, cache);
     if finished {
-        window.notify(summary);
+        match failure {
+            Some(failure) => window.notify_error(failure),
+            None => window.notify(summary),
+        }
     }
 }
 
@@ -5591,6 +5615,9 @@ fn wire_export(window: &AppWindow, state: SharedAppState) {
             match result {
                 Ok(()) => window.notify(
                     format!("Exported page {label} to {}", target.display()),
+                ),
+                Err(error @ AppError::Pdf(pdf_core::PdfError::OutOfMemory { .. })) => window.notify_error(
+                    format!("Page {label} was not exported. {error}. Close other programs or documents and try again."),
                 ),
                 Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
             }
@@ -6016,6 +6043,16 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         }
     });
 
+    // Escape: the drag never happened.
+    let weak = window.as_weak();
+    let cache_cancel = cache.clone();
+    window.on_grid_reorder_cancelled(move || {
+        let Some(window) = weak.upgrade() else { return };
+        cache_cancel.borrow_mut().grid_drag = None;
+        window.set_dragged_grid_cell(-1);
+        window.set_grid_drop_x(-1.0);
+    });
+
     // Reorder drop: move the dragged cell — or the whole selection if the
     // dragged cell is part of it — before the target position.
     let weak = window.as_weak();
@@ -6046,6 +6083,10 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         let (Some(window), Some(cache)) = (weak.upgrade(), cache_weak.upgrade()) else {
             return;
         };
+        // A drag at the edge scrolls without a pause: draw on the way.
+        if window.get_dragged_grid_cell() >= 0 && cache.borrow().grid_render_timer.running() {
+            return;
+        }
         let weak_timer = window.as_weak();
         let state_timer = state_scroll.clone();
         let cache_timer = Rc::downgrade(&cache);
@@ -6140,7 +6181,7 @@ fn wire_organizer_keys(window: &AppWindow, state: SharedAppState, cache: SharedV
             let cursor = state_step.borrow().organizer_cursor();
             // Page Up and Page Down go as many rows as are in sight.
             let rows = layout.cells().get(cursor).map_or(1, |cell| {
-                (f64::from(window.get_organizer_height()) / (cell.height + ORGANIZER_SPACING)) as usize
+                (f64::from(window.get_organizer_height()) / (cell.height + ORGANIZER_NUMBER_HEIGHT + ORGANIZER_SPACING)) as usize
             });
             let (step, times) = match step {
                 0 => (GridStep::Left, 1),
