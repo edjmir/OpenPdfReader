@@ -253,6 +253,7 @@ dependencies = [
  "arboard",
  "ashpd",
  "dirs",
+ "i-slint-backend-testing",
  "image",
  "pdf-core",
  "pdf-ocr",

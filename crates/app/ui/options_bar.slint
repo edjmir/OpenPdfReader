@@ -61,6 +61,12 @@ export component OptionsBar inherits Rectangle {
     callback textbox-color-selected(int);
     // Asks for the font list, below the button (window coordinates).
     callback font-picker-requested(length, length);
+    in property <bool> font-list-open;
+    in property <bool> color-list-open;
+    in property <bool> size-list-open;
+    // Whether it has any control now, and not just a text.
+    out property <bool> usable: root.organizer || root.marking || root.text-controls || root.stamping
+        || root.annotation-selected || root.image-selected;
     // The keyboard goes back to the box being typed.
     callback back-to-typing();
     // Raised to bring the keyboard to the first text control.
@@ -78,14 +84,14 @@ export component OptionsBar inherits Rectangle {
     // While organizing, what fits: the words of "Reset…" before those of the
     // rotations. Sizes from hidden copies, as below.
     count-size := Text { visible: false; text: root.pages-text; font-size: Theme.text-size; font-weight: Theme.strong; }
-    all-size := ToolButton { visible: false; outlined: true; text: @tr("Select all"); }
-    clear-size := ToolButton { visible: false; outlined: true; text: @tr("Clear selection"); }
-    left-size := ToolButton { visible: false; icon: Icons.rotate-ccw; text: @tr("Rotate left"); }
-    right-size := ToolButton { visible: false; icon: Icons.rotate-cw; text: @tr("Rotate right"); }
-    move-size := ToolButton { visible: false; icon: Icons.move-horizontal; text: @tr("Move to…"); }
-    extract-size := ToolButton { visible: false; icon: Icons.file-output; text: @tr("Extract…"); }
-    remove-size := ToolButton { visible: false; icon: Icons.trash-2; text: @tr("Delete"); }
-    reset-size := ToolButton { visible: false; icon: Icons.list-restart; text: @tr("Reset page order and pages…"); }
+    all-size := ToolButton { visible: false; focusable: false; outlined: true; text: @tr("Select all"); }
+    clear-size := ToolButton { visible: false; focusable: false; outlined: true; text: @tr("Clear selection"); }
+    left-size := ToolButton { visible: false; focusable: false; icon: Icons.rotate-ccw; text: @tr("Rotate left"); }
+    right-size := ToolButton { visible: false; focusable: false; icon: Icons.rotate-cw; text: @tr("Rotate right"); }
+    move-size := ToolButton { visible: false; focusable: false; icon: Icons.move-horizontal; text: @tr("Move to…"); }
+    extract-size := ToolButton { visible: false; focusable: false; icon: Icons.file-output; text: @tr("Extract…"); }
+    remove-size := ToolButton { visible: false; focusable: false; icon: Icons.trash-2; text: @tr("Delete"); }
+    reset-size := ToolButton { visible: false; focusable: false; icon: Icons.list-restart; text: @tr("Reset page order and pages…"); }
     property <string> pages-text: root.selected-pages == 0
         ? @tr("Select pages to rotate, move, extract or delete them")
         : @tr("{n} page selected" | "{n} pages selected" % root.selected-pages);
@@ -100,7 +106,6 @@ export component OptionsBar inherits Rectangle {
         + left-size.preferred-width + right-size.preferred-width - 2 * Theme.control-size;
     // Asks for the list of sizes, as `color-list-requested`.
     callback size-list-requested(length, length, bool);
-    in property <int> size-focus-request;
 
     // The id of a menu entry, see `AppWindow.run`.
     callback command(string);
@@ -120,14 +125,14 @@ export component OptionsBar inherits Rectangle {
     // the words on its buttons. The room each thing takes comes from hidden
     // copies: it depends on the font and on the language.
     property <length> gap: 4px;
-    highlight-size := ToolButton { visible: false; icon: Icons.highlighter; text: "Highlight"; }
-    underline-size := ToolButton { visible: false; icon: Icons.underline; text: "Underline"; }
-    strike-size := ToolButton { visible: false; icon: Icons.strikethrough; text: "Strikethrough"; }
-    edit-size := ToolButton { visible: false; icon: Icons.pen-line; text: "Edit text"; }
-    delete-size := ToolButton { visible: false; icon: Icons.trash-2; text: "Delete"; }
-    manage-size := ToolButton { visible: false; icon: Icons.stamp; text: "Manage stamps…"; }
-    smaller-size := ToolButton { visible: false; icon: Icons.minus; text: "Smaller"; }
-    larger-size := ToolButton { visible: false; icon: Icons.plus; text: "Larger"; }
+    highlight-size := ToolButton { visible: false; focusable: false; icon: Icons.highlighter; text: "Highlight"; }
+    underline-size := ToolButton { visible: false; focusable: false; icon: Icons.underline; text: "Underline"; }
+    strike-size := ToolButton { visible: false; focusable: false; icon: Icons.strikethrough; text: "Strikethrough"; }
+    edit-size := ToolButton { visible: false; focusable: false; icon: Icons.pen-line; text: "Edit text"; }
+    delete-size := ToolButton { visible: false; focusable: false; icon: Icons.trash-2; text: "Delete"; }
+    manage-size := ToolButton { visible: false; focusable: false; icon: Icons.stamp; text: "Manage stamps…"; }
+    smaller-size := ToolButton { visible: false; focusable: false; icon: Icons.minus; text: "Smaller"; }
+    larger-size := ToolButton { visible: false; focusable: false; icon: Icons.plus; text: "Larger"; }
     hint-size := Hint { visible: false; wrap: no-wrap; text: root.hint; }
     name-size := ActiveColorName { visible: false; palette: root.shown-palette; index: root.shown-color; }
 
@@ -172,8 +177,6 @@ export component OptionsBar inherits Rectangle {
     // The palette on show, and the colour in use, for that list.
     out property <[PaletteColor]> list-palette: root.shown-palette;
     out property <int> list-color: root.shown-color;
-    // Raised to bring the keyboard back to the button that opens it.
-    in property <int> color-focus-request;
 
     public function choose-color(index: int) {
         if (root.text-controls) {
@@ -249,6 +252,7 @@ export component OptionsBar inherits Rectangle {
             text: root.textbox-font-label;
             tip: "Font";
             opens-list: true;
+            list-open: root.font-list-open;
             accessible-label: "Font, " + root.textbox-font-label;
             clicked => {
                 root.font-picker-requested(
@@ -308,8 +312,7 @@ export component OptionsBar inherits Rectangle {
             min-width: 48px;
         }
         if (root.marking || root.text-controls) && !root.with-swatches: ColorButton {
-            property <int> request: root.color-focus-request;
-            changed request => { self.focus(); }
+            list-open: root.color-list-open;
             palette: root.shown-palette;
             index: root.shown-color;
             clicked => {
@@ -462,8 +465,7 @@ export component OptionsBar inherits Rectangle {
             clicked => { root.command("delete-annotation"); }
         }
         if root.organizer: ToolButton {
-            property <int> request: root.size-focus-request;
-            changed request => { self.focus(); }
+            list-open: root.size-list-open;
             icon: Icons.layout-grid;
             tip: @tr("Page size");
             opens-list: true;

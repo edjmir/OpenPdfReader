@@ -32,5 +32,8 @@ image = { workspace = true }      # encode rendered pages as PNG/JPEG ("Exportâ€
 [target.'cfg(unix)'.dependencies]
 ashpd = { workspace = true }
 
+[dev-dependencies]
+i-slint-backend-testing = { workspace = true }  # names, roles, states and order of the controls (`accessibility_tests.rs`)
+
 [build-dependencies]
 slint-build = { workspace = true }  # compiles ui/*.slint into Rust at build time

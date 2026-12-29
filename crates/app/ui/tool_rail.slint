@@ -11,7 +11,7 @@ component RailButton inherits Pressable {
     in property <bool> active;
 
     accessible-role: radio-button;
-    accessible-label: root.text;
+    accessible-label: root.tip;
     accessible-checkable: true;
     accessible-checked: root.active;
 
@@ -48,7 +48,7 @@ export component ToolRail inherits Rectangle {
     width: 92px;
     background: Theme.chrome;
     clip: true;
-    accessible-role: groupbox;
+    accessible-role: radio-group;
     accessible-label: "Tools";
 
     VerticalLayout {

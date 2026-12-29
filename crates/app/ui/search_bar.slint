@@ -30,6 +30,7 @@ export component SearchBar inherits Rectangle {
     // Asks for the list of options, at that place of the window. True when
     // the keyboard asked.
     callback options-requested(length, length, bool);
+    in property <bool> options-open;
     callback cleared();
     callback previous();
     callback next();
@@ -56,7 +57,6 @@ export component SearchBar inherits Rectangle {
         root.submitted-query = input.text;
         root.submitted(input.text);
     }
-    public function focus-options() { options-button.focus(); }
     // 0 match case, 1 whole words, 2 ignore accents.
     public function toggle-option(which: int) {
         if (which == 0) {
@@ -86,7 +86,7 @@ export component SearchBar inherits Rectangle {
     drop-shadow-blur: 12px;
     drop-shadow-offset-y: 3px;
     drop-shadow-color: Theme.shadow;
-    accessible-role: groupbox;
+    accessible-role: AccessibleRole.search;
     accessible-label: @tr("Search");
 
     TouchArea { scroll-event(event) => { return accept; } }
@@ -98,6 +98,7 @@ export component SearchBar inherits Rectangle {
         input := Field {
             horizontal-stretch: 1;
             min-width: 130px;
+            in-dialog: false;
             placeholder: @tr("Search");
             // Enter and Down step forwards, Shift+Enter and Up backwards.
             key-pressed(event) => {
@@ -148,6 +149,7 @@ export component SearchBar inherits Rectangle {
             icon: Icons.case-sensitive;
             tip: @tr("Search options");
             opens-list: true;
+            list-open: root.options-open;
             toggle: true;
             active: root.match-case || root.whole-words || root.ignore-accents;
             clicked => {

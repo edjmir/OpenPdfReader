@@ -11,6 +11,54 @@ export struct PaletteColor {
     name: string,
 }
 
+// Where the keyboard is, for the controls and for `AppWindow`.
+export global Keyboard {
+    // Tab or F6 moved the focus last, not a click. What a click focuses too
+    // (the document) shows its focus only then.
+    in-out property <bool> in-use: false;
+    // A dialog is open, or a presentation: nothing behind it takes the focus.
+    in-out property <bool> modal: false;
+    // Every focus gets a number. The one of the control that has it, or had
+    // it last; 0 when that is the document, a text field or a dialog.
+    in-out property <int> serial: 0;
+    in-out property <int> last: 0;
+    // The control with this number takes the focus again.
+    in-out property <int> recall: 0;
+}
+
+// A part of the window that F6 goes to. It only passes keys on: disabled, it
+// never takes the focus itself.
+export component Zone inherits FocusScope {
+    // F6; true for backwards.
+    callback leave(bool);
+    // A key was pressed in it.
+    callback used();
+    // Brings the keyboard to its first control that can have it.
+    public function enter() { gate.focus(); }
+
+    enabled: false;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    capture-key-pressed(event) => {
+        root.used();
+        return reject;
+    }
+    key-pressed(event) => {
+        if (event.text == Key.F6 && !Keyboard.modal) {
+            root.leave(event.modifiers.shift);
+            return accept;
+        }
+        return reject;
+    }
+    // Asked for the focus, it hands it to the next that takes it.
+    gate := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: false;
+    }
+    @children
+}
+
 export component Icon inherits Image {
     in property <color> tint: Theme.text;
     width: Theme.icon-size;
@@ -56,6 +104,10 @@ export component Pressable inherits Rectangle {
     in property <bool> enabled: true;
     // Whether Tab stops here. A click never takes the focus.
     in property <bool> focusable: true;
+    // False for all but one of a list that the arrows go through.
+    in property <bool> tab-stop: true;
+    // Part of a dialog, and so within reach while one is open.
+    in property <bool> in-dialog: false;
     in property <length> ring-radius: Theme.radius;
     // Name and shortcut, shown when the pointer rests on it.
     in property <string> tip;
@@ -63,6 +115,15 @@ export component Pressable inherits Rectangle {
     out property <bool> pressed: touch.pressed;
     out property <bool> has-focus: focus.has-focus;
     callback clicked();
+    callback focus-gained();
+    callback focus-lost();
+    property <int> serial: 0;
+    property <int> recall: Keyboard.recall;
+    changed recall => {
+        if (self.recall == self.serial && self.serial != 0 && root.enabled && root.focusable) {
+            focus.focus();
+        }
+    }
 
     accessible-role: button;
     accessible-enabled: root.enabled;
@@ -79,8 +140,20 @@ export component Pressable inherits Rectangle {
 
     focus := FocusScope {
         width: 0px;
-        enabled: root.enabled && root.focusable;
+        // Disabled while it has the focus, it would not notice losing it.
+        enabled: (root.enabled && root.focusable) || self.has-focus;
+        focus-on-tab-navigation: root.tab-stop && (root.in-dialog || !Keyboard.modal);
+        focus-gained => {
+            Keyboard.serial += 1;
+            root.serial = Keyboard.serial;
+            if (!root.in-dialog) { Keyboard.last = root.serial; }
+            root.focus-gained();
+        }
+        focus-lost => { root.focus-lost(); }
         key-pressed(event) => {
+            if (Keyboard.modal && !root.in-dialog) {
+                return reject;
+            }
             if (event.text == " " || event.text == Key.Return) {
                 root.activate();
                 return accept;
@@ -90,7 +163,10 @@ export component Pressable inherits Rectangle {
     }
     touch := TouchArea {
         enabled: root.enabled;
-        clicked => { root.clicked(); }
+        clicked => {
+            Keyboard.in-use = false;
+            root.clicked();
+        }
     }
     // Above the touch area, which would keep the pointer from it.
     if root.tip != "": Rectangle {
@@ -108,6 +184,8 @@ export component ToolButton inherits Pressable {
     in property <string> text;
     // A small arrow after the text: it opens a list.
     in property <bool> opens-list: false;
+    // That list is open.
+    in property <bool> list-open: false;
     // Whether it can stay pressed, and whether it is.
     in property <bool> toggle: false;
     in property <bool> active: false;
@@ -118,6 +196,8 @@ export component ToolButton inherits Pressable {
     accessible-label: root.text != "" ? root.text : root.tip;
     accessible-checkable: root.toggle;
     accessible-checked: root.active;
+    accessible-expandable: root.opens-list;
+    accessible-expanded: root.list-open;
 
     height: Theme.control-size;
     min-width: Theme.control-size;
@@ -160,6 +240,7 @@ export component PushButton inherits Pressable {
     // The one Enter stands for.
     in property <bool> primary: false;
 
+    in-dialog: true;
     accessible-label: root.text;
 
     height: Theme.control-size;
@@ -208,6 +289,7 @@ export component Swatch inherits Pressable {
     in property <bool> active: false;
 
     tip: root.swatch.name;
+    accessible-role: radio-button;
     accessible-label: root.swatch.name;
     accessible-checkable: true;
     accessible-checked: root.active;
@@ -254,6 +336,7 @@ export component Tab inherits Pressable {
 
     accessible-role: tab;
     accessible-label: root.text;
+    accessible-item-selectable: true;
     accessible-item-selected: root.active;
 
     tip: root.as-icon ? root.text : "";
@@ -287,6 +370,7 @@ export component RadioRow inherits Pressable {
     in property <string> text;
     in property <bool> active;
 
+    in-dialog: true;
     accessible-role: radio-button;
     accessible-label: root.text;
     accessible-checkable: true;
@@ -324,6 +408,7 @@ export component CheckBox inherits Pressable {
     in-out property <bool> checked;
     callback toggled();
 
+    in-dialog: true;
     accessible-role: checkbox;
     accessible-label: root.text;
     accessible-checkable: true;
@@ -438,6 +523,7 @@ export component DropDown inherits Rectangle {
     accessible-label: root.label;
     accessible-value: root.current-value;
     accessible-expandable: true;
+    accessible-expanded: root.opened;
     accessible-action-expand => { root.open(); }
     accessible-action-default => { root.open(); }
     forward-focus: focus;
@@ -447,8 +533,10 @@ export component DropDown inherits Rectangle {
     border-color: Theme.control-border;
     border-radius: Theme.radius;
 
-    function open() {
+    property <bool> opened: false;
+    public function open() {
         focus.focus();
+        root.opened = true;
         popup.show();
     }
     function choose(index: int) {
@@ -501,6 +589,11 @@ export component DropDown inherits Rectangle {
 
     focus := FocusScope {
         width: 0px;
+        focus-on-tab-navigation: !Keyboard.modal;
+        focus-gained => {
+            Keyboard.last = 0;
+            root.opened = false;
+        }
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") {
                 root.open();
@@ -550,6 +643,7 @@ export component DropDown inherits Rectangle {
                             : (row.has-hover ? Theme.hover : transparent);
                         accessible-role: list-item;
                         accessible-label: option;
+                        accessible-item-selectable: true;
                         accessible-item-selected: position == root.index;
                         Text {
                             x: 8px;
@@ -582,7 +676,6 @@ export component DropDown inherits Rectangle {
     }
 }
 
-// Separates groups in a bar.
 // The colours in one button, where their row does not fit: the one in use, and
 // a list with all of them.
 export component ColorButton inherits Pressable {
@@ -592,8 +685,10 @@ export component ColorButton inherits Pressable {
     property <string> name: root.known ? root.palette[root.index].name : "";
 
     tip: root.name != "" ? "Colour: " + root.name : "Colour";
+    in property <bool> list-open: false;
     accessible-label: root.tip;
     accessible-expandable: true;
+    accessible-expanded: root.list-open;
 
     width: 52px;
     height: Theme.control-size;
@@ -616,6 +711,7 @@ export component ColorButton inherits Pressable {
     }
 }
 
+// Separates groups in a bar.
 export component Divider inherits Rectangle {
     width: 9px;
     horizontal-stretch: 0;
@@ -634,6 +730,8 @@ export component Field inherits Rectangle {
     in property <string> label: root.placeholder;
     in property <bool> enabled: true;
     in property <bool> password: false;
+    // False for the ones of the window itself.
+    in property <bool> in-dialog: true;
     in-out property <string> text <=> input.text;
     out property <bool> has-focus: input.has-focus;
     property <bool> revealed: false;
@@ -708,7 +806,10 @@ export component Field inherits Rectangle {
                     height: 100%;
                     vertical-alignment: center;
                     single-line: true;
-                    enabled: root.enabled;
+                    enabled: root.enabled && (root.in-dialog || !Keyboard.modal);
+                    changed has-focus => {
+                        if (self.has-focus && !root.in-dialog) { Keyboard.last = 0; }
+                    }
                     color: Theme.text;
                     selection-background-color: Theme.accent;
                     selection-foreground-color: Theme.on-accent;
@@ -730,6 +831,7 @@ export component Field inherits Rectangle {
         }
 
         if root.password: ToolButton {
+            in-dialog: true;
             icon: root.revealed ? Icons.eye-off : Icons.eye;
             tip: root.revealed ? "Hide password" : "Show password";
             clicked => { root.revealed = !root.revealed; }
@@ -746,6 +848,11 @@ export component Dialog inherits Rectangle {
     in property <string> title;
     in property <length> panel-width: 440px;
     in property <length> panel-height: layout.preferred-height;
+    // One of its controls takes the focus by itself; else the first one gets
+    // it.
+    in property <bool> own-focus: false;
+    init => { if (!root.own-focus) { gate.focus(); } }
+    public function enter() { gate.focus(); }
 
     width: 100%;
     height: 100%;
@@ -763,7 +870,15 @@ export component Dialog inherits Rectangle {
         border-color: Theme.divider;
         drop-shadow-blur: 24px;
         drop-shadow-color: Theme.shadow;
+        // Slint 1.17 has no role for a dialog.
+        accessible-role: groupbox;
+        accessible-label: root.title;
 
+        gate := FocusScope {
+            width: 0px;
+            height: 0px;
+            enabled: false;
+        }
         layout := VerticalLayout {
             padding: 20px;
             spacing: 12px;
@@ -782,6 +897,9 @@ export component Dialog inherits Rectangle {
                     font-weight: Theme.strong;
                     horizontal-stretch: 1;
                     wrap: word-wrap;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: self.text;
+                    accessible-live-region: assertive;
                 }
             }
 
@@ -794,6 +912,11 @@ export component Dialog inherits Rectangle {
 export component DialogText inherits Text {
     // 0 plain, 1 secondary, 2 error, 3 warning.
     in property <int> tone: 0;
+    // Read aloud when it appears, like an error is.
+    in property <bool> spoken: root.tone >= 2;
+    accessible-role: AccessibleRole.text;
+    accessible-label: self.text;
+    accessible-live-region: root.spoken ? AccessibleLiveness.polite : AccessibleLiveness.off;
     color: root.tone == 1 ? Theme.text-secondary
         : (root.tone == 2 ? Theme.error
         : (root.tone == 3 ? Theme.warning : Theme.text));

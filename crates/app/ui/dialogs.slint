@@ -15,11 +15,12 @@ export struct OcrLanguage {
 
 component CloseRow inherits HorizontalLayout {
     callback clicked();
+    in property <bool> takes-focus: true;
     alignment: end;
     PushButton {
         text: "Close";
         primary: true;
-        init => { self.focus(); }
+        init => { if (root.takes-focus) { self.focus(); } }
         clicked => { root.clicked(); }
     }
 }
@@ -43,6 +44,7 @@ export component PropertiesDialog inherits Dialog {
 
     icon: Icons.info;
     title: "Properties";
+    own-focus: true;
     panel-width: 520px;
 
     VerticalLayout {
@@ -70,6 +72,7 @@ export component AboutDialog inherits Dialog {
 
     icon: Icons.info;
     title: "OpenPdfReader " + root.version;
+    own-focus: true;
     panel-width: 460px;
 
     VerticalLayout {
@@ -88,7 +91,10 @@ component ShortcutRow inherits HorizontalLayout {
     in property <string> name;
     in property <string> keys;
     height: 26px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.name + ": " + root.keys;
     Text {
+        accessible-role: none;
         text: root.name;
         color: Theme.text;
         font-size: Theme.text-size;
@@ -96,6 +102,7 @@ component ShortcutRow inherits HorizontalLayout {
         horizontal-stretch: 1;
     }
     Text {
+        accessible-role: none;
         text: root.keys;
         color: Theme.text-secondary;
         font-size: Theme.text-size;
@@ -105,12 +112,15 @@ component ShortcutRow inherits HorizontalLayout {
 }
 
 export component ShortcutsDialog inherits Dialog {
-    // The menu's own table: what it shows is what works.
+    // The menu's own table, and that of the other keys: what it shows is what
+    // works.
     in property <[MenuTitle]> menus;
+    in property <[MenuTitle]> others;
     callback closed();
 
     icon: Icons.info;
     title: "Keyboard shortcuts";
+    own-focus: true;
     panel-width: 520px;
     panel-height: 640px;
 
@@ -138,28 +148,24 @@ export component ShortcutsDialog inherits Dialog {
                     VerticalLayout {
                         padding-right: 18px;
                         alignment: start;
-                        DialogText { text: "Reading"; font-weight: Theme.strong; }
-                        for row in [
-                            { name: "Previous / next page", keys: "Page Up / Page Down, ← / →" },
-                            { name: "First / last page", keys: "Home / End" },
-                            { name: "Scroll", keys: "↑ / ↓" },
-                            { name: "Zoom around the pointer", keys: "Ctrl+wheel" },
-                            { name: "Menu", keys: "F10, Alt+letter" },
-                            { name: "Leave what is in progress", keys: "Esc" },
-                        ]: ShortcutRow { name: row.name; keys: row.keys; }
-                        Rectangle { height: 10px; }
-                        DialogText { text: "Typing a text box"; font-weight: Theme.strong; }
-                        for row in [
-                            { name: "Bold / italic / underline", keys: "Ctrl+B / Ctrl+I / Ctrl+U" },
-                            { name: "To the options and back", keys: "Tab" },
-                        ]: ShortcutRow { name: row.name; keys: row.keys; }
+                        for group[index] in root.others: VerticalLayout {
+                            if index > 0: Rectangle { height: 10px; }
+                            DialogText { text: group.title; font-weight: Theme.strong; }
+                            for row in group.rows: VerticalLayout {
+                                ShortcutRow {
+                                    name: row.title;
+                                    keys: row.shortcut-text;
+                                }
+                            }
+                        }
                         for menu in root.menus: VerticalLayout {
                             Rectangle { height: 10px; }
                             DialogText { text: menu.title; font-weight: Theme.strong; }
                             for row in menu.rows: VerticalLayout {
                                 if row.shortcut-text != "" || row.shortcut.to-string() != "": ShortcutRow {
                                     name: row.title;
-                                    keys: row.shortcut-text != "" ? row.shortcut-text : row.shortcut.to-string();
+                                    keys: (row.shortcut-text != "" ? row.shortcut-text : row.shortcut.to-string())
+                                        + (row.also != "" ? ", " + row.also : "");
                                 }
                             }
                         }
@@ -186,6 +192,7 @@ export component PreferencesDialog inherits Dialog {
 
     icon: Icons.settings;
     title: "Preferences";
+    own-focus: true;
     panel-width: 460px;
 
     VerticalLayout {
@@ -196,6 +203,7 @@ export component PreferencesDialog inherits Dialog {
             for name[index] in ["Same as the system", "Light", "Dark"]: RadioRow {
                 text: name;
                 active: root.theme == index;
+                init => { if (self.active) { self.focus(); } }
                 clicked => { root.theme-selected(index); }
             }
         }
@@ -212,7 +220,7 @@ export component PreferencesDialog inherits Dialog {
                 tone: 1;
             }
         }
-        CloseRow { clicked => { root.closed(); } }
+        CloseRow { takes-focus: false; clicked => { root.closed(); } }
     }
 }
 
@@ -223,11 +231,13 @@ export component ResetPagesDialog inherits Dialog {
 
     icon: Icons.list-restart;
     title: @tr("Reset page order and pages?");
+    own-focus: true;
 
     VerticalLayout {
         spacing: 20px;
         DialogText {
-            text: @tr("The original order and the deleted pages will be restored. Rotations will not change.");
+            spoken: true;
+            text: @tr("The original order and the deleted pages will be restored. Rotations will not change. You can undo this.");
         }
         HorizontalLayout {
             spacing: 8px;
@@ -272,6 +282,7 @@ export component MovePagesDialog inherits Dialog {
     }
 
     icon: Icons.move-horizontal;
+    own-focus: true;
     title: @tr("Move {n} page" | "Move {n} pages" % root.count);
 
     VerticalLayout {

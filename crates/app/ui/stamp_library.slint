@@ -101,6 +101,7 @@ component StampEntry inherits Rectangle {
             alignment: center;
             PushButton {
                 text: "Place";
+                accessible-label: "Place " + root.stamp.name;
                 primary: true;
                 clicked => { root.place(); }
             }
@@ -111,10 +112,12 @@ component StampEntry inherits Rectangle {
             spacing: 4px;
             if root.mode == 0: PushButton {
                 text: "Rename";
+                accessible-label: "Rename " + root.stamp.name;
                 clicked => { root.mode = 2; }
             }
             if root.mode == 0: PushButton {
                 text: "Remove";
+                accessible-label: "Remove " + root.stamp.name;
                 clicked => {
                     root.focus-released();
                     root.mode = 1;
@@ -150,8 +153,11 @@ export component StampLibrary inherits Rectangle {
     callback rename-submitted(string, string);
     callback focus-released();
     callback closed();
+    // Raised when the control with the keyboard has gone.
+    in property <int> focus-request;
+    changed focus-request => { dialog.enter(); }
 
-    Dialog {
+    dialog := Dialog {
         icon: Icons.stamp;
         title: "Signature stamps";
         panel-width: 640px;
@@ -198,7 +204,7 @@ export component StampLibrary inherits Rectangle {
                 }
             }
 
-            if root.message != "": DialogText { text: root.message; }
+            if root.message != "": DialogText { text: root.message; spoken: true; }
 
             HorizontalLayout {
                 spacing: 8px;

@@ -6,7 +6,7 @@ import { ScrollView } from "std-widgets.slint";
 import { PageSlot } from "canvas.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { BadgeButton, FocusRing, ScrollBar, Tab, ToolButton } from "controls.slint";
+import { BadgeButton, FocusRing, Keyboard, Pressable, ScrollBar, Tab, ToolButton } from "controls.slint";
 
 // One row of the contents panel, precomputed by Rust from the PDF outline
 // (flat pre-order list; nesting expressed as depth).
@@ -22,6 +22,44 @@ component EmptyText inherits Text {
     color: Theme.text-secondary;
     font-size: Theme.text-size;
     wrap: word-wrap;
+}
+
+// A row of the contents or of the bookmarks. One of them is a stop for Tab;
+// the arrows go through the rest.
+component PanelRow inherits Pressable {
+    in property <string> text;
+    in property <length> indent;
+    in property <bool> muted;
+    // The row with the keyboard, or that would get it.
+    in property <bool> here;
+    // The keyboard is in this list.
+    in property <bool> list-focused;
+    in property <int> index;
+    in property <int> count;
+
+    tab-stop: root.here;
+    ring-radius: 2px;
+    changed here => { if (self.here && root.list-focused) { self.focus(); } }
+    init => { if (root.here && root.list-focused) { self.focus(); } }
+
+    accessible-role: list-item;
+    accessible-label: root.text;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
+
+    border-radius: Theme.radius;
+    background: root.has-hover ? Theme.hover : transparent;
+    Text {
+        x: root.indent;
+        width: max(0px, parent.width - self.x - 14px);
+        height: 100%;
+        vertical-alignment: center;
+        text: root.text;
+        color: root.muted ? Theme.text-secondary : Theme.text;
+        font-size: Theme.tab-text-size;
+        overflow: elide;
+        accessible-role: none;
+    }
 }
 
 export component Sidebar inherits Rectangle {
@@ -55,7 +93,28 @@ export component Sidebar inherits Rectangle {
     callback page-menu-by-key(int, length, length);
     // The arrows, on the list of pages: -1 up, 1 down.
     callback page-step(int);
-    public function focus-pages() { pages-keys.focus(); }
+    public function focus-pages() { root.pages-request += 1; }
+    property <int> pages-request;
+    // The keyboard is on one of the pages, or rows, of a tab.
+    property <bool> pages-focused;
+    property <bool> outline-focused;
+    property <bool> bookmarks-focused;
+    // The row it is on, or goes to.
+    property <int> outline-at;
+    property <int> bookmark-at;
+    changed outline => { root.outline-at = 0; }
+    // The last bookmark went, and the keyboard with it.
+    callback emptied();
+    function remove-bookmark(index: int) {
+        if (root.bookmarks.length == 1) {
+            root.bookmarks-focused = false;
+            root.bookmark-removed(root.bookmarks[index]);
+            root.emptied();
+        } else {
+            root.bookmark-at = min(index, root.bookmarks.length - 2);
+            root.bookmark-removed(root.bookmarks[index]);
+        }
+    }
     // Thumbnail reorder drag: slot picked up / pointer at column y / drop.
     callback reorder-started(int);
     callback reorder-moved(length);
@@ -80,6 +139,8 @@ export component Sidebar inherits Rectangle {
     clip: true;
 
     HorizontalLayout {
+        accessible-role: tab-list;
+        accessible-label: @tr("Side panel");
         y: 0px;
         height: root.tabs-height;
         padding: 4px;
@@ -116,8 +177,8 @@ export component Sidebar inherits Rectangle {
         // The list of pages is one stop for Tab: the arrows go from page to
         // page, and what opens a menu elsewhere opens it here.
         pages-keys := FocusScope {
-            enabled: root.active-tab == 0 && root.thumbnails.length > 0;
-            focus-on-click: false;
+            enabled: false;
+            visible: root.active-tab == 0;
             accessible-role: AccessibleRole.list;
             accessible-label: @tr("Pages");
             key-pressed(event) => {
@@ -132,210 +193,260 @@ export component Sidebar inherits Rectangle {
                 }
                 return reject;
             }
-        }
 
-        thumbs-flick := Flickable {
-            width: parent.width;
-            height: parent.height;
-            visible: root.active-tab == 0;
-            // Dragging a thumbnail *reorders* it (the wheel and the
-            // scrollbar scroll).
-            interactive: false;
-            viewport-width: self.width;
-            viewport-height: max(self.height, root.thumbnails-height);
-            changed viewport-y => { root.scrolled(); }
+            thumbs-flick := Flickable {
+                width: parent.width;
+                height: parent.height;
+                visible: root.active-tab == 0;
+                // Dragging a thumbnail *reorders* it (the wheel and the
+                // scrollbar scroll).
+                interactive: false;
+                viewport-width: self.width;
+                viewport-height: max(self.height, root.thumbnails-height);
+                changed viewport-y => { root.scrolled(); }
 
-            // See the reading canvas: pictures on whole pixels.
-            property <length> scroll-correction:
-                root.on-pixel(content.absolute-position.y + self.viewport-y)
-                - content.absolute-position.y - self.viewport-y;
+                // See the reading canvas: pictures on whole pixels.
+                property <length> scroll-correction:
+                    root.on-pixel(content.absolute-position.y + self.viewport-y)
+                    - content.absolute-position.y - self.viewport-y;
 
-            for slot[index] in root.thumbnails: row := Rectangle {
-                property <bool> current: index + 1 == root.current-page;
-                x: root.on-pixel(root.absolute-position.x + (root.width - slot.width) / 2) - root.absolute-position.x;
-                y: slot.y + thumbs-flick.scroll-correction;
-                width: slot.width;
-                height: slot.height;
-                background: Theme.page;
-                // The picked-up page floats as a dimmed ghost until
-                // dropped.
-                opacity: index == root.dragged-thumb ? 0.4 : 1;
+                for slot[index] in root.thumbnails: row := Rectangle {
+                    property <bool> current: index + 1 == root.current-page;
+                    accessible-role: list-item;
+                    accessible-label: row.current ? @tr("Page {} of {}, selected", index + 1, root.thumbnails.length)
+                        : @tr("Page {} of {}", index + 1, root.thumbnails.length);
+                    accessible-item-index: index;
+                    accessible-item-count: root.thumbnails.length;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.current;
+                    accessible-action-default => { root.page-clicked(index); }
+                    x: root.on-pixel(root.absolute-position.x + (root.width - slot.width) / 2) - root.absolute-position.x;
+                    y: slot.y + thumbs-flick.scroll-correction;
+                    width: slot.width;
+                    height: slot.height;
+                    background: Theme.page;
+                    // The picked-up page floats as a dimmed ghost until
+                    // dropped.
+                    opacity: index == root.dragged-thumb ? 0.4 : 1;
 
-                Image {
-                    source: slot.image;
-                    width: 100%;
-                    height: 100%;
-                }
-
-                // Around the picture, not over it.
-                Rectangle {
-                    property <length> edge: row.current ? 4px : 1px;
-                    x: -self.edge;
-                    y: -self.edge;
-                    width: parent.width + 2 * self.edge;
-                    height: parent.height + 2 * self.edge;
-                    border-width: row.current ? 2px : 1px;
-                    border-radius: row.current ? 4px : 0px;
-                    border-color: row.current ? Theme.accent : Theme.divider;
-                    if row.current && pages-keys.has-focus: FocusRing {
-                        radius: 5px;
-                        control-width: parent.width;
-                        control-height: parent.height;
+                    keys := FocusScope {
+                        property <bool> here: row.current;
+                        property <int> request: root.pages-request;
+                        focus-on-click: false;
+                        focus-on-tab-navigation: self.here && !Keyboard.modal;
+                        focus-gained => {
+                            Keyboard.last = 0;
+                            root.pages-focused = true;
+                        }
+                        focus-lost => { root.pages-focused = false; }
+                        changed here => { if (self.here && root.pages-focused) { self.focus(); } }
+                        changed request => { if (self.here) { self.focus(); } }
+                        init => { if (self.here && root.pages-focused) { self.focus(); } }
                     }
-                }
 
-                Text {
-                    y: parent.height + 6px;
-                    width: 100%;
-                    text: index + 1;
-                    color: row.current ? Theme.text : Theme.text-secondary;
-                    font-size: Theme.small-text-size;
-                    font-weight: row.current ? Theme.strong : 400;
-                    horizontal-alignment: center;
-                }
+                    Image {
+                        source: slot.image;
+                        width: 100%;
+                        height: 100%;
+                    }
 
-                // Click jumps to the page; dragging past a small
-                // threshold turns into a reorder instead (reported
-                // in column coordinates).
-                touch := TouchArea {
-                    property <length> press-y;
-                    property <bool> dragging: false;
-                    // An open hand says "this can be dragged"; it
-                    // closes while a page is being carried.
-                    mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.grab;
-
-                    pointer-event(event) => {
-                        if (event.kind == PointerEventKind.down
-                            && event.button == PointerEventButton.left) {
-                            self.press-y = self.mouse-y;
-                            self.dragging = false;
+                    // Around the picture, not over it.
+                    Rectangle {
+                        property <length> edge: row.current ? 4px : 1px;
+                        x: -self.edge;
+                        y: -self.edge;
+                        width: parent.width + 2 * self.edge;
+                        height: parent.height + 2 * self.edge;
+                        border-width: row.current ? 2px : 1px;
+                        border-radius: row.current ? 4px : 0px;
+                        border-color: row.current ? Theme.accent : Theme.divider;
+                        if keys.has-focus: FocusRing {
+                            radius: 5px;
+                            control-width: parent.width;
+                            control-height: parent.height;
                         }
-                        if (event.kind == PointerEventKind.down
-                            && event.button == PointerEventButton.right) {
-                            root.page-clicked(index);
-                            root.page-menu(index, self.absolute-position.x + self.mouse-x,
-                                self.absolute-position.y + self.mouse-y);
-                        }
-                        if (event.kind == PointerEventKind.up
-                            && event.button == PointerEventButton.left) {
-                            if (self.dragging) {
-                                root.reorder-dropped();
-                            } else {
-                                root.page-clicked(index);
+                    }
+
+                    Text {
+                        y: parent.height + 6px;
+                        width: 100%;
+                        text: index + 1;
+                        color: row.current ? Theme.text : Theme.text-secondary;
+                        font-size: Theme.small-text-size;
+                        font-weight: row.current ? Theme.strong : 400;
+                        horizontal-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    // Click jumps to the page; dragging past a small
+                    // threshold turns into a reorder instead (reported
+                    // in column coordinates).
+                    touch := TouchArea {
+                        property <length> press-y;
+                        property <bool> dragging: false;
+                        // An open hand says "this can be dragged"; it
+                        // closes while a page is being carried.
+                        mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.grab;
+
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down
+                                && event.button == PointerEventButton.left) {
+                                self.press-y = self.mouse-y;
+                                self.dragging = false;
                             }
-                            self.dragging = false;
+                            if (event.kind == PointerEventKind.down
+                                && event.button == PointerEventButton.right) {
+                                root.page-clicked(index);
+                                root.page-menu(index, self.absolute-position.x + self.mouse-x,
+                                    self.absolute-position.y + self.mouse-y);
+                            }
+                            if (event.kind == PointerEventKind.up
+                                && event.button == PointerEventButton.left) {
+                                if (self.dragging) {
+                                    root.reorder-dropped();
+                                } else {
+                                    root.page-clicked(index);
+                                }
+                                self.dragging = false;
+                            }
+                        }
+                        moved => {
+                            if (!self.dragging
+                                && (self.mouse-y - self.press-y > 6px
+                                    || self.press-y - self.mouse-y > 6px)) {
+                                self.dragging = true;
+                                root.reorder-started(index);
+                            }
+                            if (self.dragging) {
+                                root.reorder-moved(slot.y + self.mouse-y);
+                            }
                         }
                     }
-                    moved => {
-                        if (!self.dragging
-                            && (self.mouse-y - self.press-y > 6px
-                                || self.press-y - self.mouse-y > 6px)) {
-                            self.dragging = true;
-                            root.reorder-started(index);
-                        }
-                        if (self.dragging) {
-                            root.reorder-moved(slot.y + self.mouse-y);
-                        }
-                    }
-                }
 
-                // Delete button, revealed on hover (hidden on the last
-                // remaining page). Being on top, its click never reaches
-                // the drag area.
-                BadgeButton {
-                    x: parent.width - 26px;
-                    y: 2px;
-                    icon: Icons.x;
-                    tip: "Delete page";
-                    focusable: false;
-                    visible: (touch.has-hover || self.has-hover)
-                        && root.thumbnails.length > 1;
-                    clicked => { root.page-deleted(index); }
-                }
-            }
-
-            // Insertion line shown while a drag hovers a valid drop gap.
-            if root.drop-indicator-y >= 0px: Rectangle {
-                y: root.drop-indicator-y - 1px;
-                height: 3px;
-                width: 100%;
-                background: Theme.accent;
-            }
-        }
-
-        outline-flick := ScrollView {
-            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-            visible: root.active-tab == 1;
-
-            VerticalLayout {
-                alignment: start;
-                padding: 4px;
-                spacing: 2px;
-
-                for row[index] in root.outline: Rectangle {
-                    height: 28px;
-                    border-radius: Theme.radius;
-                    background: row-touch.has-hover ? Theme.hover : transparent;
-
-                    row-touch := TouchArea {
-                        clicked => { root.outline-clicked(index); }
-                    }
-
-                    Text {
-                        x: 8px + row.depth * 12px;
-                        width: max(0px, parent.width - self.x - 14px);
-                        height: 100%;
-                        vertical-alignment: center;
-                        text: row.title;
-                        // Entries without an in-document target are muted.
-                        color: row.has-page ? Theme.text : Theme.text-secondary;
-                        font-size: Theme.tab-text-size;
-                        overflow: elide;
-                    }
-                }
-            }
-        }
-
-        bookmarks-flick := ScrollView {
-            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
-            visible: root.active-tab == 2;
-
-            VerticalLayout {
-                alignment: start;
-                padding: 4px;
-                spacing: 2px;
-
-                for page[index] in root.bookmarks: Rectangle {
-                    height: 32px;
-                    border-radius: Theme.radius;
-                    background: bookmark-touch.has-hover ? Theme.hover : transparent;
-
-                    bookmark-touch := TouchArea {
-                        clicked => { root.bookmark-clicked(page); }
-                    }
-
-                    Text {
-                        x: 8px;
-                        width: max(0px, parent.width - 52px);
-                        height: 100%;
-                        vertical-alignment: center;
-                        text: "Page " + (page + 1);
-                        color: Theme.text;
-                        font-size: Theme.tab-text-size;
-                        overflow: elide;
-                    }
-
-                    // Remove button, revealed on row hover. Being on top,
-                    // its click does not bubble into the row's jump.
-                    ToolButton {
-                        x: parent.width - self.width - 12px;
-                        width: 32px;
-                        height: 100%;
+                    // Delete button, revealed on hover (hidden on the last
+                    // remaining page). Being on top, its click never reaches
+                    // the drag area.
+                    BadgeButton {
+                        x: parent.width - 26px;
+                        y: 2px;
                         icon: Icons.x;
-                        tip: "Remove bookmark";
+                        tip: "Delete page";
                         focusable: false;
-                        visible: bookmark-touch.has-hover || self.has-hover;
-                        clicked => { root.bookmark-removed(page); }
+                        visible: (touch.has-hover || self.has-hover)
+                            && root.thumbnails.length > 1;
+                        clicked => { root.page-deleted(index); }
+                    }
+                }
+
+                // Insertion line shown while a drag hovers a valid drop gap.
+                if root.drop-indicator-y >= 0px: Rectangle {
+                    y: root.drop-indicator-y - 1px;
+                    height: 3px;
+                    width: 100%;
+                    background: Theme.accent;
+                }
+            }
+        }
+
+        outline-keys := FocusScope {
+            enabled: false;
+            visible: root.active-tab == 1;
+            accessible-role: AccessibleRole.list;
+            accessible-label: @tr("Contents");
+            function to(index: int) { root.outline-at = clamp(index, 0, root.outline.length - 1); }
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) { self.to(root.outline-at - 1); return accept; }
+                if (event.text == Key.DownArrow) { self.to(root.outline-at + 1); return accept; }
+                if (event.text == Key.Home) { self.to(0); return accept; }
+                if (event.text == Key.End) { self.to(root.outline.length - 1); return accept; }
+                return reject;
+            }
+
+            outline-flick := ScrollView {
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+
+                VerticalLayout {
+                    alignment: start;
+                    padding: 4px;
+                    spacing: 2px;
+
+                    for row[index] in root.outline: PanelRow {
+                        height: 28px;
+                        text: row.title;
+                        indent: 8px + row.depth * 12px;
+                        // Entries without an in-document target are muted.
+                        muted: !row.has-page;
+                        accessible-enabled: row.has-page;
+                        here: index == root.outline-at;
+                        index: index;
+                        count: root.outline.length;
+                        list-focused: root.outline-focused;
+                        focus-gained => { root.outline-focused = true; }
+                        focus-lost => { root.outline-focused = false; }
+                        clicked => {
+                            root.outline-at = index;
+                            root.outline-clicked(index);
+                        }
+                    }
+                }
+            }
+        }
+
+        bookmarks-keys := FocusScope {
+            enabled: false;
+            visible: root.active-tab == 2;
+            accessible-role: AccessibleRole.list;
+            accessible-label: @tr("Bookmarks");
+            function to(index: int) { root.bookmark-at = clamp(index, 0, root.bookmarks.length - 1); }
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) { self.to(root.bookmark-at - 1); return accept; }
+                if (event.text == Key.DownArrow) { self.to(root.bookmark-at + 1); return accept; }
+                if (event.text == Key.Home) { self.to(0); return accept; }
+                if (event.text == Key.End) { self.to(root.bookmarks.length - 1); return accept; }
+                if (event.text == Key.Delete && root.bookmarks-focused) {
+                    root.remove-bookmark(root.bookmark-at);
+                    return accept;
+                }
+                return reject;
+            }
+
+            bookmarks-flick := ScrollView {
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+
+                VerticalLayout {
+                    alignment: start;
+                    padding: 4px;
+                    spacing: 2px;
+
+                    for page[index] in root.bookmarks: Rectangle {
+                        height: 32px;
+                        bookmark := PanelRow {
+                            text: @tr("Page {}", page + 1);
+                            accessible-description: @tr("Delete removes the bookmark");
+                            indent: 8px;
+                            here: index == min(root.bookmark-at, root.bookmarks.length - 1);
+                            index: index;
+                            count: root.bookmarks.length;
+                            list-focused: root.bookmarks-focused;
+                            focus-gained => { root.bookmarks-focused = true; }
+                            focus-lost => { root.bookmarks-focused = false; }
+                            clicked => {
+                                root.bookmark-at = index;
+                                root.bookmark-clicked(page);
+                            }
+                        }
+
+                        // Being on top, its click does not reach the row.
+                        ToolButton {
+                            x: parent.width - self.width - 12px;
+                            width: 32px;
+                            height: 100%;
+                            icon: Icons.x;
+                            tip: @tr("Remove bookmark");
+                            focusable: false;
+                            visible: bookmark.has-hover || self.has-hover || bookmark.has-focus;
+                            clicked => { root.remove-bookmark(index); }
+                        }
                     }
                 }
             }
@@ -354,21 +465,21 @@ export component Sidebar inherits Rectangle {
             viewport-y <=> thumbs-flick.viewport-y;
             viewport-height: thumbs-flick.viewport-height;
             visible-height: thumbs-flick.height;
-            visible: thumbs-flick.visible && self.viewport-height > self.visible-height;
+            visible: root.active-tab == 0 && self.viewport-height > self.visible-height;
         }
 
         ScrollBar {
             viewport-y <=> outline-flick.viewport-y;
             viewport-height: outline-flick.viewport-height;
             visible-height: outline-flick.visible-height;
-            visible: outline-flick.visible && self.viewport-height > self.visible-height;
+            visible: root.active-tab == 1 && self.viewport-height > self.visible-height;
         }
 
         ScrollBar {
             viewport-y <=> bookmarks-flick.viewport-y;
             viewport-height: bookmarks-flick.viewport-height;
             visible-height: bookmarks-flick.visible-height;
-            visible: bookmarks-flick.visible && self.viewport-height > self.visible-height;
+            visible: root.active-tab == 2 && self.viewport-height > self.visible-height;
         }
     }
 

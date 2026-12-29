@@ -18,6 +18,8 @@ export struct MenuRow {
     shortcut: keys,
     // How to write the shortcut when Slint's own way will not do.
     shortcut-text: string,
+    // A second one, answered elsewhere: only for the list of shortcuts.
+    also: string,
     // The shortcut does nothing now, although the entry can be chosen: a
     // text field is using the key.
     quiet: bool,

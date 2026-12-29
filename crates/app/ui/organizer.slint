@@ -5,7 +5,7 @@
 
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { FocusRing, Icon } from "controls.slint";
+import { FocusRing, Icon, Keyboard } from "controls.slint";
 
 // One grid cell. Geometry comes from Rust's GridLayout in content-block
 // coordinates (the grid centers the block); `image` stays empty until
@@ -28,8 +28,14 @@ export component OrganizerGrid inherits Rectangle {
     in property <int> dragged-cell: -1;
     // The whole selection goes with it.
     in property <bool> selection-dragged;
-    // The page with the keyboard, -1 until the keyboard is used.
+    // The page the keys act on, and that takes the focus.
     in property <int> cursor: -1;
+    in property <int> page-count;
+    // The focus is on one of the pages.
+    in-out property <bool> focused;
+    // Raised to bring it there; `take-over` does when the grid appears.
+    in property <int> focus-request;
+    in property <bool> take-over;
     in property <length> drop-x: -1px;
     in property <length> drop-y;
     in property <length> drop-height;
@@ -66,6 +72,8 @@ export component OrganizerGrid inherits Rectangle {
     property <length> edge: 48px;
 
     background: Theme.canvas;
+    accessible-role: AccessibleRole.list;
+    accessible-label: @tr("Pages");
 
     flick := Flickable {
         // Explicit size (the std-widgets ScrollView pattern; see canvas).
@@ -93,9 +101,12 @@ export component OrganizerGrid inherits Rectangle {
         }
 
         for cell[index] in root.cells: Rectangle {
+            property <bool> here: root.cursor == index;
             accessible-role: list-item;
-            accessible-label: @tr("Page {}", index + 1);
+            accessible-label: cell.selected ? @tr("Page {} of {}, selected", index + 1, root.page-count)
+                : @tr("Page {} of {}", index + 1, root.page-count);
             accessible-item-index: index;
+            accessible-item-count: root.page-count;
             accessible-item-selectable: true;
             accessible-item-selected: cell.selected;
             accessible-action-default => { root.cell-clicked(index, true, false); }
@@ -136,12 +147,28 @@ export component OrganizerGrid inherits Rectangle {
                 border-color: Theme.page;
                 Icon { source: Icons.check; tint: Theme.on-accent; }
             }
+            // Its keys are the window's: they go on up from here. Only one
+            // page is a stop for Tab.
+            keys := FocusScope {
+                property <bool> here: parent.here;
+                property <int> request: root.focus-request;
+                focus-on-click: false;
+                focus-on-tab-navigation: self.here && !Keyboard.modal;
+                focus-gained => {
+                    Keyboard.last = 0;
+                    root.focused = true;
+                }
+                focus-lost => { root.focused = false; }
+                changed here => { if (self.here && root.focused) { self.focus(); } }
+                changed request => { if (self.here) { self.focus(); } }
+                init => { if (self.here && (root.focused || root.take-over)) { self.focus(); } }
+            }
             if root.cursor == index: Rectangle {
                 x: -3px;
                 y: -3px;
                 width: parent.width + 6px;
                 height: parent.height + 6px;
-                FocusRing { radius: 4px; control-width: parent.width; control-height: parent.height; }
+                if keys.has-focus && Keyboard.in-use: FocusRing { radius: 4px; control-width: parent.width; control-height: parent.height; }
                 init => { self.place(); }
                 changed absolute-position => { self.place(); }
                 function place() {
@@ -181,6 +208,7 @@ export component OrganizerGrid inherits Rectangle {
                 pointer-event(event) => {
                     if (event.kind == PointerEventKind.down
                         && event.button == PointerEventButton.left) {
+                        Keyboard.in-use = false;
                         self.press-x = self.mouse-x;
                         self.press-y = self.mouse-y;
                         self.armed = true;

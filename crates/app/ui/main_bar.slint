@@ -29,7 +29,7 @@ export component MainBar inherits Rectangle {
     // keyboard asked.
     callback zoom-list-requested(length, length, bool);
 
-    public function focus-zoom() { zoom-button.focus(); }
+    in property <bool> zoom-list-open;
 
     property <bool> reading: root.page-count > 0 && !root.organizer;
     // The texts that an icon can stand for go when they do not fit.
@@ -104,7 +104,8 @@ export component MainBar inherits Rectangle {
         }
         page-field := Field {
             width: 52px;
-            label: "Page";
+            in-dialog: false;
+            label: root.page-count > 0 ? @tr("Page number, from 1 to {}", root.page-count) : @tr("Page number");
             enabled: root.reading;
             accepted(text) => {
                 root.page-entered(text);
@@ -157,6 +158,7 @@ export component MainBar inherits Rectangle {
             text: root.page-count > 0 ? root.zoom-percent + " %" : "–";
             tip: "Zoom";
             opens-list: true;
+            list-open: root.zoom-list-open;
             border-width: 1px;
             border-color: Theme.control-border.with-alpha(self.enabled ? 1 : 0.45);
             enabled: root.reading;

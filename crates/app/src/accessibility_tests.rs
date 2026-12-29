@@ -1,0 +1,444 @@
+//! What a keyboard and a screen reader find in the window: every control has
+//! a name and tells its state, Tab and F6 go through the parts in order.
+//!
+//! The control with the focus is found by the ring drawn around it, so these
+//! tests also say that the focus can be seen.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::Duration;
+
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_elapsed_time};
+use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, SharedString};
+
+use crate::AppWindow;
+use crate::app::{AppState, Tool};
+use crate::bindings::{self, SharedAppState};
+use crate::interface_settings::InterfaceSettings;
+
+struct Screen {
+    window: AppWindow,
+    state: SharedAppState,
+}
+
+impl Screen {
+    /// The window with a document of the corpus open, or none.
+    fn open(document: Option<&str>) -> Self {
+        // One platform for each thread, that is, for each test.
+        thread_local!(static PLATFORM: std::cell::OnceCell<()> = const { std::cell::OnceCell::new() });
+        PLATFORM.with(|platform| *platform.get_or_init(i_slint_backend_testing::init_no_event_loop));
+        let window = AppWindow::new().unwrap();
+        window.window().set_size(slint::LogicalSize::new(1300.0, 900.0));
+        let state = SharedAppState::new(
+            AppState::new(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .into(),
+        );
+        bindings::wire_interface(&window, InterfaceSettings::default());
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+        bindings::wire(&window, state.clone(), document.map(|name| corpus.join(name)));
+        window.show().unwrap();
+        let screen = Self { window, state };
+        screen.settle();
+        screen
+    }
+
+    /// Lets the timers and the `changed` handlers run.
+    fn settle(&self) {
+        for _ in 0..6 {
+            mock_elapsed_time(Duration::from_millis(20));
+        }
+    }
+
+    fn press(&self, key: impl Into<SharedString>) {
+        self.press_with(&[], key);
+    }
+
+    fn press_with(&self, modifiers: &[Key], key: impl Into<SharedString>) {
+        let key = key.into();
+        for &modifier in modifiers {
+            self.window.window().dispatch_event(WindowEvent::KeyPressed { text: modifier.into() });
+        }
+        self.window.window().dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        self.window.window().dispatch_event(WindowEvent::KeyReleased { text: key });
+        for &modifier in modifiers {
+            self.window.window().dispatch_event(WindowEvent::KeyReleased { text: modifier.into() });
+        }
+        self.settle();
+    }
+
+    /// Shift+Tab arrives as a key of its own.
+    fn tab(&self, backwards: bool) {
+        if backwards { self.press_with(&[Key::Shift], Key::Backtab) } else { self.press(Key::Tab) }
+    }
+
+    fn all(&self) -> Vec<ElementHandle> {
+        ElementQuery::from_root(&self.window).match_descendants().find_all()
+    }
+
+    /// The names of the controls with a ring around: one, or none.
+    fn focused(&self) -> Vec<String> {
+        // In one search: each asks every item whether it can be seen.
+        let ring = |element: &ElementHandle| {
+            element.type_name().is_some_and(|name| name == "FocusRing")
+                || element.bases().is_some_and(|mut bases| bases.any(|base| base == "FocusRing"))
+        };
+        let (rings, named): (Vec<_>, Vec<_>) = ElementQuery::from_root(&self.window)
+            .match_descendants()
+            .match_predicate(move |element| {
+                ring(element)
+                    || element.accessible_role().is_some_and(|role| interactive(role) || role == AccessibleRole::Main)
+                        && element.accessible_label().is_some_and(|label| !label.is_empty())
+            })
+            .find_all()
+            .into_iter()
+            .partition(ring);
+        // One ring is listed several times.
+        let mut places: Vec<(f32, f32)> = Vec::new();
+        for ring in &rings {
+            let (at, size) = (ring.absolute_position(), ring.size());
+            let middle = (at.x + size.width / 2.0, at.y + size.height / 2.0);
+            if !places.contains(&middle) {
+                places.push(middle);
+            }
+        }
+        places
+            .into_iter()
+            .map(|(x, y)| {
+                // The smallest thing with a name that holds its middle.
+                named
+                    .iter()
+                    .filter_map(|element| {
+                        let (at, size) = (element.absolute_position(), element.size());
+                        let holds = (at.x..=at.x + size.width).contains(&x) && (at.y..=at.y + size.height).contains(&y);
+                        holds.then_some((size.width * size.height, element))
+                    })
+                    .min_by(|one, other| one.0.total_cmp(&other.0))
+                    .and_then(|(_, element)| element.accessible_label())
+                    .map_or_else(|| format!("nothing named at {x}, {y}"), String::from)
+            })
+            .collect()
+    }
+
+    fn focus(&self) -> String {
+        let focused = self.focused();
+        assert_eq!(focused.len(), 1, "one control has the focus, and shows it: {focused:?}");
+        focused.into_iter().next().unwrap()
+    }
+
+    /// What Tab goes through, from the focus until it is back there.
+    fn round(&self, backwards: bool) -> Vec<String> {
+        let first = self.focus();
+        let mut stops = vec![first.clone()];
+        for _ in 0..120 {
+            self.tab(backwards);
+            let next = self.focus();
+            if next == first {
+                return stops;
+            }
+            stops.push(next);
+        }
+        panic!("Tab never comes back to {first}: {stops:?}");
+    }
+
+    /// The control with that name on screen.
+    fn control(&self, name: &str) -> ElementHandle {
+        let mut found: Vec<_> = self
+            .all()
+            .into_iter()
+            .filter(|element| element.accessible_label().is_some_and(|label| named(&label, name)))
+            .filter(|element| element.accessible_role().is_some_and(interactive) && element.size().width > 0.0)
+            .collect();
+        assert!(!found.is_empty(), "there is no control “{name}”");
+        found.remove(0)
+    }
+
+    /// Every control says what it is called and in what state it is.
+    fn check_names(&self, place: &str) {
+        let mut problems = BTreeSet::new();
+        for element in self.all() {
+            let Some(role) = element.accessible_role().filter(|&role| interactive(role)) else { continue };
+            let what = format!("{role:?} {:?} {:?}", element.id(), element.accessible_label());
+            if element.accessible_label().is_none_or(|label| label.trim().is_empty()) {
+                problems.insert(format!("{what} has no name"));
+            }
+            let states = match role {
+                AccessibleRole::Checkbox | AccessibleRole::RadioButton | AccessibleRole::Switch => {
+                    element.accessible_checkable() == Some(true) && element.accessible_checked().is_some()
+                }
+                AccessibleRole::Tab => {
+                    element.accessible_item_selectable() == Some(true) && element.accessible_item_selected().is_some()
+                }
+                AccessibleRole::Combobox => {
+                    element.accessible_expandable() == Some(true) && element.accessible_expanded().is_some()
+                }
+                _ => true,
+            };
+            if !states {
+                problems.insert(format!("{what} does not tell its state"));
+            }
+            if element.accessible_expandable() == Some(true) && element.accessible_expanded().is_none() {
+                problems.insert(format!("{what} does not tell whether it is open"));
+            }
+        }
+        // Whatever takes a click is a control, or lies in one.
+        assert!(problems.is_empty(), "{place}: {problems:#?}");
+    }
+}
+
+/// `label` is `name`, with its key or without.
+fn named(label: &str, name: &str) -> bool {
+    label == name || label.strip_prefix(name).is_some_and(|rest| rest.starts_with(" (") && rest.ends_with(')'))
+}
+
+fn interactive(role: AccessibleRole) -> bool {
+    matches!(
+        role,
+        AccessibleRole::Button
+            | AccessibleRole::Checkbox
+            | AccessibleRole::Combobox
+            | AccessibleRole::ListItem
+            | AccessibleRole::RadioButton
+            | AccessibleRole::Slider
+            | AccessibleRole::Spinbox
+            | AccessibleRole::Switch
+            | AccessibleRole::Tab
+            | AccessibleRole::TextInput
+    )
+}
+
+/// `names` are among `stops`, in that order.
+fn assert_in_order(stops: &[String], names: &[&str]) {
+    let mut rest = stops.iter();
+    for name in names {
+        assert!(rest.any(|stop| stop.starts_with(name)), "“{name}” is not in its place in {stops:#?}");
+    }
+}
+
+#[test]
+fn every_control_has_a_name_and_a_state() {
+    let screen = Screen::open(None);
+    screen.check_names("start screen");
+    let screen = Screen::open(Some("form.pdf"));
+    screen.check_names("a form");
+    let screen = Screen::open(Some("outline.pdf"));
+    for tab in 0..3 {
+        screen.window.set_sidebar_tab(tab);
+        screen.settle();
+        screen.check_names("side panel");
+    }
+    for tool in 0..5 {
+        screen.window.invoke_tool_selected(tool);
+        screen.settle();
+        screen.check_names("a tool");
+    }
+    screen.window.set_stamps_prompt(false);
+    for dialog in 1..=6 {
+        screen.window.set_info_dialog(dialog);
+        screen.settle();
+        screen.check_names("a dialog");
+    }
+    screen.window.set_info_dialog(0);
+    screen.window.set_encrypt_prompt(true);
+    screen.settle();
+    screen.check_names("protect");
+    screen.window.set_encrypt_prompt(false);
+    screen.window.set_close_prompt(true);
+    screen.settle();
+    screen.check_names("closing");
+    screen.window.set_close_prompt(false);
+    screen.window.invoke_organizer_toggle_requested();
+    screen.settle();
+    screen.check_names("organize");
+    // Every menu, submenus included.
+    screen.press(Key::F10);
+    for _ in 0..7 {
+        screen.check_names("a menu");
+        screen.press(Key::RightArrow);
+    }
+}
+
+#[test]
+fn the_controls_tell_their_state() {
+    let screen = Screen::open(Some("text.pdf"));
+    let checked = |name: &str| screen.control(name).accessible_checked();
+    assert_eq!(checked("Select (V)"), Some(true));
+    assert_eq!(checked("Text (T)"), Some(false));
+    screen.press("t");
+    assert_eq!(screen.state.borrow().tool(), Tool::TextBox);
+    assert_eq!(checked("Text (T)"), Some(true));
+    assert_eq!(checked("Select (V)"), Some(false));
+
+    // Colours, in the options of the marker.
+    screen.press("h");
+    assert_eq!(checked("Highlight"), Some(true));
+    assert_eq!(checked("Yellow"), Some(true));
+    assert_eq!(checked("Green"), Some(false));
+
+    // A list is open, or not.
+    let zoom = |screen: &Screen| {
+        screen
+            .all()
+            .into_iter()
+            .find(|element| {
+                element.accessible_expandable() == Some(true)
+                    && element.accessible_label().is_some_and(|label| label.starts_with("Zoom"))
+            })
+            .expect("the zoom button")
+    };
+    assert_eq!(zoom(&screen).accessible_expanded(), Some(false));
+    zoom(&screen).invoke_accessible_default_action();
+    screen.settle();
+    assert_eq!(zoom(&screen).accessible_expanded(), Some(true));
+    screen.press(Key::Escape);
+    assert_eq!(zoom(&screen).accessible_expanded(), Some(false));
+
+    // What cannot be done now, in the menu and in the bar.
+    assert_eq!(screen.control("Undo (Ctrl+Z)").accessible_enabled(), Some(false));
+    screen.press_with(&[Key::Alt], "e");
+    let undo = screen.all().into_iter().find(|element| {
+        element.accessible_label().is_some_and(|label| label.starts_with("Undo") && !label.contains("(Ctrl+Z)"))
+    });
+    assert_eq!(undo.expect("Undo, in the menu").accessible_enabled(), Some(false));
+    screen.press(Key::Escape);
+}
+
+#[test]
+fn the_pages_say_their_number_the_total_and_whether_they_are_selected() {
+    let screen = Screen::open(Some("three-pages.pdf"));
+    for (name, selected) in [("Page 1 of 3, selected", true), ("Page 2 of 3", false), ("Page 3 of 3", false)] {
+        let page = screen.control(name);
+        assert_eq!(page.accessible_role(), Some(AccessibleRole::ListItem));
+        assert_eq!(page.accessible_item_selected(), Some(selected));
+        assert_eq!(page.accessible_item_count(), Some(3));
+    }
+    screen.press("o");
+    screen.press(Key::RightArrow);
+    screen.press(" ");
+    assert!(screen.control("Page 2 of 3, selected").accessible_item_selected() == Some(true));
+}
+
+#[test]
+fn tab_goes_through_the_window_in_order_and_back() {
+    let screen = Screen::open(Some("form.pdf"));
+    screen.press("h");
+    screen.press(Key::F6);
+    screen.press_with(&[Key::Shift], Key::F6);
+    let stops = screen.round(false);
+    assert_in_order(
+        &stops,
+        &["Document", "fullname", "subscribe", "gender"],
+    );
+    screen.press(Key::F6);
+    // From the first of the main bar on.
+    let stops = screen.round(false);
+    assert_in_order(
+        &stops,
+        &[
+            "Page number", "Zoom", "Highlight", "Underline", "Yellow", "Select (V)", "Markup", "Text", "Image",
+            "Stamp", "Pages", "Contents", "Bookmarks", "Page 1 of 1", "Document", "fullname",
+        ],
+    );
+    let mut back = screen.round(true);
+    back[1..].reverse();
+    assert_eq!(stops, back, "backwards");
+}
+
+#[test]
+fn f6_goes_from_part_to_part() {
+    let screen = Screen::open(Some("text.pdf"));
+    let zones = |screen: &Screen, backwards: bool, count: usize| -> Vec<String> {
+        (0..count)
+            .map(|_| {
+                let shift: &[Key] = if backwards { &[Key::Shift] } else { &[] };
+                screen.press_with(shift, Key::F6);
+                screen.focus()
+            })
+            .collect()
+    };
+    // Reading, with nothing to choose about the tool.
+    let stops = zones(&screen, false, 4);
+    assert_in_order(&stops, &["Hide side panel", "Select (V)", "Pages", "Document"]);
+    let back = zones(&screen, true, 4);
+    assert_in_order(&back, &["Pages", "Select (V)", "Hide side panel", "Document"]);
+
+    // With the options of the marker, and the search.
+    screen.press("h");
+    screen.press_with(&[Key::Control], "f");
+    let stops = zones(&screen, false, 6);
+    assert_in_order(&stops, &["Hide side panel", "Highlight", "Select (V)", "Pages", "Document", "Search"]);
+    screen.press(Key::Escape);
+
+    // Organizing.
+    screen.press(Key::Escape);
+    screen.press(Key::F8);
+    let stops = zones(&screen, false, 3);
+    assert_in_order(&stops, &["Open…", "Select all", "Page 1 of"]);
+}
+
+#[test]
+fn the_focus_comes_back_from_a_dialog_a_menu_and_the_search() {
+    let screen = Screen::open(Some("text.pdf"));
+    // On some button of the bar.
+    screen.press(Key::F6);
+    screen.tab(false);
+    let button = screen.focus();
+    screen.press_with(&[Key::Control], ",");
+    assert_eq!(screen.window.get_info_dialog(), 4);
+    let inside = screen.round(false);
+    assert!(!inside.contains(&button) && inside.iter().any(|stop| stop == "Light"), "{inside:?}");
+    screen.press(Key::Escape);
+    assert_eq!(screen.window.get_info_dialog(), 0);
+    assert_eq!(screen.focus(), button, "after a dialog");
+
+    screen.press(Key::F10);
+    screen.press(Key::DownArrow);
+    screen.press(Key::Escape);
+    assert_eq!(screen.focus(), button, "after a menu");
+
+    screen.press_with(&[Key::Control], "f");
+    assert!(screen.focus().starts_with("Search"));
+    screen.press(Key::Escape);
+    assert!(screen.focus().starts_with("Document"), "after the search");
+
+    // A button that goes away with what it does.
+    screen.press("h");
+    screen.press_with(&[Key::Control], ",");
+    screen.press(Key::Escape);
+    assert!(screen.focus().starts_with("Document"));
+}
+
+#[test]
+fn the_second_keys_of_an_action_work_too() {
+    let screen = Screen::open(Some("text.pdf"));
+    screen.press_with(&[Key::Control], "f");
+    for letter in "hello".chars() {
+        screen.press(letter.to_string());
+    }
+    screen.press(Key::Return);
+    let hit = |screen: &Screen| screen.state.borrow().current_hit_index();
+    assert_eq!(screen.state.borrow().search_hits().len(), 2);
+    assert_eq!(hit(&screen), Some(0));
+    screen.press_with(&[Key::Control], "g");
+    assert_eq!(hit(&screen), Some(1), "Ctrl+G, from the search field");
+    screen.press_with(&[Key::Control, Key::Shift], "G");
+    assert_eq!(hit(&screen), Some(0), "Ctrl+Shift+G");
+    screen.press(Key::Escape);
+
+    screen.window.invoke_thumbnail_delete_requested(0);
+    let pages = |screen: &Screen| screen.window.get_page_count();
+    assert_eq!(pages(&screen), 1);
+    screen.press_with(&[Key::Control], "z");
+    assert_eq!(pages(&screen), 2);
+    screen.press_with(&[Key::Control, Key::Shift], "Z");
+    assert_eq!(pages(&screen), 1, "Ctrl+Shift+Z");
+    screen.press_with(&[Key::Control], "?");
+    assert_eq!(screen.window.get_info_dialog(), 2);
+}

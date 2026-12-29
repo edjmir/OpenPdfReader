@@ -67,6 +67,7 @@ export component Notice inherits Rectangle {
         if root.action != "": VerticalLayout {
             alignment: center;
             PushButton {
+                in-dialog: false;
                 text: root.action;
                 clicked => { root.action-clicked(); }
             }
@@ -74,6 +75,7 @@ export component Notice inherits Rectangle {
         if root.second-action != "": VerticalLayout {
             alignment: center;
             PushButton {
+                in-dialog: false;
                 text: root.second-action;
                 clicked => { root.second-action-clicked(); }
             }
@@ -106,6 +108,12 @@ export component TaskStrip inherits Rectangle {
     }
     visible: !root.late || root.waited;
 
+    // What a screen reader says: the start and every quarter, not each page.
+    property <string> spoken: "";
+    property <int> quarter: floor(max(0, root.progress) * 4);
+    changed quarter => { root.spoken = root.text; }
+    init => { root.spoken = root.text; }
+
     height: 40px;
     background: Theme.chrome;
 
@@ -127,7 +135,7 @@ export component TaskStrip inherits Rectangle {
             font-size: Theme.text-size;
             vertical-alignment: center;
             accessible-role: AccessibleRole.text;
-            accessible-label: self.text;
+            accessible-label: root.spoken;
             accessible-live-region: polite;
         }
         Rectangle {
@@ -157,6 +165,7 @@ export component TaskStrip inherits Rectangle {
             }
         }
         if root.can-cancel: PushButton {
+            in-dialog: false;
             text: "Cancel";
             clicked => { root.cancelled(); }
         }

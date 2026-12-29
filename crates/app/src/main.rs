@@ -3,6 +3,8 @@
 //! Creates the main window, wires UI callbacks to logic (see `bindings`),
 //! and runs the event loop until the user closes the window.
 
+#[cfg(test)]
+mod accessibility_tests;
 mod app;
 mod background;
 mod bindings;

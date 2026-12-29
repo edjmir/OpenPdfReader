@@ -3,13 +3,14 @@
 
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Divider, DropDown, Icon, Pressable, PushButton, ToolButton } from "controls.slint";
+import { Divider, DropDown, FocusRing, Icon, Pressable, PushButton, ToolButton, Keyboard } from "controls.slint";
 
 // One editable form-field widget, positioned over its page in content-block
 // coordinates (same space as the overlays). `kind`: 0 text, 1 checkbox,
 // 2 choice. The controls report edits by field `name`.
 export struct FormWidget {
     name: string,
+    label: string,    // what a screen reader calls it
     x: length,
     y: length,
     width: length,
@@ -1007,11 +1008,18 @@ export component PageCanvas inherits Rectangle {
             // in Poppler and re-renders), so nothing lingers on top. Checkboxes
             // and choices stay latent (the page render reflects their state);
             // a click toggles / opens them and re-renders.
-            for w in root.form-widgets: Rectangle {
+            for w in root.form-widgets: field := Rectangle {
                 x: flick.content-offset + w.x;
                 y: w.y;
                 width: w.width;
                 height: w.height;
+
+                property <bool> typing;
+                if field.typing && Keyboard.in-use: FocusRing {
+                    radius: 4px;
+                    control-width: field.width;
+                    control-height: field.height;
+                }
 
                 // Text field: opaque editable box only while focused.
                 if w.kind == 0: text-box := Rectangle {
@@ -1025,6 +1033,18 @@ export component PageCanvas inherits Rectangle {
                     drop-shadow-color: Theme.shadow;
 
                     text-input := TextInput {
+                        accessible-role: AccessibleRole.text-input;
+                        accessible-label: w.label;
+                        accessible-value: self.text;
+                        accessible-action-set-value(value) => {
+                            self.text = value;
+                            root.form-text-edited(w.name, value);
+                            root.form-committed(w.name);
+                        }
+                        enabled: !Keyboard.modal;
+                        // Undo changes it from outside.
+                        property <string> value: w.text-value;
+                        changed value => { if (!self.has-focus) { self.text = self.value; } }
                         // `dirty` gates the commit so unedited fields don't
                         // trigger a needless re-render on blur.
                         property <bool> dirty;
@@ -1037,6 +1057,7 @@ export component PageCanvas inherits Rectangle {
                         selection-background-color: Theme.page-accent;
                         selection-foreground-color: Theme.page;
                         font-size: min(max(parent.height * 0.55, 8px), 15px);
+                        vertical-alignment: center;
                         single-line: true;
                         init => { self.text = w.text-value; }
                         edited => {
@@ -1045,6 +1066,8 @@ export component PageCanvas inherits Rectangle {
                         }
                         changed has-focus => {
                             root.form-text-focused = self.has-focus;
+                            field.typing = self.has-focus;
+                            if (self.has-focus) { Keyboard.last = 0; }
                             if (!self.has-focus && self.dirty) {
                                 self.dirty = false;
                                 root.form-committed(w.name);
@@ -1054,21 +1077,29 @@ export component PageCanvas inherits Rectangle {
                 }
 
                 // Checkbox: latent; the page shows the state, a click toggles it.
-                if w.kind == 1: Rectangle {
+                if w.kind == 1: Pressable {
+                    accessible-role: checkbox;
+                    accessible-label: w.label;
+                    accessible-checkable: true;
+                    accessible-checked: w.bool-value;
+                    ring-radius: 3px;
                     border-radius: 3px;
                     background: Theme.page-accent.with-alpha(0.08);
                     border-width: 1px;
                     border-color: Theme.page-accent.with-alpha(0.33);
-                    TouchArea {
-                        clicked => { root.form-checkbox-toggled(w.name, !w.bool-value); }
-                    }
+                    clicked => { root.form-checkbox-toggled(w.name, !w.bool-value); }
                 }
 
                 // Radio option: a circle with a dot when this option is the
                 // group's selection. Drawn (opaque) rather than latent — Poppler
                 // can't be told which option to render without matching, so the
                 // overlay shows the live choice; a save+reopen renders natively.
-                if w.kind == 3: radio := Rectangle {
+                if w.kind == 3: radio := Pressable {
+                    accessible-role: radio-button;
+                    accessible-label: w.label + ": " + w.on-state;
+                    accessible-checkable: true;
+                    accessible-checked: w.bool-value;
+                    clicked => { root.form-radio-selected(w.name, w.on-state); }
                     background: Theme.page;
                     border-width: 1.5px;
                     border-color: Theme.page-accent;
@@ -1080,9 +1111,6 @@ export component PageCanvas inherits Rectangle {
                         border-radius: max(self.width, self.height);
                         background: w.bool-value ? Theme.page-accent : transparent;
                     }
-                    TouchArea {
-                        clicked => { root.form-radio-selected(w.name, w.on-state); }
-                    }
                 }
 
                 // Choice: latent hint until clicked, then a dropdown.
@@ -1093,15 +1121,23 @@ export component PageCanvas inherits Rectangle {
                     border-width: 1px;
                     border-color: choice.open ? transparent : Theme.page-accent.with-alpha(0.33);
 
-                    if !choice.open: TouchArea {
+                    if !choice.open: Pressable {
+                        accessible-role: combobox;
+                        accessible-label: w.label;
+                        accessible-value: w.text-value;
+                        accessible-expandable: true;
+                        ring-radius: 3px;
                         clicked => { choice.open = true; }
                     }
                     if choice.open: DropDown {
-                        label: w.name;
+                        label: w.label;
                         width: 100%;
                         height: 100%;
                         model: w.options;
-                        init => { self.current-value = w.text-value; }
+                        init => {
+                            self.current-value = w.text-value;
+                            self.open();
+                        }
                         selected(value) => { root.form-choice-selected(w.name, value); }
                     }
                 }
@@ -1200,6 +1236,7 @@ export component PageCanvas inherits Rectangle {
                     padding-top: 8px;
                     padding-bottom: 16px;
                     PushButton {
+                        in-dialog: false;
                         text: "Open…";
                         tip: "Ctrl+O";
                         primary: true;
@@ -1221,7 +1258,7 @@ export component PageCanvas inherits Rectangle {
                         height: 44px;
                         border-radius: Theme.radius;
                         background: self.has-hover ? Theme.hover : Theme.chrome;
-                        accessible-label: "Open " + entry.name;
+                        accessible-label: @tr("Open {}", entry.name);
                         accessible-description: entry.path;
                         clicked => { root.recent-clicked(index); }
 

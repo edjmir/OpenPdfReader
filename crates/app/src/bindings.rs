@@ -982,7 +982,9 @@ fn refresh_annotation_selection(window: &AppWindow, state: &SharedAppState, cach
         window.set_annotation_markup_kind(i32::try_from(index).unwrap_or(0));
     }
     window.set_annotation_kind(kind_index);
-    window.set_annotation_palette(palette_model(&swatches));
+    if let Some(palette) = changed_palette(&window.get_annotation_palette(), &swatches) {
+        window.set_annotation_palette(palette);
+    }
     window.set_annotation_color_index(color_index);
     let resize_handles: Vec<ResizeHandle> = resizable_annotation(&state_ref, &cache_ref)
         .map(|(rect, corners_only)| handles(rect, corners_only))
@@ -1808,8 +1810,28 @@ fn refresh_form_widgets(window: &AppWindow, state: &SharedAppState, cache: &Shar
             .collect(),
         None => Vec::new(),
     };
+    // The same fields are changed in place, for the one with the keyboard to
+    // keep it.
+    let shown = window.get_form_widgets();
+    let same = shown.row_count() == widgets.len()
+        && shown.iter().zip(&widgets).all(|(old, new)| {
+            old.name == new.name
+                && old.kind == new.kind
+                && old.on_state == new.on_state
+                && old.options.iter().eq(new.options.iter())
+        });
+    if same {
+        for (index, (old, mut new)) in shown.iter().zip(widgets).enumerate() {
+            // Equal, but another model.
+            new.options = old.options.clone();
+            if new != old {
+                shown.set_row_data(index, new);
+            }
+        }
+        return;
+    }
     window.set_form_widgets(ModelRc::from(Rc::new(VecModel::from(widgets))));
-    // The rebuilt fields start unfocused, and the ones they replace can no
+    // The new fields start unfocused, and the ones they replace can no
     // longer report losing the focus.
     window.set_form_text_focused(false);
 }
@@ -1825,6 +1847,7 @@ fn form_widget(
 ) -> FormWidget {
     let mut widget = FormWidget {
         name: field.name.as_str().into(),
+        label: field.label.as_str().into(),
         x: (placement.x + rect.x * scale) as f32,
         y: (placement.y + rect.y * scale) as f32,
         width: (rect.width * scale) as f32,
@@ -3452,6 +3475,13 @@ fn palette_model(colors: &[pdf_core::Rgb]) -> ModelRc<PaletteColor> {
         })
         .collect();
     ModelRc::from(Rc::new(VecModel::from(swatches)))
+}
+
+/// The palette to show, unless it is the one `shown`: replacing it would make
+/// the swatches anew, and the one with the keyboard would lose it.
+fn changed_palette(shown: &ModelRc<PaletteColor>, colors: &[pdf_core::Rgb]) -> Option<ModelRc<PaletteColor>> {
+    let palette = palette_model(colors);
+    (!shown.iter().eq(palette.iter())).then_some(palette)
 }
 
 /// How large the organizer shows the pages now.
@@ -5665,7 +5695,9 @@ fn refresh_markup_settings(window: &AppWindow, state: &SharedAppState) {
     let color = settings.color(kind);
     window.set_markup_color(slint::Color::from_rgb_u8(color.r, color.g, color.b));
     window.set_markup_kind(i32::try_from(kind_index).unwrap_or(0));
-    window.set_markup_palette(palette_model(palette(kind)));
+    if let Some(palette) = changed_palette(&window.get_markup_palette(), palette(kind)) {
+        window.set_markup_palette(palette);
+    }
     window.set_markup_color_index(i32::try_from(settings.color_index(kind)).unwrap_or(0));
 }
 
@@ -5980,8 +6012,7 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         state_click
             .borrow_mut()
             .organizer_click(index as usize, ctrl, shift);
-        // The pointer is in use now.
-        window.set_grid_cursor(-1);
+        window.set_grid_cursor(state_click.borrow().organizer_cursor() as i32);
         refresh_grid_selection(&window, &state_click, &cache_click);
     });
 
@@ -6014,7 +6045,6 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         cache_start.borrow_mut().grid_drag = Some((index, index));
         let selection_moves = state_start.borrow().organizer_selection().contains(&index);
         window.set_grid_selection_dragged(selection_moves);
-        window.set_grid_cursor(-1);
         window.set_dragged_grid_cell(index as i32);
     });
 
@@ -6151,7 +6181,7 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         };
         if moved {
             organizer_page_set_changed(&window, &state_move, &cache_move_to);
-            show_grid_cursor(&window, &state_move, &cache_move_to, false);
+            show_grid_cursor(&window, &state_move, &cache_move_to);
         }
     });
 
@@ -6161,7 +6191,7 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     window.on_grid_page_size_changed(move || {
         let Some(window) = weak.upgrade() else { return };
         refresh_organizer(&window, &state_size, &cache);
-        show_grid_cursor(&window, &state_size, &cache, false);
+        show_grid_cursor(&window, &state_size, &cache);
     });
 
     // "Extract…": save the selected pages (display order) as a new PDF.
@@ -6197,7 +6227,7 @@ fn wire_organizer_keys(window: &AppWindow, state: SharedAppState, cache: SharedV
         };
         state_step.borrow_mut().move_organizer_cursor(position, extend);
         refresh_grid_selection(&window, &state_step, &cache_step);
-        show_grid_cursor(&window, &state_step, &cache_step, true);
+        show_grid_cursor(&window, &state_step, &cache_step);
     });
 
     let weak = window.as_weak();
@@ -6208,7 +6238,7 @@ fn wire_organizer_keys(window: &AppWindow, state: SharedAppState, cache: SharedV
         let cursor = state_toggle.borrow().organizer_cursor();
         state_toggle.borrow_mut().organizer_click(cursor, true, false);
         refresh_grid_selection(&window, &state_toggle, &cache_toggle);
-        show_grid_cursor(&window, &state_toggle, &cache_toggle, true);
+        show_grid_cursor(&window, &state_toggle, &cache_toggle);
     });
 
     let weak = window.as_weak();
@@ -6247,9 +6277,8 @@ fn wire_organizer_keys(window: &AppWindow, state: SharedAppState, cache: SharedV
     });
 }
 
-/// Brings the page with the keyboard into sight and, once the keyboard is in
-/// use (`marked`), draws the focus around it.
-fn show_grid_cursor(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, marked: bool) {
+/// Brings the page the keys act on into sight.
+fn show_grid_cursor(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     let cursor = state.borrow().organizer_cursor();
     let scroll = -f64::from(window.get_grid_scroll_y());
     let view_height = f64::from(window.get_organizer_height());
@@ -6257,9 +6286,7 @@ fn show_grid_cursor(window: &AppWindow, state: &SharedAppState, cache: &SharedVi
     if shown != scroll {
         window.set_grid_scroll_y(-shown as f32);
     }
-    if marked || window.get_grid_cursor() >= 0 {
-        window.set_grid_cursor(cursor as i32);
-    }
+    window.set_grid_cursor(cursor as i32);
 }
 
 /// Extraction of the organizer selection: the selected pages, in display
@@ -6358,12 +6385,11 @@ fn enter_organizer(window: &AppWindow, state: &SharedAppState, cache: &SharedVie
         state_ref.move_organizer_cursor(current, false);
     }
     window.set_organizer(true);
-    window.set_grid_cursor(-1);
     window.set_grid_scroll_y(0.0);
     window.set_dragged_grid_cell(-1);
     window.set_grid_drop_x(-1.0);
     refresh_organizer(window, state, cache);
-    show_grid_cursor(window, state, cache, false);
+    show_grid_cursor(window, state, cache);
     window.invoke_focus_document();
 }
 
@@ -6432,6 +6458,8 @@ fn refresh_organizer(window: &AppWindow, state: &SharedAppState, cache: &SharedV
         window.set_organizer_selection_count(selection.len() as i32);
         window.set_grid_first_selected(selection.first().map_or(0, |&first| first as i32 + 1));
         cache_ref.grid_layout = layout;
+        // Before the pages: the one with the focus takes it as it appears.
+        window.set_grid_cursor(state_ref.organizer_cursor() as i32);
         cache_ref.grid.set_vec(cells);
     }
     render_visible_grid(window, state, cache);
