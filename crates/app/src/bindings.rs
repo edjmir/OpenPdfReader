@@ -3195,6 +3195,8 @@ fn show_text_box_editor(
         Vec::new()
     };
     let (caret_line, caret_x) = layout.position_of(caret);
+    window.set_textbox_can_undo(content.can_undo());
+    window.set_textbox_can_redo(content.can_redo());
 
     window.set_textbox_x((placement.x + draft.rect.x * scale) as f32);
     window.set_textbox_y((placement.y + draft.rect.y * scale) as f32);
@@ -3943,6 +3945,7 @@ fn restyle_typed_words(
     let new_box = draft.replaces.is_none();
     if let Some((size, steps)) = change.size {
         draft.font_size = size;
+        draft.content.forget_undone();
         if new_box {
             state.borrow_mut().step_text_box_size(steps);
         }

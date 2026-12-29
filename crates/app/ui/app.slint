@@ -563,6 +563,9 @@ export component AppWindow inherits Window {
     in property <length> textbox-x;
     in property <length> textbox-y;
     in property <length> textbox-width;
+    // While it is typed, Undo and Redo are about its words.
+    in property <bool> textbox-can-undo;
+    in property <bool> textbox-can-redo;
     in property <length> textbox-height;
     in property <length> textbox-font-size: 12px;
     in property <length> textbox-padding: 2px;
@@ -1727,8 +1730,8 @@ export component AppWindow inherits Window {
                     page-count: root.page-count;
                     zoom-percent: root.zoom-percent;
                     bookmarked: root.current-bookmarked;
-                    can-undo: root.can-undo || root.textbox-editing;
-                    can-redo: root.can-redo || root.textbox-editing;
+                    can-undo: root.textbox-editing ? root.textbox-can-undo : root.can-undo;
+                    can-redo: root.textbox-editing ? root.textbox-can-redo : root.can-redo;
                     panel-shown: root.panel-shown;
                     searching: root.search-open;
                     organizer: root.organizer;
