@@ -72,10 +72,10 @@ pub(super) fn wire_page_items(window: &AppWindow, state: SharedAppState, cache: 
 /// options are those of the annotation.
 fn step_item(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, forward: bool) {
     stop_arranging(window, cache);
-    let texts = window.global::<Texts>();
+    let words = texts(window);
     if state.borrow().tool() == Tool::PickImage {
         let Some((index, count)) = state.borrow_mut().step_image(forward) else {
-            window.notify(texts.invoke_no_images());
+            window.notify(words.invoke_no_images());
             return;
         };
         refresh_image_selection(window, state, cache);
@@ -85,7 +85,7 @@ fn step_item(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache
         return;
     }
     if !state.borrow().has_annotations() {
-        window.notify(texts.invoke_no_annotations());
+        window.notify(words.invoke_no_annotations());
         return;
     }
     // Before anything is selected: changing tool drops it.
@@ -124,7 +124,7 @@ fn say_selected(
     count: usize,
 ) {
     let position = page.and_then(|page| state.borrow().order_position(page)).unwrap_or(0);
-    window.set_selected_item(window.global::<Texts>().invoke_selected_item(
+    window.set_selected_item(texts(window).invoke_selected_item(
         kind,
         position as i32 + 1,
         index as i32 + 1,
@@ -174,10 +174,10 @@ fn bring_into_sight(
 }
 
 fn start(window: &AppWindow, cache: &SharedViewCache, what: Arranging) {
-    let texts = window.global::<Texts>();
+    let words = texts(window);
     let (phase, help) = match what {
-        Arranging::NewTextBox { .. } => (1, texts.invoke_placing_text()),
-        Arranging::Selected { .. } => (2, texts.invoke_moving_item()),
+        Arranging::NewTextBox { .. } => (1, words.invoke_placing_text()),
+        Arranging::Selected { .. } => (2, words.invoke_moving_item()),
     };
     cache.borrow_mut().arranging = Some(what);
     window.set_arranging(phase);

@@ -68,7 +68,7 @@ pub struct RenderRequest {
 /// A finished request: the pixels, or why there are none.
 pub struct RenderOutcome {
     pub request: RenderRequest,
-    pub result: Result<Picture, String>,
+    pub result: Result<Picture, pdf_core::PdfError>,
 }
 
 enum Job {
@@ -284,9 +284,8 @@ fn run(shared: &Shared, outcomes: &mpsc::Sender<RenderOutcome>, notify: &dyn Fn(
                             request.rotation,
                             |width, height| Some(Canvas(Picture::new(width, height))),
                         )
-                        .map(|canvas| canvas.0)
-                        .map_err(|error| error.to_string()),
-                    None => Err(open_error.clone()),
+                        .map(|canvas| canvas.0),
+                    None => Err(pdf_core::PdfError::Open(open_error.clone())),
                 };
                 if outcomes.send(RenderOutcome { request, result }).is_err() {
                     return; // the owner is gone

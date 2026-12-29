@@ -16,7 +16,7 @@ use slint::{ComponentHandle, SharedString};
 use crate::AppWindow;
 use crate::app::{AppState, Tool};
 use crate::bindings::{self, SharedAppState};
-use crate::interface_settings::InterfaceSettings;
+use crate::interface_settings::{InterfaceSettings, LanguageChoice};
 
 struct Screen {
     window: AppWindow,
@@ -42,7 +42,10 @@ impl Screen {
             )
             .into(),
         );
-        bindings::wire_interface(&window, InterfaceSettings::default());
+        let mut settings = InterfaceSettings::default();
+        // Not the one of the computer that runs the tests.
+        settings.set_language(LanguageChoice::English).unwrap();
+        bindings::wire_interface(&window, settings);
         let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
         bindings::wire(&window, state.clone(), document.map(|name| corpus.join(name)));
         window.show().unwrap();
@@ -680,4 +683,49 @@ fn annotations_and_images_are_reached_without_a_mouse() {
     assert_eq!(screen.window.get_page_count(), pages, "Delete does not take the page");
     screen.press(Key::Return);
     assert!(screen.focus().starts_with("Replace"), "{}", screen.focus());
+}
+
+#[test]
+fn the_interface_changes_language_at_once() {
+    let screen = Screen::open(Some("text.pdf"));
+    // The focus shows once the keyboard has moved it.
+    for _ in 0..4 {
+        screen.press(Key::F6);
+    }
+    screen.press_with(&[Key::Control], ",");
+    while !screen.focus().ends_with("Español") {
+        screen.tab(false);
+    }
+    screen.press(" ");
+    assert_eq!(screen.focus(), "Idioma: Español", "the control keeps the focus");
+    screen.check_names("the preferences in Spanish");
+    screen.press(Key::Escape);
+    assert_eq!(screen.focus(), "Documento, página 1 de 2");
+    assert_eq!(screen.control("Alejar").accessible_label().as_deref(), Some("Alejar (Ctrl+-)"));
+    let texts = crate::texts::texts(&screen.window);
+    assert_eq!(texts.invoke_percent(93), "93\u{a0}%");
+    assert_eq!(texts.invoke_ocr_without_text(1), "1 página no tenía texto legible.");
+    assert_eq!(texts.invoke_ocr_without_text(2), "2 páginas no tenían texto legible.");
+    assert_eq!(texts.invoke_stamp_added("Ana".into()), "Se agregó «Ana».");
+
+    // The menus answer to the letters of the language.
+    let check = |entries: [(&str, &str); 6]| {
+        for (letter, entry) in entries {
+            screen.press_with(&[Key::Alt], letter);
+            screen.control(entry);
+            screen.press(Key::Escape);
+        }
+    };
+    check([
+        ("a", "Combinar con otros PDF…"), ("e", "Resaltar selección"), ("v", "Dos páginas"),
+        ("p", "Extraer como PDF…"), ("h", "Reconocer texto (OCR)"), ("y", "Acerca de OpenPdfReader"),
+    ]);
+    screen.window.invoke_language_selected(1);
+    screen.settle();
+    assert_eq!(screen.focus(), "Document, page 1 of 2");
+    assert_eq!(crate::texts::texts(&screen.window).invoke_percent(93), "93%");
+    check([
+        ("f", "Merge with other PDFs…"), ("e", "Highlight selection"), ("v", "Two-page spread"),
+        ("p", "Extract as PDF…"), ("t", "Recognize text (OCR)"), ("h", "About OpenPdfReader"),
+    ]);
 }

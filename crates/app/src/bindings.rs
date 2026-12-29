@@ -25,12 +25,13 @@ use crate::app::{
 };
 use crate::error::{AppError, OpenFailure};
 use crate::export;
-use crate::interface_settings::{InterfaceSettings, PageSize, SidePanel, ThemeChoice};
+use crate::interface_settings::{LanguageChoice, InterfaceSettings, PageSize, SidePanel, ThemeChoice};
 use crate::markup_settings::{color_name, palette, LINE_PALETTE, MARKUP_KINDS};
 use crate::signature_stamps;
 use crate::text_draft::{word_around, TextDraft};
+use crate::print::{PrintOutcome, Printed};
 use crate::text_fonts::{TextFonts, BUILT_IN_FONT_NAME};
-use crate::text_looks::{cleaned, font_name, restyled, CommonLook, LookChange};
+use crate::text_looks::{cleaned, font_name, restyled, CommonLook, Lack, LookChange};
 use crate::resize_handles::{handle_at, handles, resized_stamp, resized_text_box, Handle};
 use crate::stamp_geometry::{default_stamp_size, stamp_view_rect};
 use crate::multiply::Ink;
@@ -38,8 +39,10 @@ use crate::render_worker::{Picture, RenderOutcome, RenderRequest, RenderTarget, 
 use crate::{
     AppWindow, MenuKeys, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PagePatch, PageSlot, RecentEntry,
     SearchHighlight, SelectionRect, SignatureRow, StampRow, TextEditRect,
-    PaletteColor, ResizeHandle, Texts,
+    CopyKind, PaletteColor, ResizeHandle, StampProblem, Texts,
 };
+
+use crate::texts::{ocr_reason, reason, texts};
 
 mod page_items;
 
@@ -126,7 +129,7 @@ struct BatchOcr {
     skipped: usize,
     /// How many of those failed, and why the last one did.
     failed: usize,
-    problem: String,
+    problem: slint::SharedString,
     /// Language spec snapshot — toggles mid-run apply to the next batch.
     spec: String,
     sender: mpsc::Sender<BatchOcrResult>,
@@ -555,6 +558,13 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     wire_text_edit(window, state.clone(), cache.clone());
     wire_image_edit(window, state.clone(), cache.clone());
     wire_print(window, state.clone(), cache.clone());
+    let weak = window.as_weak();
+    let (state_texts, cache_texts) = (state.clone(), cache.clone());
+    window.on_texts_changed(move || {
+        if let Some(window) = weak.upgrade() {
+            renew_texts(&window, &state_texts, &cache_texts);
+        }
+    });
     wire_page_items(window, state.clone(), cache.clone());
     wire_text_boxes(window, state.clone(), cache.clone());
     wire_links(window, state.clone(), cache.clone());
@@ -782,7 +792,7 @@ fn install_document(
     refresh_signatures(window, state);
     window.notify("");
     window.notify_error("");
-    window.invoke_offer_back("".into());
+    window.invoke_offer_back(0);
     offer_ocr(window, state, cache);
 
     // List the form fields (positions + values) once, so the in-canvas
@@ -832,18 +842,15 @@ fn offer_ocr(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache
     let state_ref = state.borrow();
     let offer = match state_ref.document() {
         Some(document) if document.image_only_count() > 0 => {
-            cache.borrow_mut().ocr_offered.insert(document.path().to_path_buf()).then(|| {
-                match document.image_only_count() {
-                    1 => "1 page is a scanned image: its text cannot be searched or selected.".to_owned(),
-                    count => format!(
-                        "{count} pages are scanned images: their text cannot be searched or selected."
-                    ),
-                }
-            })
+            cache
+                .borrow_mut()
+                .ocr_offered
+                .insert(document.path().to_path_buf())
+                .then(|| texts(window).invoke_scanned_pages(document.image_only_count() as i32))
         }
         _ => None,
     };
-    window.set_ocr_notice(offer.unwrap_or_default().into());
+    window.set_ocr_notice(offer.unwrap_or_default());
 }
 
 /// Brings the rendering documents in line with the pending deletions: an
@@ -990,7 +997,7 @@ fn refresh_annotation_selection(window: &AppWindow, state: &SharedAppState, cach
         window.set_annotation_markup_kind(i32::try_from(index).unwrap_or(0));
     }
     window.set_annotation_kind(kind_index);
-    if let Some(palette) = changed_palette(&window.get_annotation_palette(), &swatches) {
+    if let Some(palette) = changed_palette(window, &window.get_annotation_palette(), &swatches) {
         window.set_annotation_palette(palette);
     }
     window.set_annotation_color_index(color_index);
@@ -1073,9 +1080,7 @@ fn text_box_move_pressed(window: &AppWindow, state: &SharedAppState, cache: &Sha
             })
     };
     if armed.is_none() {
-        window.notify(
-            "This text box uses a font or characters that cannot be written on this computer: it can be deleted, not moved or edited",
-        );
+        window.notify(texts(window).invoke_fixed_text_box());
     }
     cache.borrow_mut().text_box_move = armed;
     state.borrow_mut().clear_selection();
@@ -1260,9 +1265,7 @@ fn reedit_selected_text_box(window: &AppWindow, state: &SharedAppState, cache: &
         }
         let Some(free_text) = state_ref.free_text_of(target) else {
             drop(state_ref);
-            window.notify(
-                "This text box uses a font or characters that cannot be written on this computer: it can be deleted, not moved or edited",
-            );
+            window.notify(texts(window).invoke_fixed_text_box());
             return;
         };
         let Some(page_size) = state_ref
@@ -1300,7 +1303,9 @@ fn refresh_signatures(window: &AppWindow, state: &SharedAppState) {
     let rows: Vec<SignatureRow> = state
         .borrow()
         .document()
-        .map(|document| document.signatures().iter().map(signature_row).collect())
+        .map(|document| {
+            document.signatures().iter().map(|signature| signature_row(&texts(window), signature)).collect()
+        })
         .unwrap_or_default();
     window.set_has_signatures(!rows.is_empty());
     window.set_signatures(ModelRc::from(Rc::new(VecModel::from(rows))));
@@ -1309,30 +1314,8 @@ fn refresh_signatures(window: &AppWindow, state: &SharedAppState) {
 /// Formats one validated signature for the panel: a signer line, a
 /// human-readable status with a severity `kind` (0 ok / 1 warning / 2
 /// error), and a details line (signing time, issuer, expiry).
-fn signature_row(signature: &pdf_core::SignatureField) -> SignatureRow {
-    use pdf_core::{CertificateStatus as Cert, SignatureStatus as Sig};
-
-    let (status, kind) = match signature.signature_status {
-        Sig::Valid => match signature.certificate_status {
-            Cert::Trusted => ("Valid signature".to_owned(), 0),
-            Cert::UnknownIssuer | Cert::UntrustedIssuer => (
-                "Valid, but the signer's certificate is not trusted".to_owned(),
-                1,
-            ),
-            Cert::Expired => ("Valid, but the certificate has expired".to_owned(), 1),
-            Cert::Revoked => ("Valid, but the certificate was revoked".to_owned(), 2),
-            _ => ("Valid signature (certificate not verified)".to_owned(), 1),
-        },
-        Sig::DigestMismatch => ("The document was modified after signing".to_owned(), 2),
-        Sig::Invalid => ("Invalid signature".to_owned(), 2),
-        Sig::DecodingError | Sig::GenericError => {
-            ("The signature could not be verified".to_owned(), 2)
-        }
-        Sig::NotVerified => ("Not verified (no signature backend available)".to_owned(), 1),
-        Sig::NotFound => ("No signature data".to_owned(), 1),
-        Sig::Unknown => ("Unknown signature status".to_owned(), 1),
-    };
-
+fn signature_row(texts: &Texts, signature: &pdf_core::SignatureField) -> SignatureRow {
+    let (state, kind) = crate::texts::signature_state(signature);
     let signer = signature
         .signer_name
         .clone()
@@ -1342,11 +1325,11 @@ fn signature_row(signature: &pdf_core::SignatureField) -> SignatureRow {
                 .as_ref()
                 .and_then(|cert| cert.subject_common_name.clone())
         })
-        .unwrap_or_else(|| "Unknown signer".to_owned());
+        .unwrap_or_else(|| texts.invoke_unknown_signer().into());
 
-    let mut details = Vec::new();
+    let mut details: Vec<String> = Vec::new();
     if let Some(signed_at) = &signature.signed_at {
-        details.push(format!("Signed {signed_at}"));
+        details.push(texts.invoke_signed_at(signed_at.into()).into());
     }
     if let Some(cert) = &signature.certificate {
         if let Some(issuer) = cert
@@ -1354,16 +1337,16 @@ fn signature_row(signature: &pdf_core::SignatureField) -> SignatureRow {
             .as_ref()
             .or(cert.issuer_organization.as_ref())
         {
-            details.push(format!("Issuer: {issuer}"));
+            details.push(texts.invoke_issued_by(issuer.into()).into());
         }
         if let Some(expires) = &cert.expires {
-            details.push(format!("Expires {expires}"));
+            details.push(texts.invoke_expires(expires.into()).into());
         }
     }
 
     SignatureRow {
         signer: signer.into(),
-        status: status.into(),
+        status: texts.invoke_signature_state(state),
         detail: details.join("  ·  ").into(),
         kind,
     }
@@ -1405,7 +1388,7 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: Share
                 window.invoke_stamps_closed();
                 select_tool(&window, &state_place, &cache_place, Tool::Stamp);
             }
-            Err(error) => window.set_stamps_message(error.into()),
+            Err(error) => window.set_stamps_message(reason(&texts(&window), &error)),
         }
     });
 
@@ -1460,8 +1443,8 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: Share
             }
         }
         window.set_stamps_message(match result {
-            Ok(()) => format!("Removed “{name}”.").into(),
-            Err(error) => error.to_string().into(),
+            Ok(()) => texts(&window).invoke_stamp_removed(name),
+            Err(error) => reason(&texts(&window), &error),
         });
         refresh_signature_stamps(&window, &state_remove);
         window.invoke_focus_document();
@@ -1484,16 +1467,16 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: Share
                     refresh_active_stamp(&window, &state_rename, &cache_rename);
                 }
                 let message = if renamed == name.as_str() {
-                    String::new()
+                    slint::SharedString::default()
                 } else {
-                    format!("Renamed “{name}” to “{renamed}”.")
+                    texts(&window).invoke_stamp_renamed(name, renamed.into())
                 };
-                window.set_stamps_message(message.into());
+                window.set_stamps_message(message);
                 refresh_signature_stamps(&window, &state_rename);
                 window.invoke_focus_document();
             }
             // The row keeps what was typed, to be corrected.
-            Err(error) => window.set_stamps_message(error.to_string().into()),
+            Err(error) => window.set_stamps_message(reason(&texts(&window), &error)),
         }
     });
 
@@ -1502,9 +1485,11 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: Share
         let weak = weak.clone();
         let state = state.clone();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let picked = rfd::AsyncFileDialog::new()
-                .set_title("Choose a picture of your signature")
-                .add_filter("Images", &["png", "jpg", "jpeg"])
+                .set_title(words.invoke_signature_title())
+                .add_filter(words.invoke_image_files(), &["png", "jpg", "jpeg"])
                 .pick_file()
                 .await;
             let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
@@ -1512,8 +1497,8 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: Share
             };
             let result = state.borrow_mut().signature_stamps_mut().add(picked.path());
             window.set_stamps_message(match result {
-                Ok(name) => format!("Added “{name}”.").into(),
-                Err(error) => error.to_string().into(),
+                Ok(name) => texts(&window).invoke_stamp_added(name.into()),
+                Err(error) => reason(&texts(&window), &error),
             });
             // Closed while the file dialog was up: nothing to redraw.
             if window.get_stamps_prompt() {
@@ -1535,7 +1520,8 @@ fn choose_stamp(
     state: &SharedAppState,
     cache: &SharedViewCache,
     name: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
+    let failed = |problem| AppError::Stamp { name: name.to_owned(), problem };
     let path = state
         .borrow()
         .signature_stamps()
@@ -1543,12 +1529,12 @@ fn choose_stamp(
         .iter()
         .find(|stamp| stamp.name == name)
         .map(|stamp| stamp.path.clone())
-        .ok_or_else(|| format!("“{name}” is no longer in the library"))?;
+        .ok_or_else(|| failed(StampProblem::Gone))?;
     let picture = signature_stamps::load_picture(&path)
-        .map_err(|error| format!("Could not read “{name}”: {error}"))?
+        .map_err(|_| failed(StampProblem::Unreadable))?
         .to_rgba8();
     if picture.width() == 0 || picture.height() == 0 {
-        return Err(format!("“{name}” is empty"));
+        return Err(failed(StampProblem::Empty));
     }
     let active = ActiveStamp {
         name: name.to_owned(),
@@ -1690,7 +1676,7 @@ fn stamp_released(window: &AppWindow, state: &SharedAppState, cache: &SharedView
     rebuild_stamp_overlay(window, state, cache);
     refresh_annotation_selection(window, state, cache);
     refresh_edit_state(window, state);
-    window.notify("Signature placed — drag it to move it, Delete removes it");
+    window.notify(texts(window).invoke_stamp_placed());
 }
 
 /// The stamp the current drag would place.
@@ -1756,6 +1742,7 @@ fn rebuild_stamp_overlay(window: &AppWindow, state: &SharedAppState, cache: &Sha
 
 /// Rebuilds the library's rows, decoding each picture into a small preview.
 fn refresh_signature_stamps(window: &AppWindow, state: &SharedAppState) {
+    let words = texts(window);
     let rows: Vec<StampRow> = state
         .borrow()
         .signature_stamps()
@@ -1766,18 +1753,18 @@ fn refresh_signature_stamps(window: &AppWindow, state: &SharedAppState) {
             let picture = match signature_stamps::load_picture(&stamp.path) {
                 Ok(picture) => picture,
                 // Still listed, so that it can be removed.
-                Err(error) => {
+                Err(_) => {
                     return StampRow {
                         name,
-                        warning: format!("Cannot be read: {error}").into(),
+                        warning: words.invoke_stamp_problem(StampProblem::Unreadable, stamp.name.as_str().into()),
                         ..StampRow::default()
                     }
                 }
             };
             let warning = if signature_stamps::has_transparency(&picture) {
-                ""
+                slint::SharedString::default()
             } else {
-                "No transparent background: it will cover what is under it."
+                words.invoke_stamp_opaque()
             };
             let preview = if picture.width().max(picture.height()) > STAMP_PREVIEW_SIZE {
                 picture.thumbnail(STAMP_PREVIEW_SIZE, STAMP_PREVIEW_SIZE)
@@ -1787,8 +1774,8 @@ fn refresh_signature_stamps(window: &AppWindow, state: &SharedAppState) {
             .to_rgba8();
             StampRow {
                 name,
-                detail: format!("{} × {} pixels", picture.width(), picture.height()).into(),
-                warning: warning.into(),
+                detail: words.invoke_stamp_size(picture.width() as i32, picture.height() as i32),
+                warning,
                 preview: Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
                     preview.as_raw(),
                     preview.width(),
@@ -2034,7 +2021,7 @@ fn wire_password(window: &AppWindow, state: SharedAppState, cache: SharedViewCac
         });
         state.borrow_mut().set_password_pending(None);
         if let Some(name) = name {
-            window.notify(format!("Opening {name} was cancelled"));
+            window.notify(texts(&window).invoke_opening_cancelled(name.into()));
         }
     });
 }
@@ -2046,12 +2033,7 @@ fn refresh_recent_files(window: &AppWindow, state: &SharedAppState) {
         .recent_files()
         .iter()
         .map(|entry| RecentEntry {
-            name: entry
-                .path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Untitled".to_owned())
-                .into(),
+            name: file_name_of(&entry.path).into(),
             path: entry.path.display().to_string().into(),
             pinned: entry.pinned,
         })
@@ -2091,7 +2073,7 @@ fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
                     window.set_search_missed(true);
                 }
             }
-            Err(error) => window.notify_error(format!("Could not search: {error}")),
+            Err(error) => window.notify_error(texts(&window).invoke_not_searched(reason(&texts(&window), &error))),
         }
     });
 
@@ -2112,7 +2094,7 @@ fn wire_search(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
         let Some(window) = weak.upgrade() else { return };
         let picked = state_pick.borrow_mut().select_current_hit();
         if let Err(error) = picked {
-            window.notify_error(format!("Could not select the match: {error}"));
+            window.notify_error(texts(&window).invoke_not_selected(reason(&texts(&window), &error)));
         }
         rebuild_selection_overlay(&window, &state_pick, &cache_pick);
     });
@@ -2149,9 +2131,11 @@ fn wire_open_dialog(window: &AppWindow, state: SharedAppState, cache: SharedView
         // The async dialog keeps the Slint event loop responsive; the future
         // runs on the UI thread, so no synchronization is needed.
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let picked = rfd::AsyncFileDialog::new()
-                .set_title("Open PDF")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_open_title())
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .pick_file()
                 .await;
             let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
@@ -2199,8 +2183,8 @@ fn wire_navigation(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                 state_typed.borrow_mut().set_current_page(page);
                 page_changed(&window, &state_typed, &cache_typed);
             }
-            None if count == 1 => window.notify("This document has only one page."),
-            None => window.notify(format!("There is no page “{}”. Type a number from 1 to {count}.", text.trim())),
+            None if count == 1 => window.notify(texts(&window).invoke_only_page()),
+            None => window.notify(texts(&window).invoke_no_such_page(text.trim().into(), count as i32)),
         }
     });
 
@@ -2534,7 +2518,7 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             organizer_page_set_changed(&window, &state, &cache);
         }
         refresh_form_widgets(&window, &state, &cache);
-        window.notify("Undid the last edit");
+        window.notify(texts(&window).invoke_undone());
         window.invoke_focus_document();
     });
 }
@@ -2553,7 +2537,7 @@ fn wire_redo(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
             organizer_page_set_changed(&window, &state, &cache);
         }
         refresh_form_widgets(&window, &state, &cache);
-        window.notify("Redid the last undone edit");
+        window.notify(texts(&window).invoke_redone());
         window.invoke_focus_document();
     });
 }
@@ -2930,7 +2914,7 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         };
         let (page, start, end) = mapped;
         if let Err(error) = state_drag.borrow_mut().update_selection(page, start, end) {
-            window.notify_error(error.to_string());
+            window.notify_error(texts(&window).invoke_not_selected(reason(&texts(&window), &error)));
             return;
         }
         rebuild_selection_overlay(&window, &state_drag, &cache_drag);
@@ -2946,9 +2930,10 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             None => return,
         };
         match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text)) {
-            Ok(()) => window.notify("Copied selection to clipboard"),
+            Ok(()) => window.notify(texts(&window).invoke_copied()),
             Err(error) => {
-                window.notify_error(format!("Could not copy: {error}"));
+                eprintln!("could not copy: {error}");
+                window.notify_error(texts(&window).invoke_not_copied());
             }
         }
     });
@@ -3335,11 +3320,7 @@ fn commit_text_box(window: &AppWindow, state: &SharedAppState, cache: &SharedVie
     // hidden natively as well as drawn as a pending one.
     refresh_view(window, state, cache);
     if let Some((font, characters)) = lacking.first() {
-        window.notify(
-            format!(
-                "{font} cannot draw “{characters}”: replaced with \"?\" — choose another font for it"
-            ),
-        );
+        window.notify(texts(window).invoke_replaced_characters(font.into(), characters.into()));
     }
 }
 
@@ -3475,8 +3456,11 @@ fn toggle_text_style(window: &AppWindow, state: &SharedAppState, cache: &SharedV
 fn refresh_text_box_settings(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     let state_ref = state.borrow();
     let (size, look) = text_box_look(&state_ref, &cache.borrow());
-    let font = look.font.as_ref().map_or("Several fonts", |font| font_name(font.as_deref()));
-    window.set_textbox_font_label(font.into());
+    let font = look.font.as_ref().map_or_else(
+        || texts(window).invoke_several_fonts(),
+        |font| font_name(font.as_deref()).into(),
+    );
+    window.set_textbox_font_label(font);
     window.set_textbox_bold_active(look.style.bold);
     window.set_textbox_italic_active(look.style.italic);
     window.set_textbox_underline_active(look.underline);
@@ -3492,7 +3476,7 @@ fn refresh_text_box_settings(window: &AppWindow, state: &SharedAppState, cache: 
         format!("{size:.1}")
     };
     window.set_textbox_size_label(label.into());
-    window.set_textbox_palette(palette_model(&LINE_PALETTE));
+    window.set_textbox_palette(palette_model(window, &LINE_PALETTE));
     let index = LINE_PALETTE
         .iter()
         .position(|&known| Some(known) == look.color)
@@ -3502,12 +3486,12 @@ fn refresh_text_box_settings(window: &AppWindow, state: &SharedAppState, cache: 
 }
 
 /// A palette as the swatches show it: colours with their names.
-fn palette_model(colors: &[pdf_core::Rgb]) -> ModelRc<PaletteColor> {
+fn palette_model(window: &AppWindow, colors: &[pdf_core::Rgb]) -> ModelRc<PaletteColor> {
     let swatches: Vec<PaletteColor> = colors
         .iter()
         .map(|&color| PaletteColor {
             color: slint::Color::from_rgb_u8(color.r, color.g, color.b),
-            name: color_name(color).into(),
+            name: texts(window).invoke_color_name(color_name(color).into()),
         })
         .collect();
     ModelRc::from(Rc::new(VecModel::from(swatches)))
@@ -3515,8 +3499,12 @@ fn palette_model(colors: &[pdf_core::Rgb]) -> ModelRc<PaletteColor> {
 
 /// The palette to show, unless it is the one `shown`: replacing it would make
 /// the swatches anew, and the one with the keyboard would lose it.
-fn changed_palette(shown: &ModelRc<PaletteColor>, colors: &[pdf_core::Rgb]) -> Option<ModelRc<PaletteColor>> {
-    let palette = palette_model(colors);
+fn changed_palette(
+    window: &AppWindow,
+    shown: &ModelRc<PaletteColor>,
+    colors: &[pdf_core::Rgb],
+) -> Option<ModelRc<PaletteColor>> {
+    let palette = palette_model(window, colors);
     (!shown.iter().eq(palette.iter())).then_some(palette)
 }
 
@@ -3531,6 +3519,7 @@ fn grid_page_size(window: &AppWindow) -> PageSize {
 /// Applies the saved theme and wires View ▸ Theme.
 pub fn wire_interface(window: &AppWindow, settings: InterfaceSettings) {
     show_theme(window, settings.theme());
+    show_language(window, settings.language());
     let panel = settings.panel();
     window.set_panel_shown(panel.shown);
     window.set_panel_width(panel.width as f32);
@@ -3552,6 +3541,21 @@ pub fn wire_interface(window: &AppWindow, settings: InterfaceSettings) {
             eprintln!("could not save the interface settings: {error}");
         }
         show_theme(&window, chosen);
+    });
+
+    let weak = window.as_weak();
+    let settings_language = settings.clone();
+    window.on_language_selected(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        let chosen = usize::try_from(index)
+            .ok()
+            .and_then(|index| LanguageChoice::ALL.get(index).copied())
+            .unwrap_or_default();
+        if let Err(error) = settings_language.borrow_mut().set_language(chosen) {
+            eprintln!("could not save the interface settings: {error}");
+        }
+        show_language(&window, chosen);
+        window.invoke_texts_changed();
     });
 
     let weak = window.as_weak();
@@ -3599,8 +3603,7 @@ fn wire_properties(window: &AppWindow, state: SharedAppState) {
         window.set_properties_folder(folder.display().to_string().into());
         window.set_properties_size(
             std::fs::metadata(document.path())
-                .map_or_else(|_| "Unknown: the file is not there any more".to_owned(), |file| file_size(file.len()))
-                .into(),
+                .map_or_else(|_| texts(&window).invoke_size_unknown(), |file| file_size(file.len()).into()),
         );
         window.set_properties_message("".into());
         window.set_info_dialog(1);
@@ -3614,7 +3617,8 @@ fn wire_properties(window: &AppWindow, state: SharedAppState) {
             return;
         };
         if let Err(error) = crate::links::open_folder(folder) {
-            window.set_properties_message(format!("Could not open the folder: {error}").into());
+            let error = AppError::Io { path: folder.to_owned(), source: error };
+            window.set_properties_message(texts(&window).invoke_folder_not_opened(reason(&texts(&window), &error)));
         }
     });
 }
@@ -3627,6 +3631,31 @@ fn file_size(bytes: u64) -> String {
     } else {
         format!("{:.1} MB", kilobytes / 1000.0)
     }
+}
+
+fn show_language(window: &AppWindow, language: LanguageChoice) {
+    let code = language.code(sys_locale::get_locale().as_deref());
+    if let Err(error) = slint::select_bundled_translation(code) {
+        eprintln!("the interface stays in English: {error}");
+    }
+    let index = LanguageChoice::ALL.iter().position(|&choice| choice == language);
+    window.set_language(index.unwrap_or(0) as i32);
+}
+
+/// Gives the texts that stay on screen again, in the language now in use.
+fn renew_texts(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    window.notify("");
+    window.notify_error("");
+    if !window.get_ocr_notice().is_empty() {
+        if let Some(document) = state.borrow().document() {
+            window.set_ocr_notice(texts(window).invoke_scanned_pages(document.image_only_count() as i32));
+        }
+    }
+    refresh_signatures(window, state);
+    refresh_markup_settings(window, state);
+    refresh_text_box_settings(window, state, cache);
+    refresh_annotation_selection(window, state, cache);
+    refresh_batch_ui(window, state, cache);
 }
 
 fn show_theme(window: &AppWindow, theme: ThemeChoice) {
@@ -3660,7 +3689,7 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             return;
         }
         refresh_view(&window, &state_delete, &cache_delete);
-        window.notify("Annotation removed (Ctrl+Z brings it back)");
+        window.notify(texts(&window).invoke_annotation_deleted());
     });
 
     // Pointer moved over the page with the Select tool: tell the canvas
@@ -3896,8 +3925,8 @@ fn restyle_text_box(
         refresh_view(window, state, cache);
     }
     refresh_text_box_settings(window, state, cache);
-    if let Ok(Some(message)) | Err(message) = outcome {
-        window.notify(message);
+    if let Ok(Some(lack)) | Err(lack) = outcome {
+        window.notify(crate::texts::lack(&texts(window), &lack));
     }
 }
 
@@ -3906,7 +3935,7 @@ fn restyle_typed_words(
     state: &SharedAppState,
     cache: &SharedViewCache,
     change: &TextBoxChange,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Lack>, Lack> {
     let mut cache_ref = cache.borrow_mut();
     let Some(draft) = cache_ref.text_box_editing.as_mut() else {
         return Ok(None);
@@ -3948,7 +3977,7 @@ fn restyle_typed_words(
 fn change_text_box_setting(
     state: &SharedAppState,
     change: &TextBoxChange,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Lack>, Lack> {
     let mut state_ref = state.borrow_mut();
     if let Some((_, steps)) = change.size {
         state_ref.step_text_box_size(steps);
@@ -4312,18 +4341,18 @@ fn build_pending_edits(state_ref: &AppState) -> Option<(std::path::PathBuf, pdf_
 /// Runs `work`, which writes a document, off the UI thread. Meanwhile the
 /// window answers and shows `text`, but takes no changes: they would not be
 /// in the file. It does not close either, see [`leave_after_writing`].
-async fn write_in_background<T: Send + 'static, E: std::fmt::Display + Send + 'static>(
+async fn write_in_background<T: Send + 'static, E: Into<AppError> + Send + 'static>(
     window: &AppWindow,
-    text: String,
+    text: slint::SharedString,
     work: impl FnOnce() -> Result<T, E> + Send + 'static,
-) -> Result<T, String> {
+) -> Result<T, AppError> {
     window.invoke_focus_document();
-    window.set_writing(text.into());
+    window.set_writing(text);
     let result = crate::background::run(work).await;
     window.set_writing(Default::default());
     match result {
-        Some(result) => result.map_err(|error| error.to_string()),
-        None => Err("the program that writes the file stopped".to_owned()),
+        Some(result) => result.map_err(Into::into),
+        None => Err(AppError::Stopped),
     }
 }
 
@@ -4344,6 +4373,24 @@ fn leave_after_writing(window: &AppWindow, written: bool, all_saved: bool) -> bo
         window.invoke_quit_requested();
     }
     all_saved
+}
+
+fn shown(path: &Path) -> slint::SharedString {
+    path.display().to_string().into()
+}
+
+/// The name of the open document without its extension, for the names of the
+/// files made from it.
+fn stem_of(window: &AppWindow, path: &Path) -> slint::SharedString {
+    match path.file_stem() {
+        Some(stem) => stem.to_string_lossy().into_owned().into(),
+        None => texts(window).invoke_untitled(),
+    }
+}
+
+/// A failure to write: `why`, and that there is no file.
+fn notify_nothing_written(window: &AppWindow, error: &AppError) {
+    window.notify_error(texts(window).invoke_nothing_written(reason(&texts(window), error)));
 }
 
 fn file_name_of(path: &Path) -> String {
@@ -4368,7 +4415,7 @@ fn save_in_place(window: &AppWindow, state: &SharedAppState, cache: &SharedViewC
     let job = async move {
         let Some(window) = weak.upgrade() else { return };
         let target = source.clone();
-        let written = write_in_background(&window, format!("Saving {}…", file_name_of(&source)), move || {
+        let written = write_in_background(&window, texts(&window).invoke_saving(file_name_of(&source).into()), move || {
             pdf_write::save_with_edits(&target, &target, &edits)
         })
         .await;
@@ -4383,11 +4430,11 @@ fn save_in_place(window: &AppWindow, state: &SharedAppState, cache: &SharedViewC
                 open_document_at(&window, &state, &cache, &source);
                 window.set_scroll_y(place);
                 render_visible(&window, &state, &cache);
-                window.notify(format!("Saved to {}", source.display()));
+                window.notify(texts(&window).invoke_saved(shown(&source)));
             }
-            Err(error) => window.notify_error(format!(
-                "Could not save: {error}. Your changes are still here: try Save As…, in another folder."
-            )),
+            Err(error) => {
+                window.notify_error(texts(&window).invoke_not_saved(reason(&texts(&window), &error)));
+            }
         }
     };
     if let Err(error) = slint::spawn_local(job) {
@@ -4477,48 +4524,47 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             let Some((source, edits)) = build_pending_edits(&state_ref) else {
                 return;
             };
-            let stem = source
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
-            let suffix = if !state_ref.has_unsaved_edits() {
-                "copy"
+            let stem = stem_of(&window, &source);
+            let kind = if !state_ref.has_unsaved_edits() {
+                CopyKind::Copy
             } else if !edits.form_values.is_empty() {
-                "filled"
+                CopyKind::Filled
             } else if !edits.ocr_text.is_empty() {
-                "searchable"
+                CopyKind::Searchable
             } else if edits.markups.iter().all(|markup| markup.kind == pdf_core::MarkupKind::Highlight)
                 && !edits.markups.is_empty()
             {
-                "highlighted"
+                CopyKind::Highlighted
             } else if !edits.markups.is_empty() {
-                "marked up"
+                CopyKind::Marked
             } else if !edits.free_texts.is_empty() {
-                "annotated"
+                CopyKind::Annotated
             } else if !edits.stamps.is_empty() {
-                "stamped"
+                CopyKind::Stamped
             } else if !edits.rotations.is_empty() {
-                "rotated"
+                CopyKind::Rotated
             } else if !edits.image_edits.is_empty() {
-                "images"
+                CopyKind::Images
             } else if !edits.text_edits.is_empty()
                 || !edits.deleted_annotations.is_empty()
                 || state_ref.pages_deleted()
             {
-                "edited"
+                CopyKind::Edited
             } else {
-                "reordered"
+                CopyKind::Reordered
             };
-            (source, edits, format!("{stem} ({suffix}).pdf"))
+            (source, edits, format!("{}.pdf", texts(&window).invoke_copy_name(kind, stem)))
         };
 
         let weak = window.as_weak();
         let state = state.clone();
         let cache = cache.clone();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Save edited copy")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_save_copy_title())
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
             if let Some(directory) = source.parent() {
                 picker = picker.set_directory(directory);
@@ -4528,44 +4574,8 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                 return; // dialog cancelled, or window already closed
             };
 
-            let mut saved = Vec::new();
-            if !edits.markups.is_empty() {
-                saved.push(format!("{} markup(s)", edits.markups.len()));
-            }
-            if !edits.free_texts.is_empty() {
-                saved.push(format!("{} text box(es)", edits.free_texts.len()));
-            }
-            if !edits.stamps.is_empty() {
-                saved.push(format!("{} signature stamp(s)", edits.stamps.len()));
-            }
-            if !edits.deleted_annotations.is_empty() {
-                saved.push(format!(
-                    "{} annotation(s) removed",
-                    edits.deleted_annotations.len()
-                ));
-            }
-            if !edits.rotations.is_empty() {
-                saved.push(format!("rotation on {} page(s)", edits.rotations.len()));
-            }
-            if !edits.page_order.is_empty() {
-                saved.push("the new page arrangement".to_owned());
-            }
-            if !edits.ocr_text.is_empty() {
-                saved.push(format!("OCR text for {} page(s)", edits.ocr_text.len()));
-            }
-            if !edits.text_edits.is_empty() {
-                saved.push(format!("{} text edit(s)", edits.text_edits.len()));
-            }
-            if !edits.image_edits.is_empty() {
-                saved.push(format!("{} image(s)", edits.image_edits.len()));
-            }
-            let what = if saved.is_empty() {
-                "a copy".to_owned()
-            } else {
-                saved.join(" and ")
-            };
             let target = picked.path().to_path_buf();
-            let text = format!("Saving {}…", file_name_of(&target));
+            let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = write_in_background(&window, text, move || {
                 pdf_write::save_with_edits(&source, &target, &edits)
             })
@@ -4578,11 +4588,9 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                     // Continue reading in the saved copy: both edits show
                     // natively there, and the pending state resets.
                     open_document_at(&window, &state, &cache, picked.path());
-                    window.notify(
-                        format!("Saved {what} to {}", picked.path().display()),
-                    );
+                    window.notify(texts(&window).invoke_saved(shown(picked.path())));
                 }
-                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4611,28 +4619,29 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             else {
                 return;
             };
-            let stem = document
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
+            let stem = stem_of(&window, document.path());
             // Numbered as the page indicator shows it.
             let shown = state_ref.order_position(image.page).unwrap_or(image.page) + 1;
             (
                 image.page,
                 image.rect,
                 document.path().parent().map(Path::to_path_buf),
-                format!("{stem} - image p{shown} {}x{}.png", image.width, image.height),
+                format!(
+                    "{}.png",
+                    texts(&window).invoke_image_name(stem, shown as i32, image.width as i32, image.height as i32)
+                ),
             )
         };
 
         let weak = window.as_weak();
         let state = state_save.clone();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Save image")
-                .add_filter("PNG image", &["png"])
-                .add_filter("JPEG image", &["jpg", "jpeg"])
+                .set_title(words.invoke_save_image_title())
+                .add_filter(words.invoke_png_files(), &["png"])
+                .add_filter(words.invoke_jpeg_files(), &["jpg", "jpeg"])
                 .set_file_name(&suggested);
             if let Some(directory) = directory {
                 picker = picker.set_directory(&directory);
@@ -4647,15 +4656,12 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                 let state_ref = state.borrow();
                 let Some(document) = state_ref.document() else { return };
                 document.extract_image(page, rect).and_then(|picture| {
-                    let size = (picture.width, picture.height);
-                    export::export_page(picture, &target, format).map(|()| size)
+                    export::export_page(picture, &target, format)
                 })
             };
             match result {
-                Ok((width, height)) => window.notify(
-                    format!("Saved the {width}x{height} image to {}", target.display()),
-                ),
-                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
+                Ok(()) => window.notify(texts(&window).invoke_image_saved(shown(&target))),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4668,24 +4674,19 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     window.on_image_replace_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         let Some((detail, warning)) = state_open.borrow().selected_image().map(|image| {
-            let detail = format!(
-                "{}x{} picture on page {}.",
-                image.width,
-                image.height,
-                image.page + 1
+            let detail = texts(&window).invoke_image_detail(
+                image.width as i32,
+                image.height as i32,
+                image.page as i32 + 1,
             );
-            let warning = (image.pages_used > 1).then(|| {
-                format!(
-                    "This picture is stored once and drawn on {} pages — replacing it changes all of them.",
-                    image.pages_used
-                )
-            });
+            let warning =
+                (image.pages_used > 1).then(|| texts(&window).invoke_image_shared(image.pages_used as i32));
             (detail, warning.unwrap_or_default())
         }) else {
             return; // nothing picked
         };
-        window.set_image_prompt_detail(detail.into());
-        window.set_image_prompt_warning(warning.into());
+        window.set_image_prompt_detail(detail);
+        window.set_image_prompt_warning(warning);
         window.set_image_prompt(true);
     });
 
@@ -4708,9 +4709,11 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         let state = state.clone();
         let cache = cache.clone();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let picked = rfd::AsyncFileDialog::new()
-                .set_title("Choose the replacement image")
-                .add_filter("Images", &["png", "jpg", "jpeg"])
+                .set_title(words.invoke_replacement_title())
+                .add_filter(words.invoke_image_files(), &["png", "jpg", "jpeg"])
                 .pick_file()
                 .await;
             let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
@@ -4727,9 +4730,7 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             });
             refresh_edit_state(&window, &state);
             refresh_view(&window, &state, &cache);
-            window.notify(
-                format!("{name} will replace the picture — Save writes it"),
-            );
+            window.notify(texts(&window).invoke_image_staged(name.into()));
         };
         if let Err(error) = slint::spawn_local(dialog) {
             eprintln!("failed to spawn image dialog task: {error}");
@@ -4839,33 +4840,22 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             }
             pdf_write::TextEditability::NotFound => {
                 window.set_edit_text_fallback_warning(false);
-                window.set_edit_text_error(
-                    "Couldn't find this exact text on the page. Try selecting a single line."
-                        .into(),
-                );
+                window.set_edit_text_error(texts(&window).invoke_text_not_found());
                 return;
             }
             pdf_write::TextEditability::UnsupportedChars => {
                 window.set_edit_text_fallback_warning(false);
-                window.set_edit_text_error(
-                    "The font here can't display some of those characters, so the change can't be saved."
-                        .into(),
-                );
+                window.set_edit_text_error(texts(&window).invoke_text_unsupported());
                 return;
             }
             pdf_write::TextEditability::SharedAcrossPages => {
                 window.set_edit_text_fallback_warning(false);
-                window.set_edit_text_error(
-                    "This text is part of a graphic shared by several pages and can't be edited yet."
-                        .into(),
-                );
+                window.set_edit_text_error(texts(&window).invoke_text_shared());
                 return;
             }
             pdf_write::TextEditability::UndecodableFont => {
                 window.set_edit_text_fallback_warning(false);
-                window.set_edit_text_error(
-                    "This text uses a font the editor can't read yet.".into(),
-                );
+                window.set_edit_text_error(texts(&window).invoke_text_undecodable());
                 return;
             }
         }
@@ -4907,13 +4897,10 @@ fn wire_print(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
                 return;
             };
             crate::print::PrintRequest {
-                title: format!(
-                    "Print {}",
-                    state_ref
-                        .document()
-                        .map(Document::file_name)
-                        .unwrap_or_default()
-                ),
+                title: texts(&window).invoke_printing_title(
+                    state_ref.document().map(Document::file_name).unwrap_or_default().into(),
+                )
+                .into(),
                 source,
                 edits,
                 page_order: state_ref.page_order().to_vec(),
@@ -4925,20 +4912,27 @@ fn wire_print(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
         let weak = window.as_weak();
         let job = async move {
             let preparing = weak.clone();
-            let outcome = crate::print::print(request, move |text| {
+            let outcome = crate::print::print(request, move |writing| {
                 if let Some(window) = preparing.upgrade() {
-                    window.set_writing(text.into());
+                    let text = if writing { texts(&window).invoke_preparing_print() } else { Default::default() };
+                    window.set_writing(text);
                 }
             })
             .await;
             let Some(window) = weak.upgrade() else { return };
             leave_after_writing(&window, outcome.is_ok(), false);
             match outcome {
-                Ok(crate::print::PrintOutcome::Sent { what }) => {
-                    window.notify(format!("Sent {what} to the printer"));
+                Ok(PrintOutcome::Sent(printed)) => {
+                    let texts = texts(&window);
+                    window.notify(match printed {
+                        Printed::Document => texts.invoke_printed_all(),
+                        Printed::Page(number) => texts.invoke_printed_page(number as i32),
+                        Printed::Selected(count) => texts.invoke_printed_pages(count as i32),
+                        Printed::Ranges(ranges) => texts.invoke_printed_ranges(ranges.into()),
+                    });
                 }
-                Ok(crate::print::PrintOutcome::Cancelled) => {}
-                Err(error) => window.notify_error(error.to_string()),
+                Ok(PrintOutcome::Cancelled) => {}
+                Err(error) => window.notify_error(texts(&window).invoke_not_printed(reason(&texts(&window), &error))),
             }
         };
         if let Err(error) = slint::spawn_local(job) {
@@ -5027,13 +5021,15 @@ fn wire_close(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
         let suggested = source
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "document.pdf".to_owned());
+            .unwrap_or_else(|| format!("{}.pdf", texts(&window).invoke_untitled()));
 
         let weak = window.as_weak();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Save before closing")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_save_closing_title())
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
             if let Some(directory) = source.parent() {
                 picker = picker.set_directory(directory);
@@ -5043,7 +5039,7 @@ fn wire_close(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
                 return; // dialog cancelled, or window already closed
             };
             let target = picked.path().to_path_buf();
-            let text = format!("Saving {}…", file_name_of(&target));
+            let text = texts(&window).invoke_saving(file_name_of(&target).into());
             window.set_close_after_writing(true);
             let written = write_in_background(&window, text, move || {
                 pdf_write::save_with_edits(&source, &target, &edits)
@@ -5051,7 +5047,7 @@ fn wire_close(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
             .await;
             leave_after_writing(&window, written.is_ok(), true);
             if let Err(error) = written {
-                window.notify_error(format!("{error}. Nothing was written: try another name or folder."));
+                notify_nothing_written(&window, &error);
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -5071,26 +5067,24 @@ fn wire_extract(window: &AppWindow, state: SharedAppState) {
         let (label, original, source, password, suggested) = {
             let state_ref = state.borrow();
             let Some(document) = state_ref.document() else { return };
-            let stem = document
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
+            let stem = stem_of(&window, document.path());
             let position = state_ref.current_page();
             (
                 position + 1,
                 state_ref.original_page(position),
                 document.path().to_path_buf(),
                 document.password().map(str::to_owned),
-                format!("{stem} - page {}.pdf", position + 1),
+                format!("{}.pdf", texts(&window).invoke_page_name(stem, position as i32 + 1)),
             )
         };
 
         let weak = window.as_weak();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Extract page as PDF")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_extract_title(1))
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
             if let Some(directory) = source.parent() {
                 picker = picker.set_directory(directory);
@@ -5107,17 +5101,15 @@ fn wire_extract(window: &AppWindow, state: SharedAppState) {
                 ..pdf_write::Edits::default()
             };
             let target = picked.path().to_path_buf();
-            let text = format!("Writing {}…", file_name_of(&target));
+            let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = write_in_background(&window, text, move || {
                 pdf_write::save_with_edits(&source, &target, &edits)
             })
             .await;
             leave_after_writing(&window, written.is_ok(), false);
             match written {
-                Ok(()) => window.notify(
-                    format!("Extracted page {label} to {}", picked.path().display()),
-                ),
-                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
+                Ok(()) => window.notify(texts(&window).invoke_page_extracted(label as i32, shown(picked.path()))),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -5174,30 +5166,24 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
         let restricting = permissions.any_restricted();
 
         if open != window.get_encrypt_open_confirm().as_str() {
-            window.set_encrypt_error("The open passwords do not match.".into());
+            window.set_encrypt_error(texts(&window).invoke_open_passwords_differ());
             return;
         }
         if !restricting && open.is_empty() {
-            window.set_encrypt_error(
-                "Set an open password or restrict a permission.".into(),
-            );
+            window.set_encrypt_error(texts(&window).invoke_nothing_to_protect());
             return;
         }
         if restricting {
             if owner.is_empty() {
-                window.set_encrypt_error(
-                    "Set a permissions password to enforce the restrictions.".into(),
-                );
+                window.set_encrypt_error(texts(&window).invoke_owner_password_missing());
                 return;
             }
             if owner != window.get_encrypt_owner_confirm().as_str() {
-                window.set_encrypt_error("The permissions passwords do not match.".into());
+                window.set_encrypt_error(texts(&window).invoke_owner_passwords_differ());
                 return;
             }
             if !open.is_empty() && owner == open {
-                window.set_encrypt_error(
-                    "The permissions password must differ from the open password.".into(),
-                );
+                window.set_encrypt_error(texts(&window).invoke_owner_password_repeated());
                 return;
             }
         }
@@ -5227,15 +5213,11 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
                 text_edits: Vec::new(),
                 image_edits: Vec::new(),
             };
-            let stem = document
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
+            let stem = stem_of(&window, document.path());
             (
                 document.path().to_path_buf(),
                 edits,
-                format!("{stem} (protected).pdf"),
+                format!("{}.pdf", texts(&window).invoke_copy_name(CopyKind::Protected, stem)),
             )
         };
         // Restrictions need a distinct owner password; plain protection uses
@@ -5249,9 +5231,11 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
 
         let weak = window.as_weak();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Save protected copy")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_save_protected_title())
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
             if let Some(directory) = source.parent() {
                 picker = picker.set_directory(directory);
@@ -5261,17 +5245,15 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
                 return; // dialog cancelled, or window already closed
             };
             let target = picked.path().to_path_buf();
-            let text = format!("Writing {}…", file_name_of(&target));
+            let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = write_in_background(&window, text, move || {
                 pdf_write::save_encrypted(&source, &target, &edits, &encryption)
             })
             .await;
             leave_after_writing(&window, written.is_ok(), false);
             match written {
-                Ok(()) => window.notify(
-                    format!("Saved protected copy to {}", picked.path().display()),
-                ),
-                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
+                Ok(()) => window.notify(texts(&window).invoke_protected_saved(shown(picked.path()))),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -5315,9 +5297,7 @@ fn wire_ocr(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
         if cache_cancel.borrow_mut().batch_ocr.take().is_none() {
             return;
         }
-        window.notify(
-            "Recognition cancelled. The pages already recognized are kept.",
-        );
+        window.notify(texts(&window).invoke_ocr_cancelled());
         refresh_batch_ui(&window, &state_cancel, &cache_cancel);
     });
 
@@ -5346,7 +5326,7 @@ fn start_ocr(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache
         words: 0,
         skipped: 0,
         failed: 0,
-        problem: String::new(),
+        problem: slint::SharedString::default(),
         spec: state.borrow().ocr_languages().spec(),
         sender,
         receiver,
@@ -5362,7 +5342,7 @@ fn start_ocr(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache
             poll_batch_results(&window, &poll_state, &cache);
         }
     });
-    dispatch_next_batch_page(state, &mut batch);
+    dispatch_next_batch_page(window, state, &mut batch);
     cache.borrow_mut().batch_ocr = Some(batch);
     refresh_batch_ui(window, state, cache);
 }
@@ -5371,7 +5351,7 @@ fn start_ocr(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache
 /// pixels to a worker thread for recognition. Pages that left the
 /// pending set mid-batch (deleted) or fail to render are counted as
 /// skipped and the next one is tried; at most one worker runs at a time.
-fn dispatch_next_batch_page(state: &SharedAppState, batch: &mut BatchOcr) {
+fn dispatch_next_batch_page(window: &AppWindow, state: &SharedAppState, batch: &mut BatchOcr) {
     let scale = OCR_DPI / 72.0;
     while let Some(original) = batch.queue.pop_front() {
         let rendered = {
@@ -5416,7 +5396,7 @@ fn dispatch_next_batch_page(state: &SharedAppState, batch: &mut BatchOcr) {
                 batch.done += 1;
                 batch.skipped += 1;
                 batch.failed += 1;
-                batch.problem = error.to_string();
+                batch.problem = reason(&texts(window), &error);
             }
         }
     }
@@ -5452,10 +5432,10 @@ fn poll_batch_results(window: &AppWindow, state: &SharedAppState, cache: &Shared
             Err(error) => {
                 batch.skipped += 1;
                 batch.failed += 1;
-                batch.problem = error.to_string();
+                batch.problem = ocr_reason(&texts(window), &error);
             }
         }
-        dispatch_next_batch_page(state, &mut batch);
+        dispatch_next_batch_page(window, state, &mut batch);
     }
     // All done without any news: not one page could be drawn.
     if !progressed && batch.done < batch.total {
@@ -5464,23 +5444,23 @@ fn poll_batch_results(window: &AppWindow, state: &SharedAppState, cache: &Shared
     }
 
     let finished = batch.done >= batch.total;
-    let summary = match (batch.words, batch.total - batch.skipped) {
-        (0, _) => "No readable text was found.".to_owned(),
-        (words, pages) => format!(
-            "Recognized {words} word(s) on {pages} page(s){}. Save to keep them.",
-            match batch.skipped - batch.failed {
-                0 => String::new(),
-                skipped => format!("; {skipped} had no readable text"),
-            }
-        ),
-    };
-    let failure = (batch.failed > 0).then(|| {
-        let done = if batch.words > 0 { format!("{summary} ") } else { String::new() };
-        format!(
-            "{done}{} page(s) could not be recognized. {}. Close other programs or documents and try again.",
-            batch.failed, batch.problem
-        )
-    });
+    // Whole sentences, one after another.
+    let words = texts(window);
+    let mut summary = Vec::new();
+    if batch.words > 0 {
+        summary.push(words.invoke_ocr_done((batch.total - batch.skipped) as i32));
+    }
+    let without_text = (batch.skipped - batch.failed) as i32;
+    if without_text > 0 && batch.words > 0 {
+        summary.push(words.invoke_ocr_without_text(without_text));
+    } else if batch.words == 0 && batch.failed == 0 {
+        summary.push(words.invoke_ocr_nothing());
+    }
+    if batch.failed > 0 {
+        summary.push(words.invoke_ocr_failed(batch.failed as i32, batch.problem.clone()));
+    }
+    let summary = summary.join(" ");
+    let failed = batch.failed > 0;
     cache.borrow_mut().batch_ocr = (!finished).then_some(batch);
 
     // Staged layers changed: sync Save As…, the current page's OCR ✓ and
@@ -5488,9 +5468,10 @@ fn poll_batch_results(window: &AppWindow, state: &SharedAppState, cache: &Shared
     update_current_page_indicator(window, state, cache);
     refresh_batch_ui(window, state, cache);
     if finished {
-        match failure {
-            Some(failure) => window.notify_error(failure),
-            None => window.notify(summary),
+        if failed {
+            window.notify_error(summary);
+        } else {
+            window.notify(summary);
         }
     }
 }
@@ -5503,11 +5484,9 @@ fn refresh_batch_ui(window: &AppWindow, state: &SharedAppState, cache: &SharedVi
     match &cache_ref.batch_ocr {
         Some(batch) => {
             window.set_ocr_batch_running(true);
-            window
-                .set_ocr_batch_progress(
-                    format!("Recognizing text: page {} of {}", (batch.done + 1).min(batch.total), batch.total)
-                        .into(),
-                );
+            window.set_ocr_batch_progress(
+                texts(window).invoke_ocr_progress((batch.done + 1).min(batch.total) as i32, batch.total as i32),
+            );
             window.set_ocr_batch_fraction(batch.done as f32 / batch.total.max(1) as f32);
         }
         None => {
@@ -5563,15 +5542,11 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
                 text_edits: state_ref.pending_text_edits(),
                 image_edits: state_ref.image_edits().to_vec(),
             };
-            let stem = document
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
+            let stem = stem_of(&window, document.path());
             (
                 document.path().to_path_buf(),
                 edits,
-                format!("{stem} (merged).pdf"),
+                format!("{}.pdf", texts(&window).invoke_copy_name(CopyKind::Merged, stem)),
             )
         };
 
@@ -5579,9 +5554,11 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
         let state = state.clone();
         let cache = cache.clone();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Merge: choose PDFs to append")
-                .add_filter("PDF documents", &["pdf"]);
+                .set_title(words.invoke_merge_title())
+                .add_filter(words.invoke_pdf_files(), &["pdf"]);
             if let Some(directory) = source.parent() {
                 picker = picker.set_directory(directory);
             }
@@ -5597,8 +5574,8 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
             }
 
             let mut saver = rfd::AsyncFileDialog::new()
-                .set_title("Save merged copy")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_save_merged_title())
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
             if let Some(directory) = source.parent() {
                 saver = saver.set_directory(directory);
@@ -5610,7 +5587,7 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
 
             let count = edits.merge_with.len();
             let merged = target.path().to_path_buf();
-            let text = format!("Writing {}…", file_name_of(&merged));
+            let text = texts(&window).invoke_saving(file_name_of(&merged).into());
             let written = write_in_background(&window, text, move || {
                 pdf_write::save_with_edits(&source, &merged, &edits)
             })
@@ -5622,14 +5599,9 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
                 Ok(()) => {
                     // Continue reading in the merged result.
                     open_document_at(&window, &state, &cache, target.path());
-                    window.notify(
-                        format!(
-                            "Merged {count} file(s) into {}",
-                            target.path().display()
-                        ),
-                    );
+                    window.notify(texts(&window).invoke_merged(count as i32, shown(target.path())));
                 }
-                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -5651,27 +5623,25 @@ fn wire_export(window: &AppWindow, state: SharedAppState) {
         let (label, original, directory, suggested) = {
             let state_ref = state.borrow();
             let Some(document) = state_ref.document() else { return };
-            let stem = document
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
+            let stem = stem_of(&window, document.path());
             let position = state_ref.current_page();
             (
                 position + 1,
                 state_ref.original_page(position),
                 document.path().parent().map(Path::to_path_buf),
-                format!("{stem} - page {}.png", position + 1),
+                format!("{}.png", texts(&window).invoke_page_name(stem, position as i32 + 1)),
             )
         };
 
         let weak = window.as_weak();
         let state = state.clone();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Export page as image")
-                .add_filter("PNG image", &["png"])
-                .add_filter("JPEG image", &["jpg", "jpeg"])
+                .set_title(words.invoke_export_title())
+                .add_filter(words.invoke_png_files(), &["png"])
+                .add_filter(words.invoke_jpeg_files(), &["jpg", "jpeg"])
                 .set_file_name(&suggested);
             if let Some(directory) = directory {
                 picker = picker.set_directory(&directory);
@@ -5692,13 +5662,11 @@ fn wire_export(window: &AppWindow, state: SharedAppState) {
                     .and_then(|rendered| export::export_page(rendered, &target, format))
             };
             match result {
-                Ok(()) => window.notify(
-                    format!("Exported page {label} to {}", target.display()),
-                ),
+                Ok(()) => window.notify(texts(&window).invoke_page_exported(label as i32, shown(&target))),
                 Err(error @ AppError::Pdf(pdf_core::PdfError::OutOfMemory { .. })) => window.notify_error(
-                    format!("Page {label} was not exported. {error}. Close other programs or documents and try again."),
+                    texts(&window).invoke_not_exported(label as i32, reason(&texts(&window), &error)),
                 ),
-                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -5744,7 +5712,7 @@ fn refresh_markup_settings(window: &AppWindow, state: &SharedAppState) {
     let color = settings.color(kind);
     window.set_markup_color(slint::Color::from_rgb_u8(color.r, color.g, color.b));
     window.set_markup_kind(i32::try_from(kind_index).unwrap_or(0));
-    if let Some(palette) = changed_palette(&window.get_markup_palette(), palette(kind)) {
+    if let Some(palette) = changed_palette(window, &window.get_markup_palette(), palette(kind)) {
         window.set_markup_palette(palette);
     }
     window.set_markup_color_index(i32::try_from(settings.color_index(kind)).unwrap_or(0));
@@ -6025,7 +5993,7 @@ fn update_presentation_page(window: &AppWindow, state: &SharedAppState) {
             );
             window.set_presentation_image(Image::from_rgba8(buffer));
         }
-        Err(error) => window.notify_error(format!("Could not draw this page: {error}")),
+        Err(error) => window.notify_error(texts(window).invoke_not_drawn(reason(&texts(window), &error))),
     }
 }
 
@@ -6358,26 +6326,24 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState) {
                 .iter()
                 .map(|&position| state_ref.original_page(position))
                 .collect();
-            let stem = document
-                .path()
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "document".to_owned());
+            let stem = stem_of(&window, document.path());
             let count = originals.len();
             (
                 originals,
                 count,
                 document.path().to_path_buf(),
                 document.password().map(str::to_owned),
-                format!("{stem} - {count} pages.pdf"),
+                format!("{}.pdf", texts(&window).invoke_pages_name(stem, count as i32)),
             )
         };
 
         let weak = window.as_weak();
         let dialog = async move {
+            let Some(window) = weak.upgrade() else { return };
+            let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
-                .set_title("Extract selected pages as PDF")
-                .add_filter("PDF documents", &["pdf"])
+                .set_title(words.invoke_extract_title(count as i32))
+                .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
             if let Some(directory) = source.parent() {
                 picker = picker.set_directory(directory);
@@ -6395,17 +6361,15 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState) {
                 ..pdf_write::Edits::default()
             };
             let target = picked.path().to_path_buf();
-            let text = format!("Writing {}…", file_name_of(&target));
+            let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = write_in_background(&window, text, move || {
                 pdf_write::save_with_edits(&source, &target, &edits)
             })
             .await;
             leave_after_writing(&window, written.is_ok(), false);
             match written {
-                Ok(()) => window.notify(
-                    format!("Extracted {count} page(s) to {}", picked.path().display()),
-                ),
-                Err(error) => window.notify_error(format!("{}. Nothing was written: try another name or folder.", error)),
+                Ok(()) => window.notify(texts(&window).invoke_pages_extracted(count as i32, shown(picked.path()))),
+                Err(error) => notify_nothing_written(&window, &error),
             }
         };
         if let Err(error) = slint::spawn_local(dialog) {
@@ -6635,7 +6599,7 @@ fn deliver_renders(window: &AppWindow, state: &SharedAppState, cache: &SharedVie
         let page = match result {
             Ok(page) => page,
             Err(error) => {
-                window.notify_error(format!("Could not draw a page: {error}"));
+                window.notify_error(texts(window).invoke_not_drawn(reason(&texts(window), &AppError::Pdf(error))));
                 continue;
             }
         };
@@ -6816,7 +6780,7 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
             Ok(Some(scale)) => scale,
             Ok(None) => return,
             Err(error) => {
-                window.notify_error(error.to_string());
+                window.notify_error(texts(window).invoke_not_drawn(reason(&texts(window), &error)));
                 return;
             }
         };
@@ -7410,7 +7374,7 @@ fn show_link_preview(window: &AppWindow, state: &SharedAppState, cache: &SharedV
             // Say why there is nothing to preview, or the feature looks
             // broken on every document whose glossary was never printed.
             window.set_link_preview_caption(
-                format!("This link's destination is not in the document (\"{name}\")").into(),
+                texts(window).invoke_link_nowhere(name.into()),
             );
             window.set_link_preview_has_image(false);
             window.set_link_preview_visible(true);
@@ -7427,7 +7391,7 @@ fn show_link_preview(window: &AppWindow, state: &SharedAppState, cache: &SharedV
     let rotation = state_ref.page_rotation(page);
     let mut cache_ref = cache.borrow_mut();
     let geometry = crate::links::preview_geometry(page_size, rotation, view, cache_ref.scale);
-    let caption = format!("Page {}", position + 1);
+    let caption: String = texts(window).invoke_page(position as i32 + 1).into();
     let pixel_ratio = f64::from(window.window().scale_factor());
     let key: PreviewKey = (
         page,
@@ -7471,7 +7435,7 @@ fn deliver_link_preview(
     window: &AppWindow,
     cache: &mut ViewCache,
     generation: u64,
-    result: Result<Picture, String>,
+    result: Result<Picture, pdf_core::PdfError>,
 ) {
     if generation != cache.link_preview_serial {
         return;
@@ -7506,18 +7470,19 @@ fn follow_link(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCac
         }
         pdf_core::LinkTarget::Uri(uri) => match crate::links::openable_uri(uri) {
             Ok(uri) => match crate::links::open_uri(uri) {
-                Ok(()) => window.notify(format!("Opening {uri}")),
-                Err(error) => window.notify_error(
-                    format!("Could not open {uri}: {error} (is a web browser set up?)"),
-                ),
+                Ok(()) => window.notify(texts(window).invoke_link_opening(uri.into())),
+                Err(error) => {
+                    eprintln!("could not open {uri}: {error}");
+                    window.notify_error(texts(window).invoke_link_not_opened(uri.into()));
+                }
             },
-            Err(reason) => window.notify(format!("Not opening this link: {reason}")),
+            Err((problem, scheme)) => {
+                window.notify(texts(window).invoke_link_problem(problem, scheme.into()));
+            }
         },
-        pdf_core::LinkTarget::Unresolved(name) => window.notify(
-            format!("This link leads nowhere: its destination \"{name}\" is not in the document"),
-        ),
+        pdf_core::LinkTarget::Unresolved(name) => window.notify(texts(window).invoke_link_nowhere(name.into())),
         pdf_core::LinkTarget::Other => {
-            window.notify("This link's action is not supported yet");
+            window.notify(texts(window).invoke_link_unsupported());
         }
     }
 }
@@ -7537,7 +7502,7 @@ fn jump_to_link_destination(
         let (Some(document), Some(position)) = (state_ref.document(), state_ref.order_position(page)) else {
             drop(cache_ref);
             drop(state_ref);
-            window.notify("That link leads to a page that has been deleted");
+            window.notify(texts(window).invoke_link_page_deleted());
             return;
         };
         let Ok(page_size) = document.page_size(page) else { return };
@@ -7554,7 +7519,7 @@ fn jump_to_link_destination(
 
     if let Some(here) = view_anchor(window, state, cache) {
         if let Some(from) = state.borrow().order_position(here.page) {
-            window.invoke_offer_back(format!("Back to page {}", from + 1).into());
+            window.invoke_offer_back(from as i32 + 1);
         }
         let mut cache_ref = cache.borrow_mut();
         cache_ref.link_back.push(here);
@@ -7623,7 +7588,7 @@ fn scroll_view_to(window: &AppWindow, state: &SharedAppState, cache: &SharedView
 
 /// Alt+Left / Alt+Right: the previous / next place in the link history.
 fn step_link_history(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, forward: bool) {
-    window.invoke_offer_back("".into());
+    window.invoke_offer_back(0);
     loop {
         let entry = {
             let mut cache_ref = cache.borrow_mut();
@@ -7890,6 +7855,8 @@ mod tests {
         );
         slint::platform::set_platform(Box::new(Headless(adapter))).unwrap();
         let window = AppWindow::new().unwrap();
+        // Not the language of the computer that runs the tests.
+        slint::select_bundled_translation("en").unwrap();
         window.window().set_size(slint::PhysicalSize::new(1200, 900));
         let state = SharedAppState::new(
             AppState::new(

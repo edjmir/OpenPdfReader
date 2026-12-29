@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
 use crate::error::AppError;
+use crate::StampProblem;
 
 const EXTENSION: &str = "png";
 /// Not a `.png`, so an interrupted write is never listed as a stamp.
@@ -87,17 +88,16 @@ impl SignatureStamps {
     /// Copies the PNG or JPEG at `source` into the library, named after the
     /// file (numbered when that name is taken). Returns the stamp's name.
     pub fn add(&mut self, source: &Path) -> Result<String, AppError> {
-        let failed = |reason: String| AppError::SignatureStamp { reason };
         let directory = self
             .directory
             .clone()
-            .ok_or_else(|| failed("there is no configuration folder".to_owned()))?;
+            .ok_or(AppError::NoSettingsFolder)?;
         let picture = load_picture(source)
-            .map_err(|error| failed(format!("{}: {error}", source.display())))?;
+            .map_err(|error| AppError::Picture { path: source.to_owned(), reason: error.to_string() })?;
         let mut png = Cursor::new(Vec::new());
         DynamicImage::ImageRgba8(picture.to_rgba8())
             .write_to(&mut png, ImageFormat::Png)
-            .map_err(|error| failed(error.to_string()))?;
+            .map_err(|error| AppError::Picture { path: source.to_owned(), reason: error.to_string() })?;
 
         let write = || -> io::Result<String> {
             create_private_directory(&directory)?;
@@ -110,7 +110,7 @@ impl SignatureStamps {
                 })?;
             Ok(name)
         };
-        let name = write().map_err(|error| failed(error.to_string()))?;
+        let name = write().map_err(|source| AppError::Io { path: directory, source })?;
         self.reload();
         Ok(name)
     }
@@ -119,16 +119,16 @@ impl SignatureStamps {
     /// file name or already taken is refused, never adjusted behind the
     /// user's back. Returns the name it ends up with (trimmed).
     pub fn rename(&mut self, name: &str, new_name: &str) -> Result<String, AppError> {
-        let failed = |reason: String| AppError::SignatureStamp { reason };
+        let failed = |name: &str, problem| AppError::Stamp { name: name.to_owned(), problem };
         let new_name = new_name.trim();
         if new_name == name {
             return Ok(name.to_owned());
         }
         if let Some(problem) = name_problem(new_name) {
-            return Err(failed(problem.to_owned()));
+            return Err(failed(new_name, problem));
         }
         let Some(stamp) = self.stamps.iter().find(|stamp| stamp.name == name) else {
-            return Err(failed(format!("“{name}” is no longer in the library")));
+            return Err(failed(name, StampProblem::Gone));
         };
         let target = stamp.path.with_file_name(file_name(new_name));
         // Changing only the case finds the file itself on file systems that
@@ -137,9 +137,10 @@ impl SignatureStamps {
         if self.stamps.iter().any(|other| other.name == new_name)
             || (target.exists() && !same_but_case)
         {
-            return Err(failed(format!("there is already one called “{new_name}”")));
+            return Err(failed(new_name, StampProblem::Taken));
         }
-        fs::rename(&stamp.path, target).map_err(|error| failed(error.to_string()))?;
+        fs::rename(&stamp.path, target)
+            .map_err(|source| AppError::Io { path: stamp.path.clone(), source })?;
         self.reload();
         Ok(new_name.to_owned())
     }
@@ -151,10 +152,8 @@ impl SignatureStamps {
             return Ok(());
         };
         match fs::remove_file(&stamp.path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(AppError::SignatureStamp {
-                    reason: error.to_string(),
-                });
+            Err(source) if source.kind() != io::ErrorKind::NotFound => {
+                return Err(AppError::Io { path: stamp.path.clone(), source });
             }
             _ => {}
         }
@@ -181,15 +180,15 @@ pub fn has_transparency(picture: &DynamicImage) -> bool {
 
 /// Why `name` cannot name a stamp, if it cannot. The characters are the ones
 /// some platform forbids in file names, so a library can be copied around.
-fn name_problem(name: &str) -> Option<&'static str> {
+fn name_problem(name: &str) -> Option<StampProblem> {
     if name.is_empty() {
-        Some("the name is empty")
+        Some(StampProblem::NoName)
     } else if name.starts_with('.') {
-        Some("the name cannot start with a dot")
+        Some(StampProblem::Dot)
     } else if name.contains(|c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c)) {
-        Some(r#"the name cannot contain / \ : * ? " < > |"#)
+        Some(StampProblem::Characters)
     } else if name.chars().count() > MAX_NAME_CHARS {
-        Some("the name is too long")
+        Some(StampProblem::Long)
     } else {
         None
     }

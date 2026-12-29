@@ -84,7 +84,7 @@ export component Notice inherits Rectangle {
             alignment: center;
             ToolButton {
                 icon: Icons.x;
-                tip: "Close";
+                tip: @tr("Close");
                 clicked => { root.closed(); }
             }
         }
@@ -166,7 +166,7 @@ export component TaskStrip inherits Rectangle {
         }
         if root.can-cancel: PushButton {
             in-dialog: false;
-            text: "Cancel";
+            text: @tr("Cancel");
             clicked => { root.cancelled(); }
         }
     }

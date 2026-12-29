@@ -49,14 +49,11 @@ pub fn font_name(font: Option<&str>) -> &str {
     font.unwrap_or(BUILT_IN_FONT_NAME)
 }
 
-/// What a style is called on screen.
-fn style_name(style: FontStyle) -> &'static str {
-    match (style.bold, style.italic) {
-        (false, false) => "regular",
-        (true, false) => "bold",
-        (false, true) => "italic",
-        (true, true) => "bold italic",
-    }
+/// What a font lacks for the words it was chosen for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lack {
+    Style { font: String, style: FontStyle },
+    Characters { font: String, characters: String },
 }
 
 /// Applies `change` to the part `range` of `text` and returns all its runs,
@@ -69,7 +66,7 @@ pub fn restyled(
     range: Range<usize>,
     change: &LookChange,
     fonts: &TextFonts,
-) -> Result<(Vec<TextRun>, Option<String>), String> {
+) -> Result<(Vec<TextRun>, Option<Lack>), Lack> {
     let mut remark = None;
     let mut changed = Vec::new();
     let mut start = range.start;
@@ -85,20 +82,20 @@ pub fn restyled(
             look.font = font.clone();
             let nearest = fonts.nearest_style(look.font.as_deref(), look.style);
             if nearest != look.style {
-                let name = font_name(look.font.as_deref());
-                remark = Some(format!("{name} has no {}", style_name(look.style)));
+                let font = font_name(look.font.as_deref()).to_owned();
+                remark = Some(Lack::Style { font, style: look.style });
                 look.style = nearest;
             }
         }
         // Colour and underline work with any font, present or not.
         if change.font.is_some() || change.bold.is_some() || change.italic.is_some() {
-            let name = font_name(look.font.as_deref());
+            let font = font_name(look.font.as_deref()).to_owned();
             let face = fonts
                 .face(look.font.as_deref(), look.style)
-                .ok_or_else(|| format!("{name} has no {}", style_name(look.style)))?;
+                .ok_or_else(|| Lack::Style { font: font.clone(), style: look.style })?;
             let missing: String = face.unsupported(words).into_iter().collect();
             if !missing.is_empty() {
-                return Err(format!("{name} cannot draw “{missing}”"));
+                return Err(Lack::Characters { font, characters: missing });
             }
         }
         changed.push(TextRun { len: run.len, look });
@@ -183,7 +180,7 @@ mod tests {
         assert!(restyled("Ω", &runs, 0..2, &bold, &fonts).is_err());
         let helvetica = LookChange { font: Some(None), ..LookChange::default() };
         let refusal = restyled("Ω", &runs, 0..2, &helvetica, &fonts).unwrap_err();
-        assert_eq!(refusal, "Helvetica cannot draw “Ω”");
+        assert_eq!(refusal, Lack::Characters { font: "Helvetica".into(), characters: "Ω".into() });
         // Recolouring needs nothing from the font.
         let color = LookChange { color: Some(Rgb::new(1, 2, 3)), ..LookChange::default() };
         assert!(restyled("Ω", &runs, 0..2, &color, &fonts).is_ok());

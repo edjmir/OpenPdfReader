@@ -1,7 +1,100 @@
 // What Rust says to the user. It asks for these texts, so that every one goes
 // through the translation, like those of the interface.
+//
+// A text is a whole sentence, never pieces put together: other languages order
+// the words differently. A `{}` holds a name, a path, a number or another whole
+// sentence. Rust must ask again when the language changes, for what stays on
+// screen (`texts-changed` in `app.slint`).
+
+// Why something could not be done.
+export enum Why {
+    unknown,
+    gone, forbidden, disk-full,
+    unreadable, not-a-pdf, structure, not-written, not-verified, not-encrypted, stopped,
+    page, drawing, picture, not-a-picture,
+    ocr, ocr-language,
+    print-dialog, printing, print-unsupported,
+    no-settings-folder,
+}
+
+// What is wrong with a stamp or with its new name.
+export enum StampProblem { gone, taken, no-name, dot, characters, long, unreadable, empty }
+
+// What a copy has that the original has not, for the name of its file.
+export enum CopyKind {
+    copy, filled, searchable, highlighted, marked, annotated, stamped, rotated, images, edited,
+    reordered, protected, merged,
+}
+
+export enum SignatureState {
+    valid, untrusted, expired, revoked, unchecked, modified, invalid, unverifiable, no-backend,
+    missing, unknown,
+}
+
+// Why a link is not opened.
+export enum LinkProblem { no-address, long, malformed, no-scheme, scheme }
 
 export global Texts {
+    public pure function percent(number: int) -> string { return @tr("{}%", number); }
+    public pure function page(number: int) -> string { return @tr("Page {}", number); }
+
+    // Failures.
+    public pure function why(reason: Why) -> string {
+        return reason == Why.gone ? @tr("The file is not there any more.")
+            : reason == Why.forbidden ? @tr("You don't have permission for that file or folder.")
+            : reason == Why.disk-full ? @tr("There is no space left on the disk.")
+            : reason == Why.unreadable ? @tr("The document can't be read. It may be damaged.")
+            : reason == Why.not-a-pdf ? @tr("The file is not a PDF.")
+            : reason == Why.structure ? @tr("The document has parts that this program can't change.")
+            : reason == Why.not-written ? @tr("The file could not be written. Check the free space and the permissions of the folder.")
+            : reason == Why.not-verified ? @tr("The new file was not correct, so it was discarded.")
+            : reason == Why.not-encrypted ? @tr("The password protection failed. Check that qpdf is installed.")
+            : reason == Why.stopped ? @tr("The task stopped before it finished.")
+            : reason == Why.page ? @tr("That page does not exist.")
+            : reason == Why.drawing ? @tr("The page can't be drawn. It may be damaged.")
+            : reason == Why.picture ? @tr("The image can't be saved in that format.")
+            : reason == Why.not-a-picture ? @tr("The file is not a PNG or JPEG image, or it is damaged.")
+            : reason == Why.ocr ? @tr("The text recognition failed.")
+            : reason == Why.ocr-language ? @tr("The language to recognize is not installed. Choose another one in Preferences.")
+            : reason == Why.print-dialog ? @tr("The print dialog of the system is not available. Install xdg-desktop-portal, or save a copy and print it from another application.")
+            : reason == Why.printing ? @tr("The system did not accept the document.")
+            : reason == Why.print-unsupported ? @tr("Printing is not available on this system yet.")
+            : reason == Why.no-settings-folder ? @tr("There is no folder for the settings of the program.")
+            : @tr("Something unexpected happened.");
+    }
+    public pure function out-of-memory(megabytes: int) -> string {
+        return @tr("There is not enough free memory: this page needs about {} MB. Close other programs or documents and try again.", megabytes);
+    }
+    public pure function not-saved(why: string) -> string {
+        return @tr("Your changes could not be saved. {} They are still here: try Save As…, in another folder.", why);
+    }
+    public pure function nothing-written(why: string) -> string {
+        return @tr("{} Nothing was saved: try another name or folder.", why);
+    }
+    public pure function not-exported(page: int, why: string) -> string {
+        return @tr("Page {} was not exported. {}", page, why);
+    }
+    public pure function not-drawn(why: string) -> string { return @tr("A page could not be drawn. {}", why); }
+    public pure function not-searched(why: string) -> string { return @tr("The search failed. {}", why); }
+    public pure function not-selected(why: string) -> string { return @tr("The text could not be selected. {}", why); }
+    public pure function not-printed(why: string) -> string { return @tr("The document was not printed. {}", why); }
+    public pure function not-copied() -> string { return @tr("The text could not be copied to the clipboard."); }
+    public pure function folder-not-opened(why: string) -> string { return @tr("The folder could not be opened. {}", why); }
+
+    // Opening and searching.
+    public pure function scanned-pages(count: int) -> string {
+        return @tr("{n} page is a scanned image: its text cannot be searched or selected."
+            | "{n} pages are scanned images: their text cannot be searched or selected." % count);
+    }
+    public pure function opening-cancelled(name: string) -> string { return @tr("{} was not opened.", name); }
+    public pure function only-page() -> string { return @tr("This document has only one page."); }
+    public pure function no-such-page(typed: string, count: int) -> string {
+        return @tr("There is no page “{}”. Type a number from 1 to {}.", typed, count);
+    }
+    public pure function undone() -> string { return @tr("Last edit undone"); }
+    public pure function redone() -> string { return @tr("Last edit redone"); }
+    public pure function copied() -> string { return @tr("Text copied"); }
+
     // Annotations and pictures reached with the keyboard.
     public pure function panel-width() -> string { return @tr("Side panel width"); }
     public pure function image-not-deleted() -> string {
@@ -25,4 +118,218 @@ export global Texts {
     public pure function moving-item() -> string {
         return @tr("Move it with the arrows, or with Shift+arrows to go further. Esc to finish.");
     }
+    public pure function annotation-deleted() -> string { return @tr("Annotation deleted. Ctrl+Z brings it back."); }
+
+    // Text boxes.
+    public pure function fixed-text-box() -> string {
+        return @tr("This text box uses a font or characters that this computer doesn't have. You can delete it, but not move or edit it.");
+    }
+    public pure function replaced-characters(font: string, characters: string) -> string {
+        return @tr("{} doesn't have “{}”: a ? was written instead. Choose another font for it.", font, characters);
+    }
+    public pure function missing-characters(font: string, characters: string) -> string {
+        return @tr("{} doesn't have “{}”. Choose another font.", font, characters);
+    }
+    public pure function missing-style(font: string, bold: bool, italic: bool) -> string {
+        return bold && italic ? @tr("{} has no bold italic.", font)
+            : bold ? @tr("{} has no bold.", font)
+            : italic ? @tr("{} has no italic.", font)
+            : @tr("{} has no regular style.", font);
+    }
+    public pure function several-fonts() -> string { return @tr("Several fonts"); }
+    // By the English name, see `markup_settings.rs`.
+    public pure function color-name(name: string) -> string {
+        return name == "Yellow" ? @tr("Yellow")
+            : name == "Green" ? @tr("Green")
+            : name == "Light blue" ? @tr("Light blue")
+            : name == "Pink" ? @tr("Pink")
+            : name == "Orange" ? @tr("Orange")
+            : name == "Lilac" ? @tr("Lilac")
+            : name == "Red" ? @tr("Red")
+            : name == "Blue" ? @tr("Blue")
+            : name == "Black" ? @tr("Black")
+            : name == "Purple" ? @tr("Purple")
+            : "";
+    }
+
+    // Stamps.
+    public pure function stamp-placed() -> string {
+        return @tr("Stamp placed. Drag it to move it, or press Delete to remove it.");
+    }
+    public pure function stamp-added(name: string) -> string { return @tr("“{}” was added.", name); }
+    public pure function stamp-removed(name: string) -> string { return @tr("“{}” was removed.", name); }
+    public pure function stamp-renamed(name: string, new-name: string) -> string {
+        return @tr("“{}” is now called “{}”.", name, new-name);
+    }
+    public pure function stamp-problem(problem: StampProblem, name: string) -> string {
+        return problem == StampProblem.gone ? @tr("“{}” is not in the library any more.", name)
+            : problem == StampProblem.taken ? @tr("There is already a stamp called “{}”.", name)
+            : problem == StampProblem.no-name ? @tr("Type a name.")
+            : problem == StampProblem.dot ? @tr("The name can't start with a dot.")
+            : problem == StampProblem.characters ? @tr("The name can't have any of these characters: {}", "/ \\ : * ? \" < > |")
+            : problem == StampProblem.long ? @tr("The name is too long.")
+            : problem == StampProblem.empty ? @tr("“{}” has no picture in it.", name)
+            : @tr("“{}” can't be read. The file may be damaged.", name);
+    }
+    public pure function stamp-size(width: int, height: int) -> string { return @tr("{} × {} pixels", width, height); }
+    public pure function stamp-opaque() -> string {
+        return @tr("No transparent background: it will cover what is under it.");
+    }
+
+    // Saving, exporting, printing.
+    public pure function saving(name: string) -> string { return @tr("Saving {}…", name); }
+    public pure function saved(path: string) -> string { return @tr("Saved to {}", path); }
+    public pure function protected-saved(path: string) -> string { return @tr("Protected copy saved to {}", path); }
+    public pure function image-saved(path: string) -> string { return @tr("Image saved to {}", path); }
+    public pure function page-exported(page: int, path: string) -> string {
+        return @tr("Page {} saved as an image to {}", page, path);
+    }
+    public pure function page-extracted(page: int, path: string) -> string {
+        return @tr("Page {} extracted to {}", page, path);
+    }
+    public pure function pages-extracted(count: int, path: string) -> string {
+        return @tr("{n} page extracted to {}" | "{n} pages extracted to {}" % count, path);
+    }
+    public pure function merged(count: int, path: string) -> string {
+        return @tr("{n} document added. The result is in {}" | "{n} documents added. The result is in {}" % count, path);
+    }
+    // Names of new files, without the extension.
+    public pure function untitled() -> string { return @tr("document"); }
+    public pure function copy-name(kind: CopyKind, name: string) -> string {
+        return kind == CopyKind.filled ? @tr("{} (filled)", name)
+            : kind == CopyKind.searchable ? @tr("{} (searchable)", name)
+            : kind == CopyKind.highlighted ? @tr("{} (highlighted)", name)
+            : kind == CopyKind.marked ? @tr("{} (marked up)", name)
+            : kind == CopyKind.annotated ? @tr("{} (annotated)", name)
+            : kind == CopyKind.stamped ? @tr("{} (stamped)", name)
+            : kind == CopyKind.rotated ? @tr("{} (rotated)", name)
+            : kind == CopyKind.images ? @tr("{} (images)", name)
+            : kind == CopyKind.edited ? @tr("{} (edited)", name)
+            : kind == CopyKind.reordered ? @tr("{} (reordered)", name)
+            : kind == CopyKind.protected ? @tr("{} (protected)", name)
+            : kind == CopyKind.merged ? @tr("{} (merged)", name)
+            : @tr("{} (copy)", name);
+    }
+    public pure function page-name(name: string, page: int) -> string { return @tr("{} - page {}", name, page); }
+    public pure function pages-name(name: string, count: int) -> string {
+        return @tr("{} - {n} page" | "{} - {n} pages" % count, name);
+    }
+    public pure function image-name(name: string, page: int, width: int, height: int) -> string {
+        return @tr("{} - image p{} {}x{}", name, page, width, height);
+    }
+    public pure function printing-title(name: string) -> string { return @tr("Print {}", name); }
+    public pure function preparing-print() -> string { return @tr("Preparing the pages to print…"); }
+    public pure function printed-all() -> string { return @tr("Document sent to the printer"); }
+    public pure function printed-page(page: int) -> string { return @tr("Page {} sent to the printer", page); }
+    public pure function printed-pages(count: int) -> string {
+        return @tr("{n} page sent to the printer" | "{n} pages sent to the printer" % count);
+    }
+    public pure function printed-ranges(ranges: string) -> string { return @tr("Pages {} sent to the printer", ranges); }
+
+    // The titles of the system's file dialogs, and their kinds of file.
+    public pure function open-title() -> string { return @tr("Open PDF"); }
+    public pure function save-copy-title() -> string { return @tr("Save a copy"); }
+    public pure function save-closing-title() -> string { return @tr("Save before closing"); }
+    public pure function save-protected-title() -> string { return @tr("Save a protected copy"); }
+    public pure function save-image-title() -> string { return @tr("Save the image"); }
+    public pure function export-title() -> string { return @tr("Export the page as an image"); }
+    public pure function extract-title(count: int) -> string {
+        return @tr("Extract {n} page as PDF" | "Extract {n} pages as PDF" % count);
+    }
+    public pure function merge-title() -> string { return @tr("Choose the PDFs to add at the end"); }
+    public pure function save-merged-title() -> string { return @tr("Save the merged document"); }
+    public pure function replacement-title() -> string { return @tr("Choose the new image"); }
+    public pure function signature-title() -> string { return @tr("Choose a picture of your signature"); }
+    public pure function pdf-files() -> string { return @tr("PDF documents"); }
+    public pure function image-files() -> string { return @tr("Images"); }
+    public pure function png-files() -> string { return @tr("PNG image"); }
+    public pure function jpeg-files() -> string { return @tr("JPEG image"); }
+
+    // Images and text of the page.
+    public pure function image-detail(width: int, height: int, page: int) -> string {
+        return @tr("Image of {} × {} pixels, on page {}.", width, height, page);
+    }
+    public pure function image-shared(count: int) -> string {
+        return @tr("This image is on {n} page." | "This image is on {n} pages. It will change on all of them." % count);
+    }
+    public pure function image-staged(name: string) -> string {
+        return @tr("{} will replace the image when you save.", name);
+    }
+    public pure function text-not-found() -> string {
+        return @tr("This exact text is not on the page. Try selecting a single line.");
+    }
+    public pure function text-unsupported() -> string {
+        return @tr("No font available here has some of those characters, so the change can't be saved.");
+    }
+    public pure function text-shared() -> string {
+        return @tr("This text is part of a graphic that several pages share. It can't be edited yet.");
+    }
+    public pure function text-undecodable() -> string {
+        return @tr("This text uses a font that can't be edited yet.");
+    }
+
+    // Protecting.
+    public pure function open-passwords-differ() -> string { return @tr("The passwords to open the document are not the same."); }
+    public pure function nothing-to-protect() -> string { return @tr("Type a password to open the document, or restrict a permission."); }
+    public pure function owner-password-missing() -> string { return @tr("Type a permissions password: without it the restrictions have no effect."); }
+    public pure function owner-passwords-differ() -> string { return @tr("The permissions passwords are not the same."); }
+    public pure function owner-password-repeated() -> string { return @tr("The permissions password can't be the same as the one to open the document."); }
+
+    // Recognizing text.
+    public pure function ocr-cancelled() -> string {
+        return @tr("Recognition cancelled. The pages already recognized are kept.");
+    }
+    public pure function ocr-progress(page: int, total: int) -> string {
+        return @tr("Recognizing text: page {} of {}", page, total);
+    }
+    public pure function ocr-nothing() -> string { return @tr("No readable text was found."); }
+    public pure function ocr-done(count: int) -> string {
+        return @tr("Text recognized on {n} page. Save the document to keep it."
+            | "Text recognized on {n} pages. Save the document to keep it." % count);
+    }
+    public pure function ocr-without-text(count: int) -> string {
+        return @tr("{n} page had no readable text." | "{n} pages had no readable text." % count);
+    }
+    public pure function ocr-failed(count: int, why: string) -> string {
+        return @tr("{n} page could not be recognized. {}" | "{n} pages could not be recognized. {}" % count, why);
+    }
+
+    // Links.
+    public pure function link-opening(address: string) -> string { return @tr("Opening {}", address); }
+    public pure function link-not-opened(address: string) -> string {
+        return @tr("{} could not be opened. Check that this computer has a web browser.", address);
+    }
+    public pure function link-problem(problem: LinkProblem, scheme: string) -> string {
+        return problem == LinkProblem.no-address ? @tr("This link has no address.")
+            : problem == LinkProblem.long ? @tr("This link was not opened: its address is too long.")
+            : problem == LinkProblem.scheme ? @tr("This link was not opened: for safety, “{}:” links are not followed.", scheme)
+            : @tr("This link was not opened: its address is not valid.");
+    }
+    public pure function link-nowhere(name: string) -> string {
+        return @tr("This link leads to “{}”, which is not in the document.", name);
+    }
+    public pure function link-unsupported() -> string { return @tr("This kind of link is not supported yet."); }
+    public pure function link-page-deleted() -> string { return @tr("This link leads to a deleted page."); }
+
+    // Properties.
+    public pure function size-unknown() -> string { return @tr("Unknown: the file is not there any more"); }
+
+    // Digital signatures.
+    public pure function signature-state(state: SignatureState) -> string {
+        return state == SignatureState.valid ? @tr("Valid signature")
+            : state == SignatureState.untrusted ? @tr("Valid, but the signer's certificate is not trusted")
+            : state == SignatureState.expired ? @tr("Valid, but the certificate has expired")
+            : state == SignatureState.revoked ? @tr("Valid, but the certificate was revoked")
+            : state == SignatureState.unchecked ? @tr("Valid signature, but the certificate was not checked")
+            : state == SignatureState.modified ? @tr("The document was changed after it was signed")
+            : state == SignatureState.invalid ? @tr("The signature is not valid")
+            : state == SignatureState.unverifiable ? @tr("The signature could not be checked")
+            : state == SignatureState.no-backend ? @tr("Not checked: this computer can't check signatures")
+            : state == SignatureState.missing ? @tr("There is no signature in this field")
+            : @tr("The state of the signature is unknown");
+    }
+    public pure function unknown-signer() -> string { return @tr("Unknown signer"); }
+    public pure function signed-at(date: string) -> string { return @tr("Signed: {}", date); }
+    public pure function issued-by(name: string) -> string { return @tr("Issued by: {}", name); }
+    public pure function expires(date: string) -> string { return @tr("Expires: {}", date); }
 }

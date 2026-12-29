@@ -19,7 +19,7 @@ component CloseRow inherits HorizontalLayout {
     in property <bool> takes-focus: true;
     alignment: end;
     PushButton {
-        text: "Close";
+        text: @tr("Close");
         primary: true;
         init => { if (root.takes-focus) { self.focus(); } }
         clicked => { root.clicked(); }
@@ -44,21 +44,21 @@ export component PropertiesDialog inherits Dialog {
     callback closed();
 
     icon: Icons.info;
-    title: "Properties";
+    title: @tr("Properties");
     own-focus: true;
     panel-width: 520px;
 
     VerticalLayout {
         spacing: 12px;
-        Fact { name: "File"; value: root.name; }
-        Fact { name: "Folder"; value: root.folder; }
-        Fact { name: "Size"; value: root.size; }
-        Fact { name: "Pages"; value: root.page-count; }
+        Fact { name: @tr("File"); value: root.name; }
+        Fact { name: @tr("Folder"); value: root.folder; }
+        Fact { name: @tr("Size"); value: root.size; }
+        Fact { name: @tr("Pages"); value: root.page-count; }
         if root.message != "": DialogText { text: root.message; tone: 2; }
         HorizontalLayout {
             spacing: 8px;
             PushButton {
-                text: "Open containing folder";
+                text: @tr("Open containing folder");
                 clicked => { root.open-folder(); }
             }
             Rectangle { horizontal-stretch: 1; }
@@ -78,10 +78,10 @@ export component AboutDialog inherits Dialog {
 
     VerticalLayout {
         spacing: 12px;
-        DialogText { text: "A native PDF reader and editor. It works on your computer: no document leaves it."; }
-        DialogText { text: "Free software under the GNU General Public License, version 3. It comes with no warranty."; }
+        DialogText { text: @tr("A native PDF reader and editor. It works on your computer: no document leaves it."); }
+        DialogText { text: @tr("Free software under the GNU General Public License, version 3. It comes with no warranty."); }
         DialogText {
-            text: "Made with Slint, Poppler, lopdf, qpdf and Tesseract. Icons: Lucide.";
+            text: @tr("Made with Slint, Poppler, lopdf, qpdf and Tesseract. Icons: Lucide.");
             tone: 1;
         }
         CloseRow { clicked => { root.closed(); } }
@@ -122,7 +122,7 @@ export component ShortcutsDialog inherits Dialog {
     callback closed();
 
     icon: Icons.info;
-    title: "Keyboard shortcuts";
+    title: @tr("Keyboard shortcuts");
     own-focus: true;
     panel-width: 520px;
     panel-height: 640px;
@@ -188,6 +188,9 @@ export component ShortcutsDialog inherits Dialog {
 export component PreferencesDialog inherits Dialog {
     // 0 the system's, 1 light, 2 dark.
     in property <int> theme;
+    // 0 the system's, 1 English, 2 Spanish.
+    in property <int> interface-language;
+    callback interface-language-selected(int);
     in property <[OcrLanguage]> languages;
     in-out property <bool> single-keys;
     callback single-keys-toggled();
@@ -196,7 +199,7 @@ export component PreferencesDialog inherits Dialog {
     callback closed();
 
     icon: Icons.settings;
-    title: "Preferences";
+    title: @tr("Preferences");
     own-focus: true;
     panel-width: 460px;
 
@@ -204,12 +207,39 @@ export component PreferencesDialog inherits Dialog {
         spacing: 16px;
         VerticalLayout {
             spacing: 6px;
-            DialogText { text: "Theme"; font-weight: Theme.strong; }
-            for name[index] in ["Same as the system", "Light", "Dark"]: RadioRow {
-                text: name;
-                active: root.theme == index;
-                init => { if (self.active) { self.focus(); } }
-                clicked => { root.theme-selected(index); }
+            DialogText { text: @tr("Theme"); font-weight: Theme.strong; }
+            HorizontalLayout {
+                spacing: 20px;
+                alignment: start;
+                for index in 3: RadioRow {
+                    // Not a list of names: they change with the language, and
+                    // the rows would be made anew and lose the focus.
+                    text: index == 0 ? @tr("Same as the system") : index == 1 ? @tr("Light") : @tr("Dark");
+                    accessible-label: @tr("Theme: {}", self.text);
+                    active: root.theme == index;
+                    init => { if (self.active) { self.focus(); } }
+                    clicked => { root.theme-selected(index); }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            DialogText { text: @tr("Language"); font-weight: Theme.strong; }
+            // Each language in its own words, for who does not read the other.
+            HorizontalLayout {
+                spacing: 20px;
+                alignment: start;
+                for index in 3: RadioRow {
+                    text: index == 0 ? @tr("Same as the system") : index == 1 ? "English" : "Español";
+                    accessible-label: @tr("Language: {}", self.text);
+                    active: root.interface-language == index;
+                    clicked => { root.interface-language-selected(index); }
+                }
+            }
+            DialogText {
+                text: @tr("It changes at once. The dialogs of the system use the language of the system.");
+                tone: 1;
+                font-size: Theme.small-text-size;
             }
         }
         VerticalLayout {
@@ -229,14 +259,14 @@ export component PreferencesDialog inherits Dialog {
         }
         VerticalLayout {
             spacing: 6px;
-            DialogText { text: "Languages to recognize in scanned pages"; font-weight: Theme.strong; }
+            DialogText { text: @tr("Languages to recognize in scanned pages"); font-weight: Theme.strong; }
             for language in root.languages: CheckBox {
                 text: LanguageNames.name(language.code);
                 checked: language.selected;
                 toggled => { root.language-toggled(language.code); }
             }
             if root.languages.length == 0: DialogText {
-                text: "No language packs found. Install one for Tesseract, for example tesseract-langpack-spa.";
+                text: @tr("No language packs found. Install one for Tesseract, for example tesseract-langpack-spa.");
                 tone: 1;
             }
         }

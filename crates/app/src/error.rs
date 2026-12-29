@@ -1,9 +1,11 @@
-//! Unified application error types. Messages are user-facing: they are shown
-//! verbatim in the status bar.
+//! Unified application error types. Their messages are for the log, in English;
+//! what the user reads is chosen in `texts.rs`.
 
 use std::path::PathBuf;
 
 use thiserror::Error;
+
+use crate::StampProblem;
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -17,18 +19,40 @@ pub enum AppError {
     #[error("{} is not a PDF file", path.display())]
     NotAPdf { path: PathBuf },
 
-    /// Engine-level failures (open/render), already user-readable.
+    /// Engine-level failures (open/render).
     #[error(transparent)]
     Pdf(#[from] pdf_core::PdfError),
 
     #[error("Could not export image to {}: {reason}", path.display())]
     Export { path: PathBuf, reason: String },
 
-    #[error("Could not update the signature stamps: {reason}")]
-    SignatureStamp { reason: String },
+    #[error(transparent)]
+    Write(#[from] pdf_write::WriteError),
 
-    #[error("Could not print: {reason}")]
-    Print { reason: String },
+    /// A picture that is not one, or not one of the formats read here.
+    #[error("Could not read the picture {}: {reason}", path.display())]
+    Picture { path: PathBuf, reason: String },
+
+    /// The problem is with the stamp called `name`, or with that new name.
+    #[error("Signature stamp {name:?}: {problem:?}")]
+    Stamp { name: String, problem: StampProblem },
+
+    #[error("There is no configuration folder")]
+    NoSettingsFolder,
+
+    #[error("The system print dialog is not available: {0}")]
+    PrintDialog(String),
+
+    #[error("Could not print: {0}")]
+    Printing(String),
+
+    #[cfg_attr(unix, allow(dead_code))]
+    #[error("Printing needs the XDG desktop portal, which this platform does not have")]
+    PrintUnsupported,
+
+    /// The thread doing the work ended without a result.
+    #[error("The work stopped before it was done")]
+    Stopped,
 }
 
 /// Why a document did not open, as far as the user can do something about it.

@@ -19,7 +19,7 @@ import { OrganizerGrid, GridCell } from "organizer.slint";
 import { FocusRing, Keyboard, Zone } from "controls.slint";
 import { StampLibrary, StampRow } from "stamp_library.slint";
 import { FontPicker } from "font_picker.slint";
-import { Texts } from "texts.slint";
+import { CopyKind, LinkProblem, SignatureState, StampProblem, Texts, Why } from "texts.slint";
 import { MenuKeys, MenuLayer, MenuRow, MenuTitle } from "menu.slint";
 
 // One digital signature, precomputed by Rust for the signatures panel.
@@ -30,7 +30,7 @@ export struct SignatureRow {
     kind: int,        // 0 = valid, 1 = warning, 2 = error
 }
 
-export { Theme, Texts }
+export { Theme, Texts, Why, StampProblem, CopyKind, SignatureState, LinkProblem }
 export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow, PaletteColor, MenuKeys, MenuRow }
 
 export component AppWindow inherits Window {
@@ -88,9 +88,9 @@ export component AppWindow inherits Window {
     property <bool> missing-recent;
     // `reason`: 0 it does not exist, 1 it cannot be read, 2 no permission.
     public function show-open-error(reason: int, name: string, path: string, recent: bool) {
-        root.error-notice = reason == 0 ? @tr("«{}» was not found. It may have been moved or deleted.", name)
-            : reason == 2 ? @tr("You don't have permission to open «{}».", name)
-            : @tr("«{}» can't be opened. It may be damaged or not a PDF.", name);
+        root.error-notice = reason == 0 ? @tr("“{}” was not found. It may have been moved or deleted.", name)
+            : reason == 2 ? @tr("You don't have permission to open “{}”.", name)
+            : @tr("“{}” can't be opened. It may be damaged or not a PDF.", name);
         root.error-path = path;
         root.missing-recent = reason == 0 && recent;
     }
@@ -103,11 +103,11 @@ export component AppWindow inherits Window {
     // Offers to recognize the text of a scanned document; once per document.
     in-out property <string> ocr-notice;
     // "Back to page 3", after following a link; goes away by itself.
-    out property <string> back-label;
-    public function offer-back(label: string) {
-        root.back-label = label;
+    out property <int> back-page;
+    public function offer-back(page: int) {
+        root.back-page = page;
         back-timer.running = false;
-        back-timer.running = label != "";
+        back-timer.running = page > 0;
     }
     // All pages at the current scale; images filled in lazily by Rust.
     in property <[PageSlot]> page-slots: [];
@@ -260,7 +260,7 @@ export component AppWindow inherits Window {
     property <int> zone: 4;
     property <bool> notices-shown: root.notice != "" || root.error-notice != ""
         || (root.ocr-notice != "" && !root.ocr-batch-running)
-        || (root.back-label != "" && root.can-go-back && !root.organizer);
+        || (root.back-page > 0 && root.can-go-back && !root.organizer);
     pure function zone-shown(zone: int) -> bool {
         return zone == 0 || zone == 4
             || (zone == 1 && content-area.options-shown && options-bar.usable)
@@ -326,6 +326,11 @@ export component AppWindow inherits Window {
     }
 
     // The theme in use: 0 the system's, 1 light, 2 dark.
+    // The language of the interface: 0 the system's, 1 English, 2 Spanish.
+    in property <int> language: 0;
+    callback language-selected(int);
+    // Another language is in use: Rust renews the texts it had given.
+    callback texts-changed();
     in property <int> theme: 0;
     callback theme-selected(int);
     public function apply-theme(theme: int) {
@@ -833,7 +838,7 @@ export component AppWindow inherits Window {
         triggered => {
             if (root.zone != 6) {
                 self.running = false;
-                root.back-label = "";
+                root.back-page = 0;
             }
         }
     }
@@ -890,158 +895,161 @@ export component AppWindow inherits Window {
 
     // The one table behind both menus, and behind every shortcut a menu
     // entry has. `run` says what each id does.
+    // The letter of a menu cannot come from the translation, so there is one
+    // for each language. None may repeat.
+    property <bool> spanish: @tr("the code of this language" => "en") == "es";
     property <[MenuTitle]> menus: [
-        { title: "File", letter: @keys(Alt + "f"), rows: [
-            { id: "open", title: "Open…", shortcut: @keys(Control + "o"), disabled: root.modal-open },
+        { title: @tr("File"), letter: root.spanish ? @keys(Alt + "a") : @keys(Alt + "f"), rows: [
+            { id: "open", title: @tr("Open…"), shortcut: @keys(Control + "o"), disabled: root.modal-open },
             { },
-            { id: "save", title: "Save", shortcut: @keys(Control + "s"), disabled: !root.menu-ready || !root.save-ready },
-            { id: "save-as", title: "Save As…", shortcut: @keys(Control + Shift + "s"), disabled: !root.menu-ready },
+            { id: "save", title: @tr("Save"), shortcut: @keys(Control + "s"), disabled: !root.menu-ready || !root.save-ready },
+            { id: "save-as", title: @tr("Save As…"), shortcut: @keys(Control + Shift + "s"), shortcut-text: @tr("Ctrl+Shift+S"), disabled: !root.menu-ready },
             { },
-            { id: "export", title: "Export page as image…", shortcut: @keys(Control + "e"), disabled: !root.menu-ready },
-            { id: "merge", title: "Merge with other PDFs…", disabled: !root.menu-ready },
+            { id: "export", title: @tr("Export page as image…"), shortcut: @keys(Control + "e"), disabled: !root.menu-ready },
+            { id: "merge", title: @tr("Merge with other PDFs…"), disabled: !root.menu-ready },
             { },
-            { id: "print", title: "Print…", shortcut: @keys(Control + "p"), disabled: !root.menu-ready },
+            { id: "print", title: @tr("Print…"), shortcut: @keys(Control + "p"), disabled: !root.menu-ready },
             { },
-            { id: "protect", title: "Protect…", disabled: !root.menu-ready },
-            { id: "signatures", title: "Digital signatures…", disabled: !root.menu-ready || !root.has-signatures },
-            { id: "properties", title: "Properties…", disabled: !root.menu-ready },
+            { id: "protect", title: @tr("Protect…"), disabled: !root.menu-ready },
+            { id: "signatures", title: @tr("Digital signatures…"), disabled: !root.menu-ready || !root.has-signatures },
+            { id: "properties", title: @tr("Properties…"), disabled: !root.menu-ready },
             { },
-            { id: "quit", title: "Quit", shortcut: @keys(Control + "q"), disabled: root.modal-open },
+            { id: "quit", title: @tr("Quit"), shortcut: @keys(Control + "q"), disabled: root.modal-open },
         ] },
-        { title: "Edit", letter: @keys(Alt + "e"), rows: [
+        { title: @tr("Edit"), letter: @keys(Alt + "e"), rows: [
             // A text field has its own undo and copy, with the same keys.
-            { id: "undo", title: "Undo", shortcut: @keys(Control + "z"), quiet: root.text-editing, disabled: !root.menu-ready || !root.can-undo },
-            { id: "redo", title: "Redo", shortcut: @keys(Control + "y"), also: "Ctrl+Shift+Z", quiet: root.text-editing, disabled: !root.menu-ready || !root.can-redo },
+            { id: "undo", title: @tr("Undo"), shortcut: @keys(Control + "z"), quiet: root.text-editing, disabled: !root.menu-ready || !root.can-undo },
+            { id: "redo", title: @tr("Redo"), shortcut: @keys(Control + "y"), also: @tr("Ctrl+Shift+Z"), quiet: root.text-editing, disabled: !root.menu-ready || !root.can-redo },
             { },
-            { id: "copy", title: "Copy", shortcut: @keys(Control + "c"), quiet: root.text-editing, disabled: !root.menu-ready || !root.selection-active },
-            { id: "highlight-selection", title: "Highlight selection", shortcut: @keys(Control + "h"), disabled: !root.menu-ready || !root.selection-active },
-            { id: "edit-text", title: "Edit text…", shortcut: @keys(Control + "t"), disabled: !root.menu-ready || !root.selection-active },
+            { id: "copy", title: @tr("Copy"), shortcut: @keys(Control + "c"), quiet: root.text-editing, disabled: !root.menu-ready || !root.selection-active },
+            { id: "highlight-selection", title: @tr("Highlight selection"), shortcut: @keys(Control + "h"), disabled: !root.menu-ready || !root.selection-active },
+            { id: "edit-text", title: @tr("Edit text…"), shortcut: @keys(Control + "t"), disabled: !root.menu-ready || !root.selection-active },
             { },
-            { id: "replace-image", title: "Replace image…", disabled: !root.menu-ready || !root.image-selected },
-            { id: "save-image", title: "Save image…", disabled: !root.menu-ready || !root.image-selected },
+            { id: "replace-image", title: @tr("Replace image…"), disabled: !root.menu-ready || !root.image-selected },
+            { id: "save-image", title: @tr("Save image…"), disabled: !root.menu-ready || !root.image-selected },
             { },
-            { id: "delete-annotation", title: "Delete annotation", disabled: !root.menu-ready || !root.annotation-selected },
+            { id: "delete-annotation", title: @tr("Delete annotation"), disabled: !root.menu-ready || !root.annotation-selected },
             { },
-            { id: "find", title: "Find…", shortcut: @keys(Control + "f"), disabled: !root.menu-ready },
-            { id: "find-next", title: "Find next", shortcut: @keys(F3), also: "Ctrl+G", disabled: !root.menu-ready || !root.search-active },
-            { id: "find-previous", title: "Find previous", shortcut: @keys(Shift + F3), also: "Ctrl+Shift+G", disabled: !root.menu-ready || !root.search-active },
+            { id: "find", title: @tr("Find…"), shortcut: @keys(Control + "f"), disabled: !root.menu-ready },
+            { id: "find-next", title: @tr("Find next"), shortcut: @keys(F3), also: "Ctrl+G", disabled: !root.menu-ready || !root.search-active },
+            { id: "find-previous", title: @tr("Find previous"), shortcut: @keys(Shift + F3), shortcut-text: @tr("Shift+F3"), also: @tr("Ctrl+Shift+G"), disabled: !root.menu-ready || !root.search-active },
             { },
-            { id: "preferences", title: "Preferences…", shortcut: @keys(Control + ","), disabled: root.modal-open },
+            { id: "preferences", title: @tr("Preferences…"), shortcut: @keys(Control + ","), disabled: root.modal-open },
         ] },
-        { title: "View", letter: @keys(Alt + "v"), submenu: 1, rows: [
-            { id: "zoom-in", title: "Zoom in", shortcut: @keys(Control + Shift? + "+"), shortcut-text: "Ctrl++", disabled: !root.menu-ready },
-            { id: "zoom-out", title: "Zoom out", shortcut: @keys(Control + "-"), disabled: !root.menu-ready },
+        { title: @tr("View"), letter: @keys(Alt + "v"), submenu: 1, rows: [
+            { id: "zoom-in", title: @tr("Zoom in"), shortcut: @keys(Control + Shift? + "+"), shortcut-text: "Ctrl++", disabled: !root.menu-ready },
+            { id: "zoom-out", title: @tr("Zoom out"), shortcut: @keys(Control + "-"), disabled: !root.menu-ready },
             // Acrobat's numbering.
-            { id: "zoom-100", title: "Actual size", shortcut: @keys(Control + "1"), disabled: !root.menu-ready },
-            { id: "fit-page", title: root.single-keys ? "Fit page (F, P)" : "Fit page", shortcut: @keys(Control + "0"), disabled: !root.menu-ready },
-            { id: "fit-width", title: root.single-keys ? "Fit width (F, W)" : "Fit width", shortcut: @keys(Control + "2"), disabled: !root.menu-ready },
+            { id: "zoom-100", title: @tr("Actual size"), shortcut: @keys(Control + "1"), disabled: !root.menu-ready },
+            { id: "fit-page", title: root.single-keys ? @tr("Fit page (F, P)") : @tr("Fit page"), shortcut: @keys(Control + "0"), disabled: !root.menu-ready },
+            { id: "fit-width", title: root.single-keys ? @tr("Fit width (F, W)") : @tr("Fit width"), shortcut: @keys(Control + "2"), disabled: !root.menu-ready },
             { },
-            { id: "panel", title: "Side panel", kind: 1, checked: root.panel-shown, shortcut: @keys(F9), disabled: !root.menu-ready || root.organizer },
-            { id: "spread", title: "Two-page spread", kind: 1, checked: root.dual-mode, disabled: !root.menu-ready },
-            { id: "present", title: "Presentation", shortcut: @keys(F5), disabled: !root.menu-ready },
+            { id: "panel", title: @tr("Side panel"), kind: 1, checked: root.panel-shown, shortcut: @keys(F9), disabled: !root.menu-ready || root.organizer },
+            { id: "spread", title: @tr("Two-page spread"), kind: 1, checked: root.dual-mode, disabled: !root.menu-ready },
+            { id: "present", title: @tr("Presentation"), shortcut: @keys(F5), disabled: !root.menu-ready },
             { },
-            { id: "first-page", title: "First page", shortcut-text: "Home", disabled: !root.menu-ready || root.organizer },
-            { id: "last-page", title: "Last page", shortcut-text: "End", disabled: !root.menu-ready || root.organizer },
+            { id: "first-page", title: @tr("First page"), shortcut-text: @tr("key" => "Home"), disabled: !root.menu-ready || root.organizer },
+            { id: "last-page", title: @tr("Last page"), shortcut-text: @tr("key" => "End"), disabled: !root.menu-ready || root.organizer },
             // Through the places links were followed from.
-            { id: "back", title: "Back", shortcut: @keys(Alt + LeftArrow), shortcut-text: "Alt+←", disabled: !root.menu-ready || !root.can-go-back },
-            { id: "forward", title: "Forward", shortcut: @keys(Alt + RightArrow), shortcut-text: "Alt+→", disabled: !root.menu-ready || !root.can-go-forward },
+            { id: "back", title: @tr("Back"), shortcut: @keys(Alt + LeftArrow), shortcut-text: "Alt+←", disabled: !root.menu-ready || !root.can-go-back },
+            { id: "forward", title: @tr("Forward"), shortcut: @keys(Alt + RightArrow), shortcut-text: "Alt+→", disabled: !root.menu-ready || !root.can-go-forward },
             { },
-            { id: "theme", title: "Theme", submenu: 1 },
+            { id: "theme", title: @tr("Theme"), submenu: 1 },
         ] },
-        { title: "Page", letter: @keys(Alt + "p"), rows: [
+        { title: @tr("Page"), letter: @keys(Alt + "p"), rows: [
             // The selection while organizing, else the page in view. The key
             // handler takes these arrows: a text field uses them too.
-            { id: "rotate-left", title: "Rotate left", shortcut-text: "Ctrl+←", disabled: !root.menu-ready },
-            { id: "rotate-right", title: "Rotate right", shortcut-text: "Ctrl+→", disabled: !root.menu-ready },
-            { id: "bookmark", title: root.current-bookmarked ? "Remove bookmark" : "Bookmark this page", shortcut: @keys(Control + "d"), disabled: !root.menu-ready },
+            { id: "rotate-left", title: @tr("Rotate left"), shortcut-text: "Ctrl+←", disabled: !root.menu-ready },
+            { id: "rotate-right", title: @tr("Rotate right"), shortcut-text: "Ctrl+→", disabled: !root.menu-ready },
+            { id: "bookmark", title: root.current-bookmarked ? @tr("Remove bookmark") : @tr("Bookmark this page"), shortcut: @keys(Control + "d"), disabled: !root.menu-ready },
             { },
-            { id: "organize", title: root.single-keys ? "Organize pages (O)" : "Organize pages", kind: 1, checked: root.organizer, shortcut: @keys(F8), disabled: !root.menu-ready },
-            { id: "extract", title: "Extract as PDF…", disabled: !root.menu-ready || !root.pages-at-hand },
-            { id: "delete-page", title: root.organizer ? "Delete selected pages" : "Delete page", disabled: !root.menu-ready || !root.pages-at-hand },
+            { id: "organize", title: root.single-keys ? @tr("Organize pages (O)") : @tr("Organize pages"), kind: 1, checked: root.organizer, shortcut: @keys(F8), disabled: !root.menu-ready },
+            { id: "extract", title: @tr("Extract as PDF…"), disabled: !root.menu-ready || !root.pages-at-hand },
+            { id: "delete-page", title: root.organizer ? @tr("Delete selected pages") : @tr("Delete page"), disabled: !root.menu-ready || !root.pages-at-hand },
             { },
             { id: "reset-pages", title: @tr("Reset page order and pages…"), disabled: !root.menu-ready || !root.reordered },
         ] },
-        { title: "Tools", letter: @keys(Alt + "t"), submenu: 2, rows: [
+        { title: @tr("Tools"), letter: root.spanish ? @keys(Alt + "h") : @keys(Alt + "t"), submenu: 2, rows: [
             // Single letters: they switch off wherever no tool can be used.
-            { id: "tool-select", title: "Select", kind: 2, checked: root.tool == 0, shortcut: root.single-keys ? @keys("v") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-select", title: @tr("Select"), kind: 2, checked: root.tool == 0, shortcut: root.single-keys ? @keys("v") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
             { },
-            { id: "tool-highlight", title: "Highlight", kind: 2, checked: root.tool == 1 && root.markup-kind == 0, shortcut: root.single-keys ? @keys("h") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
-            { id: "tool-underline", title: "Underline", kind: 2, checked: root.tool == 1 && root.markup-kind == 1, shortcut: root.single-keys ? @keys("u") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
-            { id: "tool-strike", title: "Strikethrough", kind: 2, checked: root.tool == 1 && root.markup-kind == 2, shortcut: root.single-keys ? @keys("k") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-highlight", title: @tr("Highlight"), kind: 2, checked: root.tool == 1 && root.markup-kind == 0, shortcut: root.single-keys ? @keys("h") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-underline", title: @tr("Underline"), kind: 2, checked: root.tool == 1 && root.markup-kind == 1, shortcut: root.single-keys ? @keys("u") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-strike", title: @tr("Strikethrough"), kind: 2, checked: root.tool == 1 && root.markup-kind == 2, shortcut: root.single-keys ? @keys("k") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
             { },
-            { id: "tool-text", title: "Text", kind: 2, checked: root.tool == 3, shortcut: root.single-keys ? @keys("t") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
-            { id: "tool-image", title: "Image", kind: 2, checked: root.tool == 2, shortcut: root.single-keys ? @keys("i") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
-            { id: "tool-stamp", title: "Stamp", kind: 2, checked: root.tool == 4, shortcut: root.single-keys ? @keys("s") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
-            { id: "stamps", title: "Manage stamps…", disabled: root.modal-open },
+            { id: "tool-text", title: @tr("Text"), kind: 2, checked: root.tool == 3, shortcut: root.single-keys ? @keys("t") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-image", title: @tr("Image"), kind: 2, checked: root.tool == 2, shortcut: root.single-keys ? @keys("i") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-stamp", title: @tr("Stamp"), kind: 2, checked: root.tool == 4, shortcut: root.single-keys ? @keys("s") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "stamps", title: @tr("Manage stamps…"), disabled: root.modal-open },
             { },
-            { id: "ocr", title: "Recognize text (OCR)", submenu: 2 },
+            { id: "ocr", title: @tr("Recognize text (OCR)"), submenu: 2 },
         ] },
-        { title: "Help", letter: @keys(Alt + "h"), rows: [
-            { id: "shortcuts", title: "Keyboard shortcuts", shortcut: @keys(Control + Shift? + "?"), shortcut-text: "Ctrl+?", disabled: root.modal-open },
+        { title: @tr("Help"), letter: root.spanish ? @keys(Alt + "y") : @keys(Alt + "h"), rows: [
+            { id: "shortcuts", title: @tr("Keyboard shortcuts"), shortcut: @keys(Control + Shift? + "?"), shortcut-text: "Ctrl+?", disabled: root.modal-open },
             { },
-            { id: "about", title: "About OpenPdfReader", disabled: root.modal-open },
+            { id: "about", title: @tr("About OpenPdfReader"), disabled: root.modal-open },
         ] },
     ];
     // The keys that are not of a menu entry, for the list of shortcuts. The
     // key handler below is what answers to them.
     property <[MenuTitle]> other-keys: [
-        { title: "Moving around the window", rows: [
-            { title: "Next / previous area", shortcut-text: "F6 / Shift+F6" },
-            { title: "Next / previous control", shortcut-text: "Tab / Shift+Tab" },
-            { title: "Menu", shortcut-text: "F10, Alt+letter" },
-            { title: "Context menu", shortcut-text: "Shift+F10" },
-            { title: "Width of the side panel, on its edge", shortcut-text: "← / →" },
-            { title: "Cancel or close", shortcut-text: "Esc" },
+        { title: @tr("Moving around the window"), rows: [
+            { title: @tr("Next / previous area"), shortcut-text: @tr("F6 / Shift+F6") },
+            { title: @tr("Next / previous control"), shortcut-text: @tr("Tab / Shift+Tab") },
+            { title: @tr("Menu"), shortcut-text: @tr("F10, Alt+letter") },
+            { title: @tr("Context menu"), shortcut-text: @tr("Shift+F10") },
+            { title: @tr("Width of the side panel, on its edge"), shortcut-text: "← / →" },
+            { title: @tr("Cancel or close"), shortcut-text: "Esc" },
         ] },
-        { title: "Reading", rows: [
-            { title: "Previous / next page", shortcut-text: "Page Up / Page Down, ← / →" },
-            { title: "Scroll", shortcut-text: "↑ / ↓" },
-            { title: "Zoom around the pointer", shortcut-text: "Ctrl+wheel" },
-            { title: "Zoom in / out, one key", shortcut-text: "+ / -", kind: 1 },
+        { title: @tr("Reading"), rows: [
+            { title: @tr("Previous / next page"), shortcut-text: @tr("Page Up / Page Down, ← / →") },
+            { title: @tr("Scroll"), shortcut-text: "↑ / ↓" },
+            { title: @tr("Zoom around the pointer"), shortcut-text: @tr("Ctrl+wheel") },
+            { title: @tr("Zoom in / out, one key"), shortcut-text: "+ / -", kind: 1 },
         ] },
-        { title: "Searching", rows: [
-            { title: "Next / previous match", shortcut-text: "Enter / Shift+Enter, ↓ / ↑" },
-            { title: "Highlight, underline or strike the match", shortcut-text: "Shift+F10" },
+        { title: @tr("Searching"), rows: [
+            { title: @tr("Next / previous match"), shortcut-text: @tr("Enter / Shift+Enter, ↓ / ↑") },
+            { title: @tr("Highlight, underline or strike the match"), shortcut-text: @tr("Shift+F10") },
         ] },
-        { title: "Organizing pages", rows: [
-            { title: "Go from page to page", shortcut-text: "Arrows, Home, End" },
-            { title: "Select or deselect the page", shortcut-text: "Space" },
-            { title: "Select a range", shortcut-text: "Shift+arrows" },
-            { title: "Select all pages", shortcut-text: "Ctrl+A" },
-            { title: "Move, extract…", shortcut-text: "Shift+F10" },
-            { title: "Delete the selected pages", shortcut-text: "Delete" },
-            { title: "Open the page", shortcut-text: "Enter" },
-            { title: "Larger / smaller pages, one key", shortcut-text: "+ / -", kind: 1 },
+        { title: @tr("Organizing pages"), rows: [
+            { title: @tr("Go from page to page"), shortcut-text: @tr("Arrows, Home, End") },
+            { title: @tr("Select or deselect the page"), shortcut-text: @tr("key" => "Space") },
+            { title: @tr("Select a range"), shortcut-text: @tr("Shift+arrows") },
+            { title: @tr("Select all pages"), shortcut-text: "Ctrl+A" },
+            { title: @tr("Move, extract…"), shortcut-text: @tr("Shift+F10") },
+            { title: @tr("Delete the selected pages"), shortcut-text: @tr("key" => "Delete") },
+            { title: @tr("Open the page"), shortcut-text: "Enter" },
+            { title: @tr("Larger / smaller pages, one key"), shortcut-text: "+ / -", kind: 1 },
         ] },
-        { title: "Annotations and images", rows: [
-            { title: "Next / previous annotation, or image with its tool", shortcut-text: "Alt+↓ / Alt+↑" },
-            { title: "Options of the selected one", shortcut-text: "Enter" },
-            { title: "Actions on it", shortcut-text: "Shift+F10" },
-            { title: "Delete the annotation", shortcut-text: "Delete" },
-            { title: "Place a text box or a stamp, with its tool", shortcut-text: "Enter" },
-            { title: "Move it / move it further", shortcut-text: "Arrows / Shift+arrows" },
+        { title: @tr("Annotations and images"), rows: [
+            { title: @tr("Next / previous annotation, or image with its tool"), shortcut-text: "Alt+↓ / Alt+↑" },
+            { title: @tr("Options of the selected one"), shortcut-text: "Enter" },
+            { title: @tr("Actions on it"), shortcut-text: @tr("Shift+F10") },
+            { title: @tr("Delete the annotation"), shortcut-text: @tr("key" => "Delete") },
+            { title: @tr("Place a text box or a stamp, with its tool"), shortcut-text: "Enter" },
+            { title: @tr("Move it / move it further"), shortcut-text: @tr("Arrows / Shift+arrows") },
         ] },
-        { title: "Typing a text box", rows: [
-            { title: "Bold / italic / underline", shortcut-text: "Ctrl+B / Ctrl+I / Ctrl+U" },
-            { title: "To the options and back", shortcut-text: "Tab" },
-            { title: "Finish it", shortcut-text: "Esc" },
+        { title: @tr("Typing a text box"), rows: [
+            { title: @tr("Bold / italic / underline"), shortcut-text: "Ctrl+B / Ctrl+I / Ctrl+U" },
+            { title: @tr("To the options and back"), shortcut-text: "Tab" },
+            { title: @tr("Finish it"), shortcut-text: "Esc" },
         ] },
     ];
     property <[[MenuRow]]> submenus: [
         [
-            { id: "theme-system", title: "Same as the system", kind: 2, checked: root.theme == 0 },
-            { id: "theme-light", title: "Light", kind: 2, checked: root.theme == 1 },
-            { id: "theme-dark", title: "Dark", kind: 2, checked: root.theme == 2 },
+            { id: "theme-system", title: @tr("Same as the system"), kind: 2, checked: root.theme == 0 },
+            { id: "theme-light", title: @tr("Light"), kind: 2, checked: root.theme == 1 },
+            { id: "theme-dark", title: @tr("Dark"), kind: 2, checked: root.theme == 2 },
         ],
         // What cannot be chosen says why.
         [
-            { id: "ocr-page", title: root.current-ocr-done ? "This page (already recognized)"
-                : root.page-count > 0 && !root.current-image-only ? "This page (it is not a scanned image)" : "This page",
+            { id: "ocr-page", title: root.current-ocr-done ? @tr("This page (already recognized)")
+                : root.page-count > 0 && !root.current-image-only ? @tr("This page (it is not a scanned image)") : @tr("This page"),
                 disabled: !root.menu-ready || !root.current-image-only || root.current-ocr-done || root.ocr-batch-running },
-            { id: "ocr-all", title: root.page-count > 0 && !root.has-ocr-candidates ? "All pages (none left to recognize)" : "All pages",
+            { id: "ocr-all", title: root.page-count > 0 && !root.has-ocr-candidates ? @tr("All pages (none left to recognize)") : @tr("All pages"),
                 disabled: !root.menu-ready || !root.has-ocr-candidates || root.ocr-batch-running },
             { },
-            { id: "preferences", title: "Languages…", disabled: root.modal-open },
+            { id: "preferences", title: @tr("Languages…"), disabled: root.modal-open },
         ],
     ];
     // The lists that open in place: 0 zoom, 1 selected text, 2 an annotation,
@@ -1052,52 +1060,52 @@ export component AppWindow inherits Window {
     property <bool> list-by-key: false;
     property <[[MenuRow]]> lists: [
         [
-            { id: "fit-page", title: "Fit page", shortcut-text: "Ctrl+0" },
-            { id: "fit-width", title: "Fit width", shortcut-text: "Ctrl+2" },
-            { id: "zoom-100", title: "Actual size", shortcut-text: "Ctrl+1" },
+            { id: "fit-page", title: @tr("Fit page"), shortcut-text: "Ctrl+0" },
+            { id: "fit-width", title: @tr("Fit width"), shortcut-text: "Ctrl+2" },
+            { id: "zoom-100", title: @tr("Actual size"), shortcut-text: "Ctrl+1" },
             { },
-            { id: "zoom-50", title: "50 %" },
-            { id: "zoom-75", title: "75 %" },
-            { id: "zoom-100", title: "100 %" },
-            { id: "zoom-125", title: "125 %" },
-            { id: "zoom-150", title: "150 %" },
-            { id: "zoom-200", title: "200 %" },
-            { id: "zoom-400", title: "400 %" },
-            { id: "zoom-600", title: "600 %" },
+            { id: "zoom-50", title: Texts.percent(50) },
+            { id: "zoom-75", title: Texts.percent(75) },
+            { id: "zoom-100", title: Texts.percent(100) },
+            { id: "zoom-125", title: Texts.percent(125) },
+            { id: "zoom-150", title: Texts.percent(150) },
+            { id: "zoom-200", title: Texts.percent(200) },
+            { id: "zoom-400", title: Texts.percent(400) },
+            { id: "zoom-600", title: Texts.percent(600) },
         ],
         [
-            { id: "copy", title: "Copy", shortcut-text: "Ctrl+C" },
+            { id: "copy", title: @tr("Copy"), shortcut-text: "Ctrl+C" },
             { },
-            { id: "highlight-selection", title: "Highlight", shortcut-text: "Ctrl+H" },
-            { id: "underline-selection", title: "Underline" },
-            { id: "strike-selection", title: "Strikethrough" },
+            { id: "highlight-selection", title: @tr("Highlight"), shortcut-text: "Ctrl+H" },
+            { id: "underline-selection", title: @tr("Underline") },
+            { id: "strike-selection", title: @tr("Strikethrough") },
             { },
-            { id: "edit-text", title: "Edit text…", shortcut-text: "Ctrl+T" },
+            { id: "edit-text", title: @tr("Edit text…"), shortcut-text: "Ctrl+T" },
         ],
         [
-            { id: "edit-annotation", title: "Edit text", disabled: root.annotation-kind != 2 },
-            { id: "move-annotation", title: "Move with the arrows", disabled: !root.annotation-movable },
-            { id: "delete-annotation", title: "Delete annotation", shortcut-text: "Delete" },
+            { id: "edit-annotation", title: @tr("Edit text"), disabled: root.annotation-kind != 2 },
+            { id: "move-annotation", title: @tr("Move with the arrows"), disabled: !root.annotation-movable },
+            { id: "delete-annotation", title: @tr("Delete annotation"), shortcut-text: @tr("key" => "Delete") },
         ],
         [
-            { id: "back", title: "Back", shortcut-text: "Alt+←", disabled: !root.can-go-back },
+            { id: "back", title: @tr("Back"), shortcut-text: "Alt+←", disabled: !root.can-go-back },
             { },
-            { id: "fit-page", title: "Fit page", shortcut-text: "Ctrl+0" },
-            { id: "fit-width", title: "Fit width", shortcut-text: "Ctrl+2" },
+            { id: "fit-page", title: @tr("Fit page"), shortcut-text: "Ctrl+0" },
+            { id: "fit-width", title: @tr("Fit width"), shortcut-text: "Ctrl+2" },
             { },
-            { id: "rotate-left", title: "Rotate left", shortcut-text: "Ctrl+←" },
-            { id: "rotate-right", title: "Rotate right", shortcut-text: "Ctrl+→" },
-            { id: "bookmark", title: root.current-bookmarked ? "Remove bookmark" : "Bookmark this page", shortcut-text: "Ctrl+D" },
+            { id: "rotate-left", title: @tr("Rotate left"), shortcut-text: "Ctrl+←" },
+            { id: "rotate-right", title: @tr("Rotate right"), shortcut-text: "Ctrl+→" },
+            { id: "bookmark", title: root.current-bookmarked ? @tr("Remove bookmark") : @tr("Bookmark this page"), shortcut-text: "Ctrl+D" },
             { },
-            { id: "properties", title: "Properties…" },
+            { id: "properties", title: @tr("Properties…") },
         ],
         [
-            { id: "rotate-left", title: "Rotate left", shortcut-text: "Ctrl+←" },
-            { id: "rotate-right", title: "Rotate right", shortcut-text: "Ctrl+→" },
-            { id: "bookmark", title: root.current-bookmarked ? "Remove bookmark" : "Bookmark this page", shortcut-text: "Ctrl+D" },
+            { id: "rotate-left", title: @tr("Rotate left"), shortcut-text: "Ctrl+←" },
+            { id: "rotate-right", title: @tr("Rotate right"), shortcut-text: "Ctrl+→" },
+            { id: "bookmark", title: root.current-bookmarked ? @tr("Remove bookmark") : @tr("Bookmark this page"), shortcut-text: "Ctrl+D" },
             { },
-            { id: "extract", title: "Extract as PDF…" },
-            { id: "delete-page", title: "Delete page", shortcut-text: "Delete", disabled: root.page-count < 2 },
+            { id: "extract", title: @tr("Extract as PDF…") },
+            { id: "delete-page", title: @tr("Delete page"), shortcut-text: @tr("key" => "Delete"), disabled: root.page-count < 2 },
         ],
         [
             { id: "color-0", title: root.list-palette[0].name, kind: 2, checked: root.list-color == 0,
@@ -1119,7 +1127,7 @@ export component AppWindow inherits Window {
             { },
             { id: "move-pages", title: @tr("Move to…"), disabled: root.all-selected },
             { id: "extract", title: @tr("Extract as PDF…") },
-            { id: "delete-page", title: @tr("Delete selected pages"), shortcut-text: "Delete", disabled: root.all-selected },
+            { id: "delete-page", title: @tr("Delete selected pages"), shortcut-text: @tr("key" => "Delete"), disabled: root.all-selected },
             { },
             { id: "open-page", title: @tr("Open this page"), shortcut-text: "Enter", disabled: root.organizer-selection-count != 1 },
             { id: "select-all-pages", title: @tr("Select all pages"), shortcut-text: "Ctrl+A", disabled: root.all-selected },
@@ -1135,8 +1143,8 @@ export component AppWindow inherits Window {
             { id: "search-accents", title: @tr("Ignore accents"), kind: 1, checked: root.search-ignore-accents },
         ],
         [
-            { id: "replace-image", title: "Replace image…" },
-            { id: "save-image", title: "Save image…" },
+            { id: "replace-image", title: @tr("Replace image…") },
+            { id: "save-image", title: @tr("Save image…") },
         ],
     ];
     property <bool> all-selected: root.organizer-selection-count == root.page-count;
@@ -1412,7 +1420,7 @@ export component AppWindow inherits Window {
                 activated => { root.run(row.id); }
             }
             if menu.submenu > 0: Menu {
-                title: menu.submenu == 1 ? "Theme" : "Recognize text (OCR)";
+                title: menu.submenu == 1 ? @tr("Theme") : @tr("Recognize text (OCR)");
                 for row in root.submenus[menu.submenu - 1]: MenuItem {
                     title: row.id == "" ? "\u{e001}⸺" : row.title;
                     enabled: !row.disabled;
@@ -1422,9 +1430,9 @@ export component AppWindow inherits Window {
             }
         }
         if !root.native-menu: Menu {
-            title: "Keyboard";
+            title: @tr("Keyboard");
             MenuItem {
-                title: "Open the menu";
+                title: @tr("Open the menu");
                 shortcut: @keys(F10);
                 enabled: !root.modal-open && !root.presentation;
                 activated => { app-menu.toggle(); }
@@ -1727,7 +1735,7 @@ export component AppWindow inherits Window {
                     command(id) => { root.run(id); }
                     page-entered(text) => { root.page-entered(text); }
                     leave => { root.focus-page(); }
-                    zoom-list-requested(x, y, by-key) => { root.show-list(0, "Zoom", x, y, by-key); }
+                    zoom-list-requested(x, y, by-key) => { root.show-list(0, @tr("Zoom"), x, y, by-key); }
                     zoom-list-open: root.list-open(0);
                     single-keys: root.single-keys;
                 }
@@ -1805,7 +1813,7 @@ export component AppWindow inherits Window {
                             root.font-picker-requested();
                         }
                         color-list-requested(x, y, by-key) => {
-                            root.show-list(5, "Colour", x, y, by-key);
+                            root.show-list(5, @tr("Colour"), x, y, by-key);
                         }
                         back-to-typing => { canvas.focus-typing(); }
                         image-selected: root.image-selected;
@@ -1854,8 +1862,8 @@ export component AppWindow inherits Window {
                         covered: root.covered;
                         page-clicked(index) => { root.textbox-commit(); root.thumbnail-clicked(index); }
                         page-deleted(index) => { root.textbox-commit(); root.thumbnail-delete-requested(index); }
-                        page-menu(index, x, y) => { root.show-list(4, "Page", x, y, false); }
-                        page-menu-by-key(index, x, y) => { root.show-list(4, "Page", x, y, true); }
+                        page-menu(index, x, y) => { root.show-list(4, @tr("Page"), x, y, false); }
+                        page-menu-by-key(index, x, y) => { root.show-list(4, @tr("Page"), x, y, true); }
                         page-step(by) => {
                             if (by < 0) { root.previous-page-requested(); } else { root.next-page-requested(); }
                         }
@@ -1983,7 +1991,7 @@ export component AppWindow inherits Window {
                                 root.focus-page();
                                 root.textbox-commit();
                                 root.context-pick(x, y);
-                                root.show-list(root.page-list(), "Page", window-x, window-y, false);
+                                root.show-list(root.page-list(), @tr("Page"), window-x, window-y, false);
                             }
                             textbox-leave => { options-bar.focus-request += 1; }
                             slots: root.page-slots;
@@ -2197,7 +2205,7 @@ export component AppWindow inherits Window {
                         property <length> room: self.width - 32px;
                         spacing: 8px;
 
-                        if root.back-label != "" && root.can-go-back && !root.organizer: HorizontalLayout {
+                        if root.back-page > 0 && root.can-go-back && !root.organizer: HorizontalLayout {
                             alignment: center;
                             Rectangle {
                                 background: Theme.panel;
@@ -2208,7 +2216,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     PushButton {
                                         in-dialog: false;
-                                        text: root.back-label;
+                                        text: @tr("Back to page {}", root.back-page);
                                         tip: "Alt+←";
                                         clicked => { root.run("back"); }
                                     }
@@ -2220,7 +2228,7 @@ export component AppWindow inherits Window {
                             Notice {
                                 text: root.ocr-notice;
                                 width-limit: notices.room;
-                                action: "Recognize text";
+                                action: @tr("Recognize text");
                                 action-clicked => { root.ocr-notice = ""; root.run("ocr-all"); }
                                 closed => { root.ocr-notice = ""; root.zone-gone(6); }
                             }
@@ -2291,7 +2299,7 @@ export component AppWindow inherits Window {
             y: parent.height - self.height;
             width: 100%;
             late: true;
-            text: root.writing + (root.close-after-writing ? " " + @tr("The window will close when it is done.") : "");
+            text: root.close-after-writing ? @tr("{} The window will close when it is done.", root.writing) : root.writing;
         }
 
         // Presentation overlay: drawn above the regular UI (which keeps its
@@ -2315,7 +2323,7 @@ export component AppWindow inherits Window {
         // nothing else may be used until it is answered or cancelled.
         if root.password-prompt: Dialog {
             icon: Icons.lock;
-            title: "Password required";
+            title: @tr("Password required");
             own-focus: true;
             panel-width: 420px;
 
@@ -2329,23 +2337,23 @@ export component AppWindow inherits Window {
                 }
                 password-input := Field {
                     password: true;
-                    placeholder: "Enter password";
+                    placeholder: @tr("Enter password");
                     init => { self.take-focus(); }
                     accepted => { root.password-submitted(self.text); }
                 }
                 if root.password-error: DialogText {
-                    text: "Incorrect password. Try again.";
+                    text: @tr("Incorrect password. Try again.");
                     tone: 2;
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
                     PushButton {
-                        text: "Cancel";
+                        text: @tr("Cancel");
                         clicked => { root.password-cancelled(); }
                     }
                     PushButton {
-                        text: "Unlock";
+                        text: @tr("Unlock");
                         primary: true;
                         clicked => { root.password-submitted(password-input.text); }
                     }
@@ -2358,7 +2366,7 @@ export component AppWindow inherits Window {
         // change. Confirming opens the file picker.
         if root.image-prompt: Dialog {
             icon: Icons.image-up;
-            title: "Replace image";
+            title: @tr("Replace image");
             panel-width: 460px;
 
             VerticalLayout {
@@ -2374,11 +2382,11 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     alignment: end;
                     PushButton {
-                        text: "Cancel";
+                        text: @tr("Cancel");
                         clicked => { root.image-replace-cancelled(); }
                     }
                     PushButton {
-                        text: "Choose image…";
+                        text: @tr("Choose image…");
                         primary: true;
                         clicked => { root.image-replace-confirmed(); }
                     }
@@ -2391,25 +2399,25 @@ export component AppWindow inherits Window {
         // and reads it on submit (validating the run is replaceable).
         if root.edit-text-prompt: Dialog {
             icon: Icons.pen-line;
-            title: "Replace text";
+            title: @tr("Replace text");
             own-focus: true;
             panel-width: 480px;
 
             VerticalLayout {
                 spacing: 12px;
                 DialogText {
-                    text: "Original";
+                    text: @tr("Original");
                     tone: 1;
                 }
                 DialogText {
                     text: root.edit-text-original;
                 }
                 DialogText {
-                    text: "Replacement";
+                    text: @tr("Replacement");
                     tone: 1;
                 }
                 Field {
-                    label: "Replacement";
+                    label: @tr("Replacement");
                     text <=> root.edit-text-replacement;
                     init => { self.take-focus(); }
                     edited => { root.edit-text-changed(); }
@@ -2420,18 +2428,18 @@ export component AppWindow inherits Window {
                     tone: 2;
                 }
                 if root.edit-text-fallback-warning: DialogText {
-                    text: "The original font can't display some of those characters. The matching font installed on your system will be embedded for the new text — or a standard one (Helvetica/Times/Courier) if none matches — so its look may differ slightly.";
+                    text: @tr("The original font can't display some of those characters. The matching font installed on your system will be embedded for the new text — or a standard one (Helvetica/Times/Courier) if none matches — so its look may differ slightly.");
                     tone: 3;
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
                     PushButton {
-                        text: "Cancel";
+                        text: @tr("Cancel");
                         clicked => { root.edit-text-cancelled(); }
                     }
                     PushButton {
-                        text: root.edit-text-fallback-warning ? "Replace anyway" : "Replace";
+                        text: root.edit-text-fallback-warning ? @tr("Replace anyway") : @tr("Replace");
                         primary: true;
                         clicked => { root.edit-text-submitted(); }
                     }
@@ -2444,7 +2452,7 @@ export component AppWindow inherits Window {
         // restricted. Rust reads the bound properties and validates.
         if root.encrypt-prompt: Dialog {
             icon: Icons.lock;
-            title: "Protect document";
+            title: @tr("Protect document");
             own-focus: true;
             panel-width: 440px;
 
@@ -2454,55 +2462,55 @@ export component AppWindow inherits Window {
                     && root.encrypt-allow-modify && root.encrypt-allow-annotate);
                 spacing: 12px;
                 DialogText {
-                    text: "Password to open (leave empty to allow opening without one):";
+                    text: @tr("Password to open (leave empty to allow opening without one):");
                     tone: 1;
                 }
                 Field {
                     password: true;
-                    placeholder: "Open password";
+                    placeholder: @tr("Open password");
                     text <=> root.encrypt-open-password;
                     init => { self.take-focus(); }
                     accepted => { root.encrypt-submitted(); }
                 }
                 Field {
                     password: true;
-                    placeholder: "Confirm open password";
+                    placeholder: @tr("Confirm open password");
                     text <=> root.encrypt-open-confirm;
                     accepted => { root.encrypt-submitted(); }
                 }
                 DialogText {
-                    text: "Permissions";
+                    text: @tr("Permissions");
                     tone: 1;
                 }
                 CheckBox {
-                    text: "Allow printing";
+                    text: @tr("Allow printing");
                     checked <=> root.encrypt-allow-print;
                 }
                 CheckBox {
-                    text: "Allow copying text";
+                    text: @tr("Allow copying text");
                     checked <=> root.encrypt-allow-copy;
                 }
                 CheckBox {
-                    text: "Allow modifying";
+                    text: @tr("Allow modifying");
                     checked <=> root.encrypt-allow-modify;
                 }
                 CheckBox {
-                    text: "Allow commenting and forms";
+                    text: @tr("Allow commenting and forms");
                     checked <=> root.encrypt-allow-annotate;
                 }
                 if protect.restricting: DialogText {
-                    text: "Permissions password (required to enforce the restrictions, and different from the open password):";
+                    text: @tr("Permissions password (required to enforce the restrictions, and different from the open password):");
                     tone: 1;
                 }
                 if protect.restricting: Field {
                     password: true;
-                    placeholder: "Permissions password";
+                    placeholder: @tr("Permissions password");
                     text <=> root.encrypt-owner-password;
                     accepted => { root.encrypt-submitted(); }
                 }
                 if protect.restricting: Field {
                     password: true;
-                    placeholder: "Confirm permissions password";
+                    placeholder: @tr("Confirm permissions password");
                     text <=> root.encrypt-owner-confirm;
                     accepted => { root.encrypt-submitted(); }
                 }
@@ -2514,11 +2522,11 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     alignment: end;
                     PushButton {
-                        text: "Cancel";
+                        text: @tr("Cancel");
                         clicked => { root.encrypt-cancelled(); }
                     }
                     PushButton {
-                        text: "Protect…";
+                        text: @tr("Protect…");
                         primary: true;
                         clicked => { root.encrypt-submitted(); }
                     }
@@ -2530,7 +2538,7 @@ export component AppWindow inherits Window {
         // signatures and their validation results.
         if root.signatures-prompt: Dialog {
             icon: Icons.badge-check;
-            title: "Digital signatures";
+            title: @tr("Digital signatures");
             panel-width: 520px;
 
             VerticalLayout {
@@ -2574,7 +2582,7 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     alignment: end;
                     PushButton {
-                        text: "Close";
+                        text: @tr("Close");
                         clicked => { root.signatures-closed(); }
                     }
                 }
@@ -2640,6 +2648,8 @@ export component AppWindow inherits Window {
         }
         if root.info-dialog == 4: PreferencesDialog {
             theme: root.theme;
+            interface-language: root.language;
+            interface-language-selected(index) => { root.language-selected(index); }
             languages: root.ocr-languages;
             single-keys <=> root.single-keys;
             single-keys-toggled => { root.single-keys-changed(); }
@@ -2651,34 +2661,34 @@ export component AppWindow inherits Window {
         // Unsaved-changes prompt on close: compact, with all four choices.
         if root.close-prompt: Dialog {
             icon: Icons.triangle-alert;
-            title: "Unsaved changes";
+            title: @tr("Unsaved changes");
             own-focus: true;
             panel-width: 540px;
 
             VerticalLayout {
                 spacing: 20px;
                 DialogText {
-                    text: "Save your changes before closing the document?";
+                    text: @tr("Save your changes before closing the document?");
                     spoken: true;
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     PushButton {
-                        text: "Discard";
+                        text: @tr("Discard");
                         clicked => { root.close-discard(); }
                     }
                     // Push the confirming actions to the right.
                     Rectangle { horizontal-stretch: 1; }
                     PushButton {
-                        text: "Cancel";
+                        text: @tr("Cancel");
                         clicked => { root.close-cancel(); }
                     }
                     PushButton {
-                        text: "Save As…";
+                        text: @tr("Save As…");
                         clicked => { root.close-save-as(); }
                     }
                     PushButton {
-                        text: "Save";
+                        text: @tr("Save");
                         primary: true;
                         init => { self.focus(); }
                         clicked => { root.close-save(); }

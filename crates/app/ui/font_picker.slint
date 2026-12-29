@@ -33,7 +33,7 @@ export component FontPicker inherits Rectangle {
     keyboard := FocusScope {
         init => { self.focus(); }
         accessible-role: AccessibleRole.list;
-        accessible-label: "Font, " + root.fonts[root.marked];
+        accessible-label: @tr("Font, {}", root.fonts[root.marked]);
         key-pressed(event) => {
             if (event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab) {
                 root.closed();

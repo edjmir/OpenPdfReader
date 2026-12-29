@@ -1,0 +1,2509 @@
+# Spanish texts of OpenPdfReader: neutral Mexican Spanish, addressing the user
+# as "tú". An entry per text of the interface, in the order of the files in `ui/`.
+# `cargo test -p app --test interface` tells which are missing or not used.
+msgid ""
+msgstr ""
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: ui/app.slint
+msgid "{n} page deleted"
+msgid_plural "{n} pages deleted"
+msgstr[0] "{n} página eliminada"
+msgstr[1] "{n} páginas eliminadas"
+
+#: ui/app.slint
+msgid "Page order and pages restored"
+msgstr "Se recuperaron el orden y las páginas"
+
+#: ui/app.slint
+msgid "A document must keep at least one page."
+msgstr "Un documento debe conservar al menos una página."
+
+#: ui/app.slint
+msgid "Undo"
+msgstr "Deshacer"
+
+#: ui/app.slint
+msgid "“{}” was not found. It may have been moved or deleted."
+msgstr "No se encontró «{}». Es posible que se haya movido o eliminado."
+
+#: ui/app.slint
+msgid "You don't have permission to open “{}”."
+msgstr "No tienes permiso para abrir «{}»."
+
+#: ui/app.slint
+msgid "“{}” can't be opened. It may be damaged or not a PDF."
+msgstr "No se puede abrir «{}». Es posible que esté dañado o que no sea un PDF."
+
+#: ui/app.slint
+msgctxt "the code of this language"
+msgid "en"
+msgstr "es"
+
+#: ui/app.slint ui/dialogs.slint
+msgid "File"
+msgstr "Archivo"
+
+#: ui/app.slint ui/canvas.slint ui/main_bar.slint
+msgid "Open…"
+msgstr "Abrir…"
+
+#: ui/app.slint
+msgid "Save"
+msgstr "Guardar"
+
+#: ui/app.slint
+msgid "Save As…"
+msgstr "Guardar como…"
+
+#: ui/app.slint
+msgid "Ctrl+Shift+S"
+msgstr "Ctrl+Mayús+S"
+
+#: ui/app.slint
+msgid "Export page as image…"
+msgstr "Exportar página como imagen…"
+
+#: ui/app.slint
+msgid "Merge with other PDFs…"
+msgstr "Combinar con otros PDF…"
+
+#: ui/app.slint
+msgid "Print…"
+msgstr "Imprimir…"
+
+#: ui/app.slint
+msgid "Protect…"
+msgstr "Proteger…"
+
+#: ui/app.slint
+msgid "Digital signatures…"
+msgstr "Firmas digitales…"
+
+#: ui/app.slint
+msgid "Properties…"
+msgstr "Propiedades…"
+
+#: ui/app.slint
+msgid "Quit"
+msgstr "Salir"
+
+#: ui/app.slint
+msgid "Edit"
+msgstr "Edición"
+
+#: ui/app.slint
+msgid "Redo"
+msgstr "Rehacer"
+
+#: ui/app.slint
+msgid "Ctrl+Shift+Z"
+msgstr "Ctrl+Mayús+Z"
+
+#: ui/app.slint ui/controls.slint
+msgid "Copy"
+msgstr "Copiar"
+
+#: ui/app.slint
+msgid "Highlight selection"
+msgstr "Resaltar selección"
+
+#: ui/app.slint ui/canvas.slint
+msgid "Edit text…"
+msgstr "Editar texto…"
+
+#: ui/app.slint
+msgid "Replace image…"
+msgstr "Reemplazar imagen…"
+
+#: ui/app.slint
+msgid "Save image…"
+msgstr "Guardar imagen…"
+
+#: ui/app.slint
+msgid "Delete annotation"
+msgstr "Eliminar anotación"
+
+#: ui/app.slint
+msgid "Find…"
+msgstr "Buscar…"
+
+#: ui/app.slint
+msgid "Find next"
+msgstr "Buscar siguiente"
+
+#: ui/app.slint
+msgid "Find previous"
+msgstr "Buscar anterior"
+
+#: ui/app.slint
+msgid "Shift+F3"
+msgstr "Mayús+F3"
+
+#: ui/app.slint
+msgid "Ctrl+Shift+G"
+msgstr "Ctrl+Mayús+G"
+
+#: ui/app.slint
+msgid "Preferences…"
+msgstr "Preferencias…"
+
+#: ui/app.slint
+msgid "View"
+msgstr "Ver"
+
+#: ui/app.slint
+msgid "Zoom in"
+msgstr "Acercar"
+
+#: ui/app.slint
+msgid "Zoom out"
+msgstr "Alejar"
+
+#: ui/app.slint
+msgid "Actual size"
+msgstr "Tamaño real"
+
+#: ui/app.slint
+msgid "Fit page (F, P)"
+msgstr "Ajustar página (F, P)"
+
+#: ui/app.slint
+msgid "Fit page"
+msgstr "Ajustar página"
+
+#: ui/app.slint
+msgid "Fit width (F, W)"
+msgstr "Ajustar ancho (F, W)"
+
+#: ui/app.slint
+msgid "Fit width"
+msgstr "Ajustar ancho"
+
+#: ui/app.slint ui/sidebar.slint
+msgid "Side panel"
+msgstr "Panel lateral"
+
+#: ui/app.slint
+msgid "Two-page spread"
+msgstr "Dos páginas"
+
+#: ui/app.slint
+msgid "Presentation"
+msgstr "Presentación"
+
+#: ui/app.slint
+msgid "First page"
+msgstr "Primera página"
+
+#: ui/app.slint
+msgctxt "key"
+msgid "Home"
+msgstr "Inicio"
+
+#: ui/app.slint
+msgid "Last page"
+msgstr "Última página"
+
+#: ui/app.slint
+msgctxt "key"
+msgid "End"
+msgstr "Fin"
+
+#: ui/app.slint
+msgid "Back"
+msgstr "Atrás"
+
+#: ui/app.slint
+msgid "Forward"
+msgstr "Adelante"
+
+#: ui/app.slint ui/dialogs.slint
+msgid "Theme"
+msgstr "Tema"
+
+#: ui/app.slint
+msgid "Page"
+msgstr "Página"
+
+#: ui/app.slint ui/options_bar.slint
+msgid "Rotate left"
+msgstr "Girar a la izquierda"
+
+#: ui/app.slint ui/options_bar.slint
+msgid "Rotate right"
+msgstr "Girar a la derecha"
+
+#: ui/app.slint ui/sidebar.slint
+msgid "Remove bookmark"
+msgstr "Quitar marcador"
+
+#: ui/app.slint
+msgid "Bookmark this page"
+msgstr "Marcar esta página"
+
+#: ui/app.slint
+msgid "Organize pages (O)"
+msgstr "Organizar páginas (O)"
+
+#: ui/app.slint
+msgid "Organize pages"
+msgstr "Organizar páginas"
+
+#: ui/app.slint
+msgid "Extract as PDF…"
+msgstr "Extraer como PDF…"
+
+#: ui/app.slint
+msgid "Delete selected pages"
+msgstr "Eliminar páginas seleccionadas"
+
+#: ui/app.slint ui/sidebar.slint
+msgid "Delete page"
+msgstr "Eliminar página"
+
+#: ui/app.slint ui/options_bar.slint
+msgid "Reset page order and pages…"
+msgstr "Restablecer orden y páginas…"
+
+#: ui/app.slint ui/tool_rail.slint
+msgid "Tools"
+msgstr "Herramientas"
+
+#: ui/app.slint ui/tool_rail.slint
+msgid "Select"
+msgstr "Seleccionar"
+
+#: ui/app.slint ui/options_bar.slint
+msgid "Highlight"
+msgstr "Resaltar"
+
+#: ui/app.slint ui/canvas.slint ui/options_bar.slint
+msgid "Underline"
+msgstr "Subrayar"
+
+#: ui/app.slint ui/canvas.slint ui/options_bar.slint
+msgid "Strikethrough"
+msgstr "Tachar"
+
+#: ui/app.slint ui/tool_rail.slint
+msgid "Text"
+msgstr "Texto"
+
+#: ui/app.slint ui/tool_rail.slint
+msgid "Image"
+msgstr "Imagen"
+
+#: ui/app.slint ui/tool_rail.slint
+msgid "Stamp"
+msgstr "Sello"
+
+#: ui/app.slint ui/options_bar.slint
+msgid "Manage stamps…"
+msgstr "Administrar sellos…"
+
+#: ui/app.slint
+msgid "Recognize text (OCR)"
+msgstr "Reconocer texto (OCR)"
+
+#: ui/app.slint
+msgid "Help"
+msgstr "Ayuda"
+
+#: ui/app.slint ui/dialogs.slint
+msgid "Keyboard shortcuts"
+msgstr "Atajos de teclado"
+
+#: ui/app.slint
+msgid "About OpenPdfReader"
+msgstr "Acerca de OpenPdfReader"
+
+#: ui/app.slint
+msgid "Moving around the window"
+msgstr "Moverse por la ventana"
+
+#: ui/app.slint
+msgid "Next / previous area"
+msgstr "Área siguiente / anterior"
+
+#: ui/app.slint
+msgid "F6 / Shift+F6"
+msgstr "F6 / Mayús+F6"
+
+#: ui/app.slint
+msgid "Next / previous control"
+msgstr "Control siguiente / anterior"
+
+#: ui/app.slint
+msgid "Tab / Shift+Tab"
+msgstr "Tab / Mayús+Tab"
+
+#: ui/app.slint
+msgid "Menu"
+msgstr "Menú"
+
+#: ui/app.slint
+msgid "F10, Alt+letter"
+msgstr "F10, Alt+letra"
+
+#: ui/app.slint
+msgid "Context menu"
+msgstr "Menú contextual"
+
+#: ui/app.slint
+msgid "Shift+F10"
+msgstr "Mayús+F10"
+
+#: ui/app.slint
+msgid "Width of the side panel, on its edge"
+msgstr "Ancho del panel lateral, en su borde"
+
+#: ui/app.slint
+msgid "Cancel or close"
+msgstr "Cancelar o cerrar"
+
+#: ui/app.slint
+msgid "Reading"
+msgstr "Lectura"
+
+#: ui/app.slint
+msgid "Previous / next page"
+msgstr "Página anterior / siguiente"
+
+#: ui/app.slint
+msgid "Page Up / Page Down, ← / →"
+msgstr "Re Pág / Av Pág, ← / →"
+
+#: ui/app.slint
+msgid "Scroll"
+msgstr "Desplazar"
+
+#: ui/app.slint
+msgid "Zoom around the pointer"
+msgstr "Acercar o alejar en el puntero"
+
+#: ui/app.slint
+msgid "Ctrl+wheel"
+msgstr "Ctrl+rueda"
+
+#: ui/app.slint
+msgid "Zoom in / out, one key"
+msgstr "Acercar / alejar, con una tecla"
+
+#: ui/app.slint
+msgid "Searching"
+msgstr "Búsqueda"
+
+#: ui/app.slint
+msgid "Next / previous match"
+msgstr "Resultado siguiente / anterior"
+
+#: ui/app.slint
+msgid "Enter / Shift+Enter, ↓ / ↑"
+msgstr "Enter / Mayús+Enter, ↓ / ↑"
+
+#: ui/app.slint
+msgid "Highlight, underline or strike the match"
+msgstr "Resaltar, subrayar o tachar el resultado"
+
+#: ui/app.slint
+msgid "Organizing pages"
+msgstr "Organizar páginas"
+
+#: ui/app.slint
+msgid "Go from page to page"
+msgstr "Ir de una página a otra"
+
+#: ui/app.slint
+msgid "Arrows, Home, End"
+msgstr "Flechas, Inicio, Fin"
+
+#: ui/app.slint
+msgid "Select or deselect the page"
+msgstr "Seleccionar la página o quitarla de la selección"
+
+#: ui/app.slint
+msgctxt "key"
+msgid "Space"
+msgstr "Espacio"
+
+#: ui/app.slint
+msgid "Select a range"
+msgstr "Seleccionar un intervalo"
+
+#: ui/app.slint
+msgid "Shift+arrows"
+msgstr "Mayús+flechas"
+
+#: ui/app.slint
+msgid "Select all pages"
+msgstr "Seleccionar todas las páginas"
+
+#: ui/app.slint
+msgid "Move, extract…"
+msgstr "Mover, extraer…"
+
+#: ui/app.slint
+msgid "Delete the selected pages"
+msgstr "Eliminar las páginas seleccionadas"
+
+#: ui/app.slint
+msgctxt "key"
+msgid "Delete"
+msgstr "Supr"
+
+#: ui/app.slint
+msgid "Open the page"
+msgstr "Abrir la página"
+
+#: ui/app.slint
+msgid "Larger / smaller pages, one key"
+msgstr "Páginas más grandes / pequeñas, con una tecla"
+
+#: ui/app.slint
+msgid "Annotations and images"
+msgstr "Anotaciones e imágenes"
+
+#: ui/app.slint
+msgid "Next / previous annotation, or image with its tool"
+msgstr "Anotación siguiente / anterior, o imagen con su herramienta"
+
+#: ui/app.slint
+msgid "Options of the selected one"
+msgstr "Opciones de la seleccionada"
+
+#: ui/app.slint
+msgid "Actions on it"
+msgstr "Acciones sobre ella"
+
+#: ui/app.slint
+msgid "Delete the annotation"
+msgstr "Eliminar la anotación"
+
+#: ui/app.slint
+msgid "Place a text box or a stamp, with its tool"
+msgstr "Colocar un cuadro de texto o un sello, con su herramienta"
+
+#: ui/app.slint
+msgid "Move it / move it further"
+msgstr "Moverlo / moverlo más"
+
+#: ui/app.slint
+msgid "Arrows / Shift+arrows"
+msgstr "Flechas / Mayús+flechas"
+
+#: ui/app.slint
+msgid "Typing a text box"
+msgstr "Escribir en un cuadro de texto"
+
+#: ui/app.slint
+msgid "Bold / italic / underline"
+msgstr "Negrita / cursiva / subrayado"
+
+#: ui/app.slint
+msgid "To the options and back"
+msgstr "Ir a las opciones y volver"
+
+#: ui/app.slint
+msgid "Finish it"
+msgstr "Terminar"
+
+#: ui/app.slint ui/dialogs.slint
+msgid "Same as the system"
+msgstr "Igual que el sistema"
+
+#: ui/app.slint ui/dialogs.slint
+msgid "Light"
+msgstr "Claro"
+
+#: ui/app.slint ui/dialogs.slint
+msgid "Dark"
+msgstr "Oscuro"
+
+#: ui/app.slint
+msgid "This page (already recognized)"
+msgstr "Esta página (ya contiene texto)"
+
+#: ui/app.slint
+msgid "This page (it is not a scanned image)"
+msgstr "Esta página (no es una imagen escaneada)"
+
+#: ui/app.slint
+msgid "This page"
+msgstr "Esta página"
+
+#: ui/app.slint
+msgid "All pages (none left to recognize)"
+msgstr "Todas las páginas (no queda ninguna por reconocer)"
+
+#: ui/app.slint
+msgid "All pages"
+msgstr "Todas las páginas"
+
+#: ui/app.slint
+msgid "Languages…"
+msgstr "Idiomas…"
+
+#: ui/app.slint ui/options_bar.slint
+msgid "Edit text"
+msgstr "Editar texto"
+
+#: ui/app.slint
+msgid "Move with the arrows"
+msgstr "Mover con las flechas"
+
+#: ui/app.slint ui/options_bar.slint
+msgid "Move to…"
+msgstr "Mover a…"
+
+#: ui/app.slint
+msgid "Open this page"
+msgstr "Abrir esta página"
+
+#: ui/app.slint
+msgid "Small"
+msgstr "Pequeñas"
+
+#: ui/app.slint
+msgid "Medium"
+msgstr "Medianas"
+
+#: ui/app.slint
+msgid "Large"
+msgstr "Grandes"
+
+#: ui/app.slint
+msgid "Match case"
+msgstr "Distinguir mayúsculas"
+
+#: ui/app.slint
+msgid "Whole words"
+msgstr "Palabras completas"
+
+#: ui/app.slint
+msgid "Ignore accents"
+msgstr "Ignorar acentos"
+
+#: ui/app.slint ui/dialogs.slint ui/organizer.slint ui/sidebar.slint
+msgid "Pages"
+msgstr "Páginas"
+
+#: ui/app.slint ui/dialogs.slint
+msgid "Keyboard"
+msgstr "Teclado"
+
+#: ui/app.slint
+msgid "Open the menu"
+msgstr "Abrir el menú"
+
+#: ui/app.slint ui/main_bar.slint
+msgid "Zoom"
+msgstr "Zoom"
+
+#: ui/app.slint ui/controls.slint
+msgid "Colour"
+msgstr "Color"
+
+#: ui/app.slint ui/options_bar.slint
+msgid "Page size"
+msgstr "Tamaño de las páginas"
+
+#: ui/app.slint
+msgid "Start"
+msgstr "Inicio"
+
+#: ui/app.slint
+msgid "Document, page {} of {}"
+msgstr "Documento, página {} de {}"
+
+#: ui/app.slint
+msgid "Search match"
+msgstr "Resultado de la búsqueda"
+
+#: ui/app.slint ui/search_bar.slint
+msgid "Search options"
+msgstr "Opciones de búsqueda"
+
+#: ui/app.slint
+msgid "Back to page {}"
+msgstr "Volver a la página {}"
+
+#: ui/app.slint
+msgid "Recognize text"
+msgstr "Reconocer texto"
+
+#: ui/app.slint
+msgid "Remove from recent files"
+msgstr "Quitar de los archivos recientes"
+
+#: ui/app.slint
+msgid "{} The window will close when it is done."
+msgstr "{} La ventana se cerrará al terminar."
+
+#: ui/app.slint
+msgid "Password required"
+msgstr "Se necesita una contraseña"
+
+#: ui/app.slint
+msgid "Enter password"
+msgstr "Escribe la contraseña"
+
+#: ui/app.slint
+msgid "Incorrect password. Try again."
+msgstr "Contraseña incorrecta. Inténtalo de nuevo."
+
+#: ui/app.slint ui/dialogs.slint ui/notices.slint
+msgid "Cancel"
+msgstr "Cancelar"
+
+#: ui/app.slint
+msgid "Unlock"
+msgstr "Desbloquear"
+
+#: ui/app.slint
+msgid "Replace image"
+msgstr "Reemplazar imagen"
+
+#: ui/app.slint
+msgid "Choose image…"
+msgstr "Elegir imagen…"
+
+#: ui/app.slint
+msgid "Replace text"
+msgstr "Reemplazar texto"
+
+#: ui/app.slint
+msgid "Original"
+msgstr "Original"
+
+#: ui/app.slint
+msgid "Replacement"
+msgstr "Texto nuevo"
+
+#: ui/app.slint
+msgid "The original font can't display some of those characters. The matching font installed on your system will be embedded for the new text — or a standard one (Helvetica/Times/Courier) if none matches — so its look may differ slightly."
+msgstr "La fuente original no tiene algunos de esos caracteres. El texto nuevo usará una fuente parecida y puede verse un poco distinto."
+
+#: ui/app.slint
+msgid "Replace anyway"
+msgstr "Reemplazar de todos modos"
+
+#: ui/app.slint
+msgid "Replace"
+msgstr "Reemplazar"
+
+#: ui/app.slint
+msgid "Protect document"
+msgstr "Proteger documento"
+
+#: ui/app.slint
+msgid "Password to open (leave empty to allow opening without one):"
+msgstr "Contraseña para abrir (déjala vacía para abrir sin contraseña):"
+
+#: ui/app.slint
+msgid "Open password"
+msgstr "Contraseña para abrir"
+
+#: ui/app.slint
+msgid "Confirm open password"
+msgstr "Repite la contraseña para abrir"
+
+#: ui/app.slint
+msgid "Permissions"
+msgstr "Permisos"
+
+#: ui/app.slint
+msgid "Allow printing"
+msgstr "Permitir imprimir"
+
+#: ui/app.slint
+msgid "Allow copying text"
+msgstr "Permitir copiar texto"
+
+#: ui/app.slint
+msgid "Allow modifying"
+msgstr "Permitir modificar"
+
+#: ui/app.slint
+msgid "Allow commenting and forms"
+msgstr "Permitir comentarios y formularios"
+
+#: ui/app.slint
+msgid "Permissions password (required to enforce the restrictions, and different from the open password):"
+msgstr "Contraseña de permisos (necesaria para aplicar las restricciones y distinta de la contraseña para abrir):"
+
+#: ui/app.slint
+msgid "Permissions password"
+msgstr "Contraseña de permisos"
+
+#: ui/app.slint
+msgid "Confirm permissions password"
+msgstr "Repite la contraseña de permisos"
+
+#: ui/app.slint
+msgid "Digital signatures"
+msgstr "Firmas digitales"
+
+#: ui/app.slint ui/dialogs.slint ui/notices.slint ui/stamp_library.slint
+msgid "Close"
+msgstr "Cerrar"
+
+#: ui/app.slint
+msgid "Unsaved changes"
+msgstr "Cambios sin guardar"
+
+#: ui/app.slint
+msgid "Save your changes before closing the document?"
+msgstr "¿Quieres guardar los cambios antes de cerrar el documento?"
+
+#: ui/app.slint
+msgid "Discard"
+msgstr "Descartar"
+
+#: ui/canvas.slint
+msgid "Selected text"
+msgstr "Texto seleccionado"
+
+#: ui/canvas.slint
+msgid "Copy (Ctrl+C)"
+msgstr "Copiar (Ctrl+C)"
+
+#: ui/canvas.slint
+msgid "Highlight (Ctrl+H)"
+msgstr "Resaltar (Ctrl+H)"
+
+#: ui/canvas.slint
+msgid "Edit text… (Ctrl+T)"
+msgstr "Editar texto… (Ctrl+T)"
+
+#: ui/canvas.slint
+msgid "Open a PDF to get started"
+msgstr "Abre un PDF para empezar"
+
+#: ui/canvas.slint
+msgid "Recent files"
+msgstr "Archivos recientes"
+
+#: ui/canvas.slint
+msgid "Open {}"
+msgstr "Abrir {}"
+
+#: ui/canvas.slint
+msgid "Unpin {}"
+msgstr "Desfijar {}"
+
+#: ui/canvas.slint
+msgid "Pin {} to the top"
+msgstr "Fijar {} al principio"
+
+#: ui/controls.slint
+msgid "Colour: {}"
+msgstr "Color: {}"
+
+#: ui/controls.slint
+msgid "Cut"
+msgstr "Cortar"
+
+#: ui/controls.slint
+msgid "Paste"
+msgstr "Pegar"
+
+#: ui/controls.slint ui/options_bar.slint
+msgid "Select all"
+msgstr "Seleccionar todo"
+
+#: ui/controls.slint
+msgid "Hide password"
+msgstr "Ocultar contraseña"
+
+#: ui/controls.slint
+msgid "Show password"
+msgstr "Mostrar contraseña"
+
+#: ui/dialogs.slint
+msgid "Properties"
+msgstr "Propiedades"
+
+#: ui/dialogs.slint
+msgid "Folder"
+msgstr "Carpeta"
+
+#: ui/dialogs.slint
+msgid "Size"
+msgstr "Tamaño"
+
+#: ui/dialogs.slint
+msgid "Open containing folder"
+msgstr "Abrir la carpeta"
+
+#: ui/dialogs.slint
+msgid "A native PDF reader and editor. It works on your computer: no document leaves it."
+msgstr "Un lector y editor de PDF nativo. Trabaja en tu computadora: ningún documento sale de ella."
+
+#: ui/dialogs.slint
+msgid "Free software under the GNU General Public License, version 3. It comes with no warranty."
+msgstr "Software libre bajo la Licencia Pública General de GNU, versión 3. Se ofrece sin garantía."
+
+#: ui/dialogs.slint
+msgid "Made with Slint, Poppler, lopdf, qpdf and Tesseract. Icons: Lucide."
+msgstr "Hecho con Slint, Poppler, lopdf, qpdf y Tesseract. Iconos: Lucide."
+
+#: ui/dialogs.slint
+msgid "Preferences"
+msgstr "Preferencias"
+
+#: ui/dialogs.slint
+msgid "Theme: {}"
+msgstr "Tema: {}"
+
+#: ui/dialogs.slint
+msgid "Language"
+msgstr "Idioma"
+
+#: ui/dialogs.slint
+msgid "Language: {}"
+msgstr "Idioma: {}"
+
+#: ui/dialogs.slint
+msgid "It changes at once. The dialogs of the system use the language of the system."
+msgstr "Cambia al instante. Las ventanas del sistema usan el idioma del sistema."
+
+#: ui/dialogs.slint
+msgid "Use single-key shortcuts"
+msgstr "Usar atajos de una sola tecla"
+
+#: ui/dialogs.slint
+msgid "Letters such as V, H or T, and + and -, without Ctrl or Alt. They never act while you type."
+msgstr "Letras como V, H o T, y + y -, sin Ctrl ni Alt. Nunca actúan mientras escribes."
+
+#: ui/dialogs.slint
+msgid "Languages to recognize in scanned pages"
+msgstr "Idiomas por reconocer en páginas escaneadas"
+
+#: ui/dialogs.slint
+msgid "No language packs found. Install one for Tesseract, for example tesseract-langpack-spa."
+msgstr "No se encontraron idiomas. Instala uno para Tesseract, por ejemplo tesseract-langpack-spa."
+
+#: ui/dialogs.slint
+msgid "Reset page order and pages?"
+msgstr "¿Restablecer orden y páginas?"
+
+#: ui/dialogs.slint
+msgid "The original order and the deleted pages will be restored. Rotations will not change. You can undo this."
+msgstr "Se recuperarán el orden original y las páginas eliminadas. Los giros no cambiarán. Puedes deshacerlo."
+
+#: ui/dialogs.slint
+msgid "Reset"
+msgstr "Restablecer"
+
+#: ui/dialogs.slint
+msgid "Move {n} page"
+msgid_plural "Move {n} pages"
+msgstr[0] "Mover {n} página"
+msgstr[1] "Mover {n} páginas"
+
+#: ui/dialogs.slint
+msgid "New position, from 1 to {}:"
+msgstr "Posición nueva, de 1 a {}:"
+
+#: ui/dialogs.slint
+msgid "New position of the first one, from 1 to {}. The others follow it."
+msgstr "Posición nueva de la primera, de 1 a {}. Las demás van detrás."
+
+#: ui/dialogs.slint
+msgid "New position"
+msgstr "Posición nueva"
+
+#: ui/dialogs.slint
+msgid "Type a whole number from 1 to {}."
+msgstr "Escribe un número entero de 1 a {}."
+
+#: ui/dialogs.slint
+msgid "Move"
+msgstr "Mover"
+
+#: ui/font_picker.slint ui/options_bar.slint
+msgid "Font, {}"
+msgstr "Fuente, {}"
+
+#: ui/language_names.slint
+msgid "Afrikaans"
+msgstr "Afrikáans"
+
+#: ui/language_names.slint
+msgid "Amharic"
+msgstr "Amárico"
+
+#: ui/language_names.slint
+msgid "Arabic"
+msgstr "Árabe"
+
+#: ui/language_names.slint
+msgid "Assamese"
+msgstr "Asamés"
+
+#: ui/language_names.slint
+msgid "Azerbaijani"
+msgstr "Azerbaiyano"
+
+#: ui/language_names.slint
+msgid "Azerbaijani (Cyrillic)"
+msgstr "Azerbaiyano (cirílico)"
+
+#: ui/language_names.slint
+msgid "Belarusian"
+msgstr "Bielorruso"
+
+#: ui/language_names.slint
+msgid "Bengali"
+msgstr "Bengalí"
+
+#: ui/language_names.slint
+msgid "Tibetan"
+msgstr "Tibetano"
+
+#: ui/language_names.slint
+msgid "Bosnian"
+msgstr "Bosnio"
+
+#: ui/language_names.slint
+msgid "Breton"
+msgstr "Bretón"
+
+#: ui/language_names.slint
+msgid "Bulgarian"
+msgstr "Búlgaro"
+
+#: ui/language_names.slint
+msgid "Catalan"
+msgstr "Catalán"
+
+#: ui/language_names.slint
+msgid "Cebuano"
+msgstr "Cebuano"
+
+#: ui/language_names.slint
+msgid "Czech"
+msgstr "Checo"
+
+#: ui/language_names.slint
+msgid "Chinese (simplified)"
+msgstr "Chino (simplificado)"
+
+#: ui/language_names.slint
+msgid "Chinese (simplified, vertical)"
+msgstr "Chino (simplificado, vertical)"
+
+#: ui/language_names.slint
+msgid "Chinese (traditional)"
+msgstr "Chino (tradicional)"
+
+#: ui/language_names.slint
+msgid "Chinese (traditional, vertical)"
+msgstr "Chino (tradicional, vertical)"
+
+#: ui/language_names.slint
+msgid "Cherokee"
+msgstr "Cheroqui"
+
+#: ui/language_names.slint
+msgid "Corsican"
+msgstr "Corso"
+
+#: ui/language_names.slint
+msgid "Welsh"
+msgstr "Galés"
+
+#: ui/language_names.slint
+msgid "Danish"
+msgstr "Danés"
+
+#: ui/language_names.slint
+msgid "German"
+msgstr "Alemán"
+
+#: ui/language_names.slint
+msgid "Divehi"
+msgstr "Divehi"
+
+#: ui/language_names.slint
+msgid "Dzongkha"
+msgstr "Dzongkha"
+
+#: ui/language_names.slint
+msgid "Greek"
+msgstr "Griego"
+
+#: ui/language_names.slint
+msgid "English"
+msgstr "Inglés"
+
+#: ui/language_names.slint
+msgid "Middle English"
+msgstr "Inglés medio"
+
+#: ui/language_names.slint
+msgid "Esperanto"
+msgstr "Esperanto"
+
+#: ui/language_names.slint
+msgid "Mathematical formulas"
+msgstr "Fórmulas matemáticas"
+
+#: ui/language_names.slint
+msgid "Estonian"
+msgstr "Estonio"
+
+#: ui/language_names.slint
+msgid "Basque"
+msgstr "Euskera"
+
+#: ui/language_names.slint
+msgid "Faroese"
+msgstr "Feroés"
+
+#: ui/language_names.slint
+msgid "Persian"
+msgstr "Persa"
+
+#: ui/language_names.slint
+msgid "Filipino"
+msgstr "Filipino"
+
+#: ui/language_names.slint
+msgid "Finnish"
+msgstr "Finés"
+
+#: ui/language_names.slint
+msgid "French"
+msgstr "Francés"
+
+#: ui/language_names.slint
+msgid "German (Fraktur)"
+msgstr "Alemán (letra gótica)"
+
+#: ui/language_names.slint
+msgid "Middle French"
+msgstr "Francés medio"
+
+#: ui/language_names.slint
+msgid "Western Frisian"
+msgstr "Frisón occidental"
+
+#: ui/language_names.slint
+msgid "Scottish Gaelic"
+msgstr "Gaélico escocés"
+
+#: ui/language_names.slint
+msgid "Irish"
+msgstr "Irlandés"
+
+#: ui/language_names.slint
+msgid "Galician"
+msgstr "Gallego"
+
+#: ui/language_names.slint
+msgid "Ancient Greek"
+msgstr "Griego antiguo"
+
+#: ui/language_names.slint
+msgid "Gujarati"
+msgstr "Guyaratí"
+
+#: ui/language_names.slint
+msgid "Haitian Creole"
+msgstr "Criollo haitiano"
+
+#: ui/language_names.slint
+msgid "Hebrew"
+msgstr "Hebreo"
+
+#: ui/language_names.slint
+msgid "Hindi"
+msgstr "Hindi"
+
+#: ui/language_names.slint
+msgid "Croatian"
+msgstr "Croata"
+
+#: ui/language_names.slint
+msgid "Hungarian"
+msgstr "Húngaro"
+
+#: ui/language_names.slint
+msgid "Armenian"
+msgstr "Armenio"
+
+#: ui/language_names.slint
+msgid "Inuktitut"
+msgstr "Inuktitut"
+
+#: ui/language_names.slint
+msgid "Indonesian"
+msgstr "Indonesio"
+
+#: ui/language_names.slint
+msgid "Icelandic"
+msgstr "Islandés"
+
+#: ui/language_names.slint
+msgid "Italian"
+msgstr "Italiano"
+
+#: ui/language_names.slint
+msgid "Old Italian"
+msgstr "Italiano antiguo"
+
+#: ui/language_names.slint
+msgid "Javanese"
+msgstr "Javanés"
+
+#: ui/language_names.slint
+msgid "Japanese"
+msgstr "Japonés"
+
+#: ui/language_names.slint
+msgid "Japanese (vertical)"
+msgstr "Japonés (vertical)"
+
+#: ui/language_names.slint
+msgid "Kannada"
+msgstr "Canarés"
+
+#: ui/language_names.slint
+msgid "Georgian"
+msgstr "Georgiano"
+
+#: ui/language_names.slint
+msgid "Old Georgian"
+msgstr "Georgiano antiguo"
+
+#: ui/language_names.slint
+msgid "Kazakh"
+msgstr "Kazajo"
+
+#: ui/language_names.slint
+msgid "Khmer"
+msgstr "Jemer"
+
+#: ui/language_names.slint
+msgid "Kyrgyz"
+msgstr "Kirguís"
+
+#: ui/language_names.slint
+msgid "Kurdish (Kurmanji)"
+msgstr "Kurdo (kurmanyi)"
+
+#: ui/language_names.slint
+msgid "Korean"
+msgstr "Coreano"
+
+#: ui/language_names.slint
+msgid "Korean (vertical)"
+msgstr "Coreano (vertical)"
+
+#: ui/language_names.slint
+msgid "Lao"
+msgstr "Lao"
+
+#: ui/language_names.slint
+msgid "Latin"
+msgstr "Latín"
+
+#: ui/language_names.slint
+msgid "Latvian"
+msgstr "Letón"
+
+#: ui/language_names.slint
+msgid "Lithuanian"
+msgstr "Lituano"
+
+#: ui/language_names.slint
+msgid "Luxembourgish"
+msgstr "Luxemburgués"
+
+#: ui/language_names.slint
+msgid "Malayalam"
+msgstr "Malabar"
+
+#: ui/language_names.slint
+msgid "Marathi"
+msgstr "Maratí"
+
+#: ui/language_names.slint
+msgid "Macedonian"
+msgstr "Macedonio"
+
+#: ui/language_names.slint
+msgid "Maltese"
+msgstr "Maltés"
+
+#: ui/language_names.slint
+msgid "Mongolian"
+msgstr "Mongol"
+
+#: ui/language_names.slint
+msgid "Maori"
+msgstr "Maorí"
+
+#: ui/language_names.slint
+msgid "Malay"
+msgstr "Malayo"
+
+#: ui/language_names.slint
+msgid "Burmese"
+msgstr "Birmano"
+
+#: ui/language_names.slint
+msgid "Nepali"
+msgstr "Nepalí"
+
+#: ui/language_names.slint
+msgid "Dutch"
+msgstr "Neerlandés"
+
+#: ui/language_names.slint
+msgid "Norwegian"
+msgstr "Noruego"
+
+#: ui/language_names.slint
+msgid "Occitan"
+msgstr "Occitano"
+
+#: ui/language_names.slint
+msgid "Odia"
+msgstr "Oriya"
+
+#: ui/language_names.slint
+msgid "Punjabi"
+msgstr "Panyabí"
+
+#: ui/language_names.slint
+msgid "Polish"
+msgstr "Polaco"
+
+#: ui/language_names.slint
+msgid "Portuguese"
+msgstr "Portugués"
+
+#: ui/language_names.slint
+msgid "Pashto"
+msgstr "Pastún"
+
+#: ui/language_names.slint
+msgid "Quechua"
+msgstr "Quechua"
+
+#: ui/language_names.slint
+msgid "Romanian"
+msgstr "Rumano"
+
+#: ui/language_names.slint
+msgid "Russian"
+msgstr "Ruso"
+
+#: ui/language_names.slint
+msgid "Sanskrit"
+msgstr "Sánscrito"
+
+#: ui/language_names.slint
+msgid "Sinhala"
+msgstr "Cingalés"
+
+#: ui/language_names.slint
+msgid "Slovak"
+msgstr "Eslovaco"
+
+#: ui/language_names.slint
+msgid "Slovenian"
+msgstr "Esloveno"
+
+#: ui/language_names.slint
+msgid "Sindhi"
+msgstr "Sindi"
+
+#: ui/language_names.slint
+msgid "Spanish"
+msgstr "Español"
+
+#: ui/language_names.slint
+msgid "Old Spanish"
+msgstr "Español antiguo"
+
+#: ui/language_names.slint
+msgid "Albanian"
+msgstr "Albanés"
+
+#: ui/language_names.slint
+msgid "Serbian"
+msgstr "Serbio"
+
+#: ui/language_names.slint
+msgid "Serbian (Latin)"
+msgstr "Serbio (latino)"
+
+#: ui/language_names.slint
+msgid "Sundanese"
+msgstr "Sundanés"
+
+#: ui/language_names.slint
+msgid "Swahili"
+msgstr "Suajili"
+
+#: ui/language_names.slint
+msgid "Swedish"
+msgstr "Sueco"
+
+#: ui/language_names.slint
+msgid "Syriac"
+msgstr "Siríaco"
+
+#: ui/language_names.slint
+msgid "Tamil"
+msgstr "Tamil"
+
+#: ui/language_names.slint
+msgid "Tatar"
+msgstr "Tártaro"
+
+#: ui/language_names.slint
+msgid "Telugu"
+msgstr "Telugu"
+
+#: ui/language_names.slint
+msgid "Tajik"
+msgstr "Tayiko"
+
+#: ui/language_names.slint
+msgid "Thai"
+msgstr "Tailandés"
+
+#: ui/language_names.slint
+msgid "Tigrinya"
+msgstr "Tigriña"
+
+#: ui/language_names.slint
+msgid "Tongan"
+msgstr "Tongano"
+
+#: ui/language_names.slint
+msgid "Turkish"
+msgstr "Turco"
+
+#: ui/language_names.slint
+msgid "Uyghur"
+msgstr "Uigur"
+
+#: ui/language_names.slint
+msgid "Ukrainian"
+msgstr "Ucraniano"
+
+#: ui/language_names.slint
+msgid "Urdu"
+msgstr "Urdu"
+
+#: ui/language_names.slint
+msgid "Uzbek"
+msgstr "Uzbeko"
+
+#: ui/language_names.slint
+msgid "Uzbek (Cyrillic)"
+msgstr "Uzbeko (cirílico)"
+
+#: ui/language_names.slint
+msgid "Vietnamese"
+msgstr "Vietnamita"
+
+#: ui/language_names.slint
+msgid "Yiddish"
+msgstr "Yidis"
+
+#: ui/language_names.slint
+msgid "Yoruba"
+msgstr "Yoruba"
+
+#: ui/main_bar.slint
+msgid "Hide side panel (F9)"
+msgstr "Ocultar panel lateral (F9)"
+
+#: ui/main_bar.slint
+msgid "Show side panel (F9)"
+msgstr "Mostrar panel lateral (F9)"
+
+#: ui/main_bar.slint
+msgid "Open… (Ctrl+O)"
+msgstr "Abrir… (Ctrl+O)"
+
+#: ui/main_bar.slint
+msgid "Undo (Ctrl+Z)"
+msgstr "Deshacer (Ctrl+Z)"
+
+#: ui/main_bar.slint
+msgid "Redo (Ctrl+Y)"
+msgstr "Rehacer (Ctrl+Y)"
+
+#: ui/main_bar.slint
+msgid "Previous page (Page Up)"
+msgstr "Página anterior (Re Pág)"
+
+#: ui/main_bar.slint
+msgid "Page number, from 1 to {}"
+msgstr "Número de página, de 1 a {}"
+
+#: ui/main_bar.slint
+msgid "Page number"
+msgstr "Número de página"
+
+#: ui/main_bar.slint
+msgid "of {}"
+msgstr "de {}"
+
+#: ui/main_bar.slint
+msgid "Next page (Page Down)"
+msgstr "Página siguiente (Av Pág)"
+
+#: ui/main_bar.slint
+msgid "Remove bookmark (Ctrl+D)"
+msgstr "Quitar marcador (Ctrl+D)"
+
+#: ui/main_bar.slint
+msgid "Bookmark this page (Ctrl+D)"
+msgstr "Marcar esta página (Ctrl+D)"
+
+#: ui/main_bar.slint
+msgid "Zoom out (Ctrl+-)"
+msgstr "Alejar (Ctrl+-)"
+
+#: ui/main_bar.slint
+msgid "Zoom, {}"
+msgstr "Zoom, {}"
+
+#: ui/main_bar.slint
+msgid "Zoom in (Ctrl++)"
+msgstr "Acercar (Ctrl++)"
+
+#: ui/main_bar.slint ui/search_bar.slint
+msgid "Search"
+msgstr "Buscar"
+
+#: ui/main_bar.slint
+msgid "Search (Ctrl+F)"
+msgstr "Buscar (Ctrl+F)"
+
+#: ui/main_bar.slint
+msgid "Organize"
+msgstr "Organizar"
+
+#: ui/main_bar.slint
+msgid "Organize pages (F8, O)"
+msgstr "Organizar páginas (F8, O)"
+
+#: ui/main_bar.slint
+msgid "Organize pages (F8)"
+msgstr "Organizar páginas (F8)"
+
+#: ui/main_bar.slint
+msgid "Present"
+msgstr "Presentar"
+
+#: ui/main_bar.slint
+msgid "Present (F5)"
+msgstr "Presentar (F5)"
+
+#: ui/menu.slint
+msgid "Menu bar"
+msgstr "Barra de menús"
+
+#: ui/options_bar.slint
+msgid "Clear selection"
+msgstr "Quitar selección"
+
+#: ui/options_bar.slint
+msgid "Extract…"
+msgstr "Extraer…"
+
+#: ui/options_bar.slint
+msgid "Delete"
+msgstr "Eliminar"
+
+#: ui/options_bar.slint
+msgid "Select pages to rotate, move, extract or delete them"
+msgstr "Selecciona páginas para girarlas, moverlas, extraerlas o eliminarlas"
+
+#: ui/options_bar.slint
+msgid "{n} page selected"
+msgid_plural "{n} pages selected"
+msgstr[0] "{n} página seleccionada"
+msgstr[1] "{n} páginas seleccionadas"
+
+#: ui/options_bar.slint
+msgid "Smaller"
+msgstr "Reducir"
+
+#: ui/options_bar.slint
+msgid "Larger"
+msgstr "Agrandar"
+
+#: ui/options_bar.slint
+msgid "Esc or a click outside finishes it"
+msgstr "Termina con Esc o con un clic afuera"
+
+#: ui/options_bar.slint
+msgid "Drag or click on the page, then type"
+msgstr "Arrastra o haz clic en la página y escribe"
+
+#: ui/options_bar.slint
+msgid "Click to place it, or drag to choose the size"
+msgstr "Haz clic para colocarlo o arrastra para elegir el tamaño"
+
+#: ui/options_bar.slint
+msgid "Options"
+msgstr "Opciones"
+
+#: ui/options_bar.slint
+msgid "Highlight (H)"
+msgstr "Resaltar (H)"
+
+#: ui/options_bar.slint
+msgid "Underline (U)"
+msgstr "Subrayar (U)"
+
+#: ui/options_bar.slint
+msgid "Strikethrough (K)"
+msgstr "Tachar (K)"
+
+#: ui/options_bar.slint
+msgid "Font"
+msgstr "Fuente"
+
+#: ui/options_bar.slint
+msgid "Bold (Ctrl+B)"
+msgstr "Negrita (Ctrl+B)"
+
+#: ui/options_bar.slint
+msgid "Italic (Ctrl+I)"
+msgstr "Cursiva (Ctrl+I)"
+
+#: ui/options_bar.slint
+msgid "Underline (Ctrl+U)"
+msgstr "Subrayado (Ctrl+U)"
+
+#: ui/options_bar.slint
+msgid "Smaller text"
+msgstr "Texto más pequeño"
+
+#: ui/options_bar.slint
+msgid "{} pt"
+msgstr "{} pt"
+
+#: ui/options_bar.slint
+msgid "Larger text"
+msgstr "Texto más grande"
+
+#: ui/options_bar.slint
+msgid "Replace…"
+msgstr "Reemplazar…"
+
+#: ui/options_bar.slint
+msgid "Replace the image…"
+msgstr "Reemplazar la imagen…"
+
+#: ui/options_bar.slint
+msgid "Save…"
+msgstr "Guardar…"
+
+#: ui/options_bar.slint
+msgid "Save the image…"
+msgstr "Guardar la imagen…"
+
+#: ui/options_bar.slint
+msgid "Click an image on the page"
+msgstr "Haz clic en una imagen de la página"
+
+#: ui/options_bar.slint
+msgid "Make the stamp smaller"
+msgstr "Reducir el sello"
+
+#: ui/options_bar.slint
+msgid "Make the stamp larger"
+msgstr "Agrandar el sello"
+
+#: ui/options_bar.slint
+msgid "Select all pages (Ctrl+A)"
+msgstr "Seleccionar todas las páginas (Ctrl+A)"
+
+#: ui/options_bar.slint
+msgid "Rotate left (Ctrl+←)"
+msgstr "Girar a la izquierda (Ctrl+←)"
+
+#: ui/options_bar.slint
+msgid "Rotate right (Ctrl+→)"
+msgstr "Girar a la derecha (Ctrl+→)"
+
+#: ui/options_bar.slint
+msgid "Delete the selected pages (Delete)"
+msgstr "Eliminar las páginas seleccionadas (Supr)"
+
+#: ui/options_bar.slint
+msgid "A document must keep at least one page"
+msgstr "Un documento debe conservar al menos una página"
+
+#: ui/options_bar.slint
+msgid "Edit this text box (double click)"
+msgstr "Editar este cuadro de texto (doble clic)"
+
+#: ui/options_bar.slint
+msgid "Delete annotation (Delete)"
+msgstr "Eliminar anotación (Supr)"
+
+#: ui/organizer.slint ui/sidebar.slint
+msgid "Page {} of {}, selected"
+msgstr "Página {} de {}, seleccionada"
+
+#: ui/organizer.slint ui/sidebar.slint
+msgid "Page {} of {}"
+msgstr "Página {} de {}"
+
+#: ui/search_bar.slint
+msgid "No results"
+msgstr "Sin resultados"
+
+#: ui/search_bar.slint
+msgid "{} of {}+"
+msgstr "{} de {}+"
+
+#: ui/search_bar.slint
+msgid "{} of {}"
+msgstr "{} de {}"
+
+#: ui/search_bar.slint
+msgid "Previous match (Shift+F3)"
+msgstr "Resultado anterior (Mayús+F3)"
+
+#: ui/search_bar.slint
+msgid "Next match (F3)"
+msgstr "Resultado siguiente (F3)"
+
+#: ui/search_bar.slint
+msgid "Close search (Esc)"
+msgstr "Cerrar la búsqueda (Esc)"
+
+#: ui/sidebar.slint
+msgid "Contents"
+msgstr "Índice"
+
+#: ui/sidebar.slint
+msgid "Bookmarks"
+msgstr "Marcadores"
+
+#: ui/sidebar.slint ui/texts.slint
+msgid "Page {}"
+msgstr "Página {}"
+
+#: ui/sidebar.slint
+msgid "Delete removes the bookmark"
+msgstr "Supr quita el marcador"
+
+#: ui/sidebar.slint
+msgid "This document has no table of contents."
+msgstr "Este documento no tiene índice."
+
+#: ui/sidebar.slint
+msgid "No bookmarks yet. Use Ctrl+D to bookmark a page."
+msgstr "Aún no hay marcadores. Usa Ctrl+D para marcar una página."
+
+#: ui/stamp_library.slint
+msgid "Name"
+msgstr "Nombre"
+
+#: ui/stamp_library.slint
+msgid "Place"
+msgstr "Colocar"
+
+#: ui/stamp_library.slint
+msgid "Place {}"
+msgstr "Colocar {}"
+
+#: ui/stamp_library.slint
+msgid "Rename"
+msgstr "Cambiar nombre"
+
+#: ui/stamp_library.slint
+msgid "Rename {}"
+msgstr "Cambiar el nombre de {}"
+
+#: ui/stamp_library.slint
+msgid "Remove"
+msgstr "Quitar"
+
+#: ui/stamp_library.slint
+msgid "Remove {}"
+msgstr "Quitar {}"
+
+#: ui/stamp_library.slint
+msgid "Delete it"
+msgstr "Eliminar"
+
+#: ui/stamp_library.slint
+msgid "Keep"
+msgstr "Conservar"
+
+#: ui/stamp_library.slint
+msgid "Enter to save\nEsc to cancel"
+msgstr "Enter para guardar\nEsc para cancelar"
+
+#: ui/stamp_library.slint
+msgid "Signature stamps"
+msgstr "Sellos de firma"
+
+#: ui/stamp_library.slint
+msgid "Pictures of your signature, stored only on this computer. A picture is not a digital signature: it does not prove who signed."
+msgstr "Imágenes de tu firma, guardadas solo en esta computadora. Una imagen no es una firma digital: no demuestra quién firmó."
+
+#: ui/stamp_library.slint
+msgid "No signatures yet. Add a PNG with a transparent background for the best result."
+msgstr "Aún no hay sellos. Para un mejor resultado, agrega un PNG con fondo transparente."
+
+#: ui/stamp_library.slint
+msgid "Add signature…"
+msgstr "Agregar sello…"
+
+#: ui/texts.slint
+msgid "{}%"
+msgstr "{} %"
+
+#: ui/texts.slint
+msgid "The file is not there any more."
+msgstr "El archivo ya no está ahí."
+
+#: ui/texts.slint
+msgid "You don't have permission for that file or folder."
+msgstr "No tienes permiso para usar ese archivo o esa carpeta."
+
+#: ui/texts.slint
+msgid "There is no space left on the disk."
+msgstr "No queda espacio en el disco."
+
+#: ui/texts.slint
+msgid "The document can't be read. It may be damaged."
+msgstr "No se puede leer el documento. Es posible que esté dañado."
+
+#: ui/texts.slint
+msgid "The file is not a PDF."
+msgstr "El archivo no es un PDF."
+
+#: ui/texts.slint
+msgid "The document has parts that this program can't change."
+msgstr "El documento tiene partes que este programa no puede cambiar."
+
+#: ui/texts.slint
+msgid "The file could not be written. Check the free space and the permissions of the folder."
+msgstr "No se pudo escribir el archivo. Revisa el espacio libre y los permisos de la carpeta."
+
+#: ui/texts.slint
+msgid "The new file was not correct, so it was discarded."
+msgstr "El archivo nuevo no era correcto y se descartó."
+
+#: ui/texts.slint
+msgid "The password protection failed. Check that qpdf is installed."
+msgstr "No se pudo proteger con contraseña. Revisa que qpdf esté instalado."
+
+#: ui/texts.slint
+msgid "The task stopped before it finished."
+msgstr "La tarea se detuvo antes de terminar."
+
+#: ui/texts.slint
+msgid "That page does not exist."
+msgstr "Esa página no existe."
+
+#: ui/texts.slint
+msgid "The page can't be drawn. It may be damaged."
+msgstr "No se puede mostrar la página. Es posible que esté dañada."
+
+#: ui/texts.slint
+msgid "The image can't be saved in that format."
+msgstr "La imagen no se puede guardar en ese formato."
+
+#: ui/texts.slint
+msgid "The file is not a PNG or JPEG image, or it is damaged."
+msgstr "El archivo no es una imagen PNG o JPEG, o está dañado."
+
+#: ui/texts.slint
+msgid "The text recognition failed."
+msgstr "Falló el reconocimiento de texto."
+
+#: ui/texts.slint
+msgid "The language to recognize is not installed. Choose another one in Preferences."
+msgstr "El idioma por reconocer no está instalado. Elige otro en Preferencias."
+
+#: ui/texts.slint
+msgid "The print dialog of the system is not available. Install xdg-desktop-portal, or save a copy and print it from another application."
+msgstr "La ventana de impresión del sistema no está disponible. Instala xdg-desktop-portal, o guarda una copia e imprímela desde otra aplicación."
+
+#: ui/texts.slint
+msgid "The system did not accept the document."
+msgstr "El sistema no aceptó el documento."
+
+#: ui/texts.slint
+msgid "Printing is not available on this system yet."
+msgstr "Aún no se puede imprimir en este sistema."
+
+#: ui/texts.slint
+msgid "There is no folder for the settings of the program."
+msgstr "No hay una carpeta para la configuración del programa."
+
+#: ui/texts.slint
+msgid "Something unexpected happened."
+msgstr "Ocurrió un error inesperado."
+
+#: ui/texts.slint
+msgid "There is not enough free memory: this page needs about {} MB. Close other programs or documents and try again."
+msgstr "No hay suficiente memoria libre: esta página necesita unos {} MB. Cierra otros programas o documentos e inténtalo de nuevo."
+
+#: ui/texts.slint
+msgid "Your changes could not be saved. {} They are still here: try Save As…, in another folder."
+msgstr "No se pudieron guardar los cambios. {} Siguen aquí: prueba Guardar como… en otra carpeta."
+
+#: ui/texts.slint
+msgid "{} Nothing was saved: try another name or folder."
+msgstr "{} No se guardó nada: prueba con otro nombre u otra carpeta."
+
+#: ui/texts.slint
+msgid "Page {} was not exported. {}"
+msgstr "No se exportó la página {}. {}"
+
+#: ui/texts.slint
+msgid "A page could not be drawn. {}"
+msgstr "No se pudo mostrar una página. {}"
+
+#: ui/texts.slint
+msgid "The search failed. {}"
+msgstr "Falló la búsqueda. {}"
+
+#: ui/texts.slint
+msgid "The text could not be selected. {}"
+msgstr "No se pudo seleccionar el texto. {}"
+
+#: ui/texts.slint
+msgid "The document was not printed. {}"
+msgstr "No se imprimió el documento. {}"
+
+#: ui/texts.slint
+msgid "The text could not be copied to the clipboard."
+msgstr "No se pudo copiar el texto al portapapeles."
+
+#: ui/texts.slint
+msgid "The folder could not be opened. {}"
+msgstr "No se pudo abrir la carpeta. {}"
+
+#: ui/texts.slint
+msgid "{n} page is a scanned image: its text cannot be searched or selected."
+msgid_plural "{n} pages are scanned images: their text cannot be searched or selected."
+msgstr[0] "{n} página es una imagen escaneada: no se puede buscar ni seleccionar su texto."
+msgstr[1] "{n} páginas son imágenes escaneadas: no se puede buscar ni seleccionar su texto."
+
+#: ui/texts.slint
+msgid "{} was not opened."
+msgstr "No se abrió {}."
+
+#: ui/texts.slint
+msgid "This document has only one page."
+msgstr "Este documento tiene una sola página."
+
+#: ui/texts.slint
+msgid "There is no page “{}”. Type a number from 1 to {}."
+msgstr "No hay una página «{}». Escribe un número de 1 a {}."
+
+#: ui/texts.slint
+msgid "Last edit undone"
+msgstr "Se deshizo el último cambio"
+
+#: ui/texts.slint
+msgid "Last edit redone"
+msgstr "Se rehízo el último cambio"
+
+#: ui/texts.slint
+msgid "Text copied"
+msgstr "Texto copiado"
+
+#: ui/texts.slint
+msgid "Side panel width"
+msgstr "Ancho del panel lateral"
+
+#: ui/texts.slint
+msgid "An image can't be deleted, only replaced."
+msgstr "Una imagen no se puede eliminar, solo reemplazar."
+
+#: ui/texts.slint
+msgid "Highlight, page {}. {} of {}"
+msgstr "Resaltado, página {}. {} de {}"
+
+#: ui/texts.slint
+msgid "Underline, page {}. {} of {}"
+msgstr "Subrayado, página {}. {} de {}"
+
+#: ui/texts.slint
+msgid "Strikethrough, page {}. {} of {}"
+msgstr "Tachado, página {}. {} de {}"
+
+#: ui/texts.slint
+msgid "Text box, page {}. {} of {}"
+msgstr "Cuadro de texto, página {}. {} de {}"
+
+#: ui/texts.slint
+msgid "Stamp, page {}. {} of {}"
+msgstr "Sello, página {}. {} de {}"
+
+#: ui/texts.slint
+msgid "Image, page {}. {} of {}"
+msgstr "Imagen, página {}. {} de {}"
+
+#: ui/texts.slint
+msgid "This document has no annotations."
+msgstr "Este documento no tiene anotaciones."
+
+#: ui/texts.slint
+msgid "This document has no images that can be replaced."
+msgstr "Este documento no tiene imágenes que se puedan reemplazar."
+
+#: ui/texts.slint
+msgid "Move the text box with the arrows, or with Shift+arrows to go further. Enter to type, Esc to cancel."
+msgstr "Mueve el cuadro de texto con las flechas, o con Mayús+flechas para avanzar más. Enter para escribir, Esc para cancelar."
+
+#: ui/texts.slint
+msgid "Move it with the arrows, or with Shift+arrows to go further. Esc to finish."
+msgstr "Usa las flechas para moverlo, o Mayús+flechas para avanzar más. Esc para terminar."
+
+#: ui/texts.slint
+msgid "Annotation deleted. Ctrl+Z brings it back."
+msgstr "Anotación eliminada. Ctrl+Z la recupera."
+
+#: ui/texts.slint
+msgid "This text box uses a font or characters that this computer doesn't have. You can delete it, but not move or edit it."
+msgstr "Este cuadro de texto usa una fuente o caracteres que no hay en esta computadora. Puedes eliminarlo, pero no moverlo ni editarlo."
+
+#: ui/texts.slint
+msgid "{} doesn't have “{}”: a ? was written instead. Choose another font for it."
+msgstr "{} no tiene «{}»: se escribió ? en su lugar. Elige otra fuente."
+
+#: ui/texts.slint
+msgid "{} doesn't have “{}”. Choose another font."
+msgstr "{} no tiene «{}». Elige otra fuente."
+
+#: ui/texts.slint
+msgid "{} has no bold italic."
+msgstr "{} no tiene negrita cursiva."
+
+#: ui/texts.slint
+msgid "{} has no bold."
+msgstr "{} no tiene negrita."
+
+#: ui/texts.slint
+msgid "{} has no italic."
+msgstr "{} no tiene cursiva."
+
+#: ui/texts.slint
+msgid "{} has no regular style."
+msgstr "{} no tiene estilo normal."
+
+#: ui/texts.slint
+msgid "Several fonts"
+msgstr "Varias fuentes"
+
+#: ui/texts.slint
+msgid "Yellow"
+msgstr "Amarillo"
+
+#: ui/texts.slint
+msgid "Green"
+msgstr "Verde"
+
+#: ui/texts.slint
+msgid "Light blue"
+msgstr "Celeste"
+
+#: ui/texts.slint
+msgid "Pink"
+msgstr "Rosa"
+
+#: ui/texts.slint
+msgid "Orange"
+msgstr "Naranja"
+
+#: ui/texts.slint
+msgid "Lilac"
+msgstr "Lila"
+
+#: ui/texts.slint
+msgid "Red"
+msgstr "Rojo"
+
+#: ui/texts.slint
+msgid "Blue"
+msgstr "Azul"
+
+#: ui/texts.slint
+msgid "Black"
+msgstr "Negro"
+
+#: ui/texts.slint
+msgid "Purple"
+msgstr "Morado"
+
+#: ui/texts.slint
+msgid "Stamp placed. Drag it to move it, or press Delete to remove it."
+msgstr "Sello colocado. Arrástralo para moverlo o presiona Supr para eliminarlo."
+
+#: ui/texts.slint
+msgid "“{}” was added."
+msgstr "Se agregó «{}»."
+
+#: ui/texts.slint
+msgid "“{}” was removed."
+msgstr "Se quitó «{}»."
+
+#: ui/texts.slint
+msgid "“{}” is now called “{}”."
+msgstr "«{}» ahora se llama «{}»."
+
+#: ui/texts.slint
+msgid "“{}” is not in the library any more."
+msgstr "«{}» ya no está en la biblioteca."
+
+#: ui/texts.slint
+msgid "There is already a stamp called “{}”."
+msgstr "Ya hay un sello llamado «{}»."
+
+#: ui/texts.slint
+msgid "Type a name."
+msgstr "Escribe un nombre."
+
+#: ui/texts.slint
+msgid "The name can't start with a dot."
+msgstr "El nombre no puede empezar con un punto."
+
+#: ui/texts.slint
+msgid "The name can't have any of these characters: {}"
+msgstr "El nombre no puede tener ninguno de estos caracteres: {}"
+
+#: ui/texts.slint
+msgid "The name is too long."
+msgstr "El nombre es demasiado largo."
+
+#: ui/texts.slint
+msgid "“{}” has no picture in it."
+msgstr "«{}» no contiene ninguna imagen."
+
+#: ui/texts.slint
+msgid "“{}” can't be read. The file may be damaged."
+msgstr "No se puede leer «{}». Es posible que el archivo esté dañado."
+
+#: ui/texts.slint
+msgid "{} × {} pixels"
+msgstr "{} × {} píxeles"
+
+#: ui/texts.slint
+msgid "No transparent background: it will cover what is under it."
+msgstr "Sin fondo transparente: tapará lo que quede debajo."
+
+#: ui/texts.slint
+msgid "Saving {}…"
+msgstr "Guardando {}…"
+
+#: ui/texts.slint
+msgid "Saved to {}"
+msgstr "Se guardó en {}"
+
+#: ui/texts.slint
+msgid "Protected copy saved to {}"
+msgstr "La copia protegida se guardó en {}"
+
+#: ui/texts.slint
+msgid "Image saved to {}"
+msgstr "La imagen se guardó en {}"
+
+#: ui/texts.slint
+msgid "Page {} saved as an image to {}"
+msgstr "La página {} se guardó como imagen en {}"
+
+#: ui/texts.slint
+msgid "Page {} extracted to {}"
+msgstr "La página {} se extrajo a {}"
+
+#: ui/texts.slint
+msgid "{n} page extracted to {}"
+msgid_plural "{n} pages extracted to {}"
+msgstr[0] "{n} página extraída a {}"
+msgstr[1] "{n} páginas extraídas a {}"
+
+#: ui/texts.slint
+msgid "{n} document added. The result is in {}"
+msgid_plural "{n} documents added. The result is in {}"
+msgstr[0] "{n} documento agregado. El resultado está en {}"
+msgstr[1] "{n} documentos agregados. El resultado está en {}"
+
+#: ui/texts.slint
+msgid "document"
+msgstr "documento"
+
+#: ui/texts.slint
+msgid "{} (filled)"
+msgstr "{} (lleno)"
+
+#: ui/texts.slint
+msgid "{} (searchable)"
+msgstr "{} (con texto)"
+
+#: ui/texts.slint
+msgid "{} (highlighted)"
+msgstr "{} (resaltado)"
+
+#: ui/texts.slint
+msgid "{} (marked up)"
+msgstr "{} (marcado)"
+
+#: ui/texts.slint
+msgid "{} (annotated)"
+msgstr "{} (anotado)"
+
+#: ui/texts.slint
+msgid "{} (stamped)"
+msgstr "{} (con sello)"
+
+#: ui/texts.slint
+msgid "{} (rotated)"
+msgstr "{} (girado)"
+
+#: ui/texts.slint
+msgid "{} (images)"
+msgstr "{} (imágenes)"
+
+#: ui/texts.slint
+msgid "{} (edited)"
+msgstr "{} (editado)"
+
+#: ui/texts.slint
+msgid "{} (reordered)"
+msgstr "{} (reordenado)"
+
+#: ui/texts.slint
+msgid "{} (protected)"
+msgstr "{} (protegido)"
+
+#: ui/texts.slint
+msgid "{} (merged)"
+msgstr "{} (combinado)"
+
+#: ui/texts.slint
+msgid "{} (copy)"
+msgstr "{} (copia)"
+
+#: ui/texts.slint
+msgid "{} - page {}"
+msgstr "{} - página {}"
+
+#: ui/texts.slint
+msgid "{} - {n} page"
+msgid_plural "{} - {n} pages"
+msgstr[0] "{} - {n} página"
+msgstr[1] "{} - {n} páginas"
+
+#: ui/texts.slint
+msgid "{} - image p{} {}x{}"
+msgstr "{} - imagen p{} {}x{}"
+
+#: ui/texts.slint
+msgid "Print {}"
+msgstr "Imprimir {}"
+
+#: ui/texts.slint
+msgid "Preparing the pages to print…"
+msgstr "Preparando las páginas para imprimir…"
+
+#: ui/texts.slint
+msgid "Document sent to the printer"
+msgstr "Documento enviado a la impresora"
+
+#: ui/texts.slint
+msgid "Page {} sent to the printer"
+msgstr "Página {} enviada a la impresora"
+
+#: ui/texts.slint
+msgid "{n} page sent to the printer"
+msgid_plural "{n} pages sent to the printer"
+msgstr[0] "{n} página enviada a la impresora"
+msgstr[1] "{n} páginas enviadas a la impresora"
+
+#: ui/texts.slint
+msgid "Pages {} sent to the printer"
+msgstr "Páginas {} enviadas a la impresora"
+
+#: ui/texts.slint
+msgid "Open PDF"
+msgstr "Abrir PDF"
+
+#: ui/texts.slint
+msgid "Save a copy"
+msgstr "Guardar una copia"
+
+#: ui/texts.slint
+msgid "Save before closing"
+msgstr "Guardar antes de cerrar"
+
+#: ui/texts.slint
+msgid "Save a protected copy"
+msgstr "Guardar una copia protegida"
+
+#: ui/texts.slint
+msgid "Save the image"
+msgstr "Guardar la imagen"
+
+#: ui/texts.slint
+msgid "Export the page as an image"
+msgstr "Exportar la página como imagen"
+
+#: ui/texts.slint
+msgid "Extract {n} page as PDF"
+msgid_plural "Extract {n} pages as PDF"
+msgstr[0] "Extraer {n} página como PDF"
+msgstr[1] "Extraer {n} páginas como PDF"
+
+#: ui/texts.slint
+msgid "Choose the PDFs to add at the end"
+msgstr "Elige los PDF que se agregarán al final"
+
+#: ui/texts.slint
+msgid "Save the merged document"
+msgstr "Guardar el documento combinado"
+
+#: ui/texts.slint
+msgid "Choose the new image"
+msgstr "Elige la imagen nueva"
+
+#: ui/texts.slint
+msgid "Choose a picture of your signature"
+msgstr "Elige una imagen de tu firma"
+
+#: ui/texts.slint
+msgid "PDF documents"
+msgstr "Documentos PDF"
+
+#: ui/texts.slint
+msgid "Images"
+msgstr "Imágenes"
+
+#: ui/texts.slint
+msgid "PNG image"
+msgstr "Imagen PNG"
+
+#: ui/texts.slint
+msgid "JPEG image"
+msgstr "Imagen JPEG"
+
+#: ui/texts.slint
+msgid "Image of {} × {} pixels, on page {}."
+msgstr "Imagen de {} × {} píxeles, en la página {}."
+
+#: ui/texts.slint
+msgid "This image is on {n} page."
+msgid_plural "This image is on {n} pages. It will change on all of them."
+msgstr[0] "Esta imagen está en {n} página."
+msgstr[1] "Esta imagen está en {n} páginas. Cambiará en todas."
+
+#: ui/texts.slint
+msgid "{} will replace the image when you save."
+msgstr "{} reemplazará la imagen cuando guardes."
+
+#: ui/texts.slint
+msgid "This exact text is not on the page. Try selecting a single line."
+msgstr "Este texto exacto no está en la página. Prueba a seleccionar una sola línea."
+
+#: ui/texts.slint
+msgid "No font available here has some of those characters, so the change can't be saved."
+msgstr "Ninguna fuente disponible tiene algunos de esos caracteres, así que el cambio no se puede guardar."
+
+#: ui/texts.slint
+msgid "This text is part of a graphic that several pages share. It can't be edited yet."
+msgstr "Este texto es parte de un gráfico que comparten varias páginas. Aún no se puede editar."
+
+#: ui/texts.slint
+msgid "This text uses a font that can't be edited yet."
+msgstr "Este texto usa una fuente que aún no se puede editar."
+
+#: ui/texts.slint
+msgid "The passwords to open the document are not the same."
+msgstr "Las contraseñas para abrir el documento no coinciden."
+
+#: ui/texts.slint
+msgid "Type a password to open the document, or restrict a permission."
+msgstr "Escribe una contraseña para abrir el documento o restringe un permiso."
+
+#: ui/texts.slint
+msgid "Type a permissions password: without it the restrictions have no effect."
+msgstr "Escribe una contraseña de permisos: sin ella, las restricciones no tienen efecto."
+
+#: ui/texts.slint
+msgid "The permissions passwords are not the same."
+msgstr "Las contraseñas de permisos no coinciden."
+
+#: ui/texts.slint
+msgid "The permissions password can't be the same as the one to open the document."
+msgstr "La contraseña de permisos no puede ser igual a la contraseña para abrir el documento."
+
+#: ui/texts.slint
+msgid "Recognition cancelled. The pages already recognized are kept."
+msgstr "Se canceló el reconocimiento. Las páginas ya reconocidas se conservan."
+
+#: ui/texts.slint
+msgid "Recognizing text: page {} of {}"
+msgstr "Reconociendo texto: página {} de {}"
+
+#: ui/texts.slint
+msgid "No readable text was found."
+msgstr "No se encontró texto legible."
+
+#: ui/texts.slint
+msgid "Text recognized on {n} page. Save the document to keep it."
+msgid_plural "Text recognized on {n} pages. Save the document to keep it."
+msgstr[0] "Se reconoció el texto de {n} página. Guarda el documento para conservarlo."
+msgstr[1] "Se reconoció el texto de {n} páginas. Guarda el documento para conservarlo."
+
+#: ui/texts.slint
+msgid "{n} page had no readable text."
+msgid_plural "{n} pages had no readable text."
+msgstr[0] "{n} página no tenía texto legible."
+msgstr[1] "{n} páginas no tenían texto legible."
+
+#: ui/texts.slint
+msgid "{n} page could not be recognized. {}"
+msgid_plural "{n} pages could not be recognized. {}"
+msgstr[0] "No se pudo reconocer {n} página. {}"
+msgstr[1] "No se pudieron reconocer {n} páginas. {}"
+
+#: ui/texts.slint
+msgid "Opening {}"
+msgstr "Abriendo {}"
+
+#: ui/texts.slint
+msgid "{} could not be opened. Check that this computer has a web browser."
+msgstr "No se pudo abrir {}. Revisa que esta computadora tenga un navegador web."
+
+#: ui/texts.slint
+msgid "This link has no address."
+msgstr "Este enlace no tiene dirección."
+
+#: ui/texts.slint
+msgid "This link was not opened: its address is too long."
+msgstr "No se abrió este enlace: su dirección es demasiado larga."
+
+#: ui/texts.slint
+msgid "This link was not opened: for safety, “{}:” links are not followed."
+msgstr "No se abrió este enlace: por seguridad, no se siguen los enlaces «{}:»."
+
+#: ui/texts.slint
+msgid "This link was not opened: its address is not valid."
+msgstr "No se abrió este enlace: su dirección no es válida."
+
+#: ui/texts.slint
+msgid "This link leads to “{}”, which is not in the document."
+msgstr "Este enlace lleva a «{}», que no está en el documento."
+
+#: ui/texts.slint
+msgid "This kind of link is not supported yet."
+msgstr "Este tipo de enlace aún no funciona aquí."
+
+#: ui/texts.slint
+msgid "This link leads to a deleted page."
+msgstr "Este enlace lleva a una página eliminada."
+
+#: ui/texts.slint
+msgid "Unknown: the file is not there any more"
+msgstr "Desconocido: el archivo ya no está ahí"
+
+#: ui/texts.slint
+msgid "Valid signature"
+msgstr "Firma válida"
+
+#: ui/texts.slint
+msgid "Valid, but the signer's certificate is not trusted"
+msgstr "Válida, pero el certificado de quien firma no es de confianza"
+
+#: ui/texts.slint
+msgid "Valid, but the certificate has expired"
+msgstr "Válida, pero el certificado venció"
+
+#: ui/texts.slint
+msgid "Valid, but the certificate was revoked"
+msgstr "Válida, pero el certificado fue revocado"
+
+#: ui/texts.slint
+msgid "Valid signature, but the certificate was not checked"
+msgstr "Firma válida, pero no se comprobó el certificado"
+
+#: ui/texts.slint
+msgid "The document was changed after it was signed"
+msgstr "El documento cambió después de firmarse"
+
+#: ui/texts.slint
+msgid "The signature is not valid"
+msgstr "La firma no es válida"
+
+#: ui/texts.slint
+msgid "The signature could not be checked"
+msgstr "No se pudo comprobar la firma"
+
+#: ui/texts.slint
+msgid "Not checked: this computer can't check signatures"
+msgstr "Sin comprobar: esta computadora no puede comprobar firmas"
+
+#: ui/texts.slint
+msgid "There is no signature in this field"
+msgstr "No hay ninguna firma en este campo"
+
+#: ui/texts.slint
+msgid "The state of the signature is unknown"
+msgstr "No se conoce el estado de la firma"
+
+#: ui/texts.slint
+msgid "Unknown signer"
+msgstr "Firmante desconocido"
+
+#: ui/texts.slint
+msgid "Signed: {}"
+msgstr "Fecha de firma: {}"
+
+#: ui/texts.slint
+msgid "Issued by: {}"
+msgstr "Emitido por: {}"
+
+#: ui/texts.slint
+msgid "Expires: {}"
+msgstr "Vence: {}"
+
+#: ui/tool_rail.slint
+msgid "Select (V)"
+msgstr "Seleccionar (V)"
+
+#: ui/tool_rail.slint
+msgid "Markup"
+msgstr "Marcar"
+
+#: ui/tool_rail.slint
+msgid "Markup (H, U, K)"
+msgstr "Marcar (H, U, K)"
+
+#: ui/tool_rail.slint
+msgid "Text (T)"
+msgstr "Texto (T)"
+
+#: ui/tool_rail.slint
+msgid "Image (I)"
+msgstr "Imagen (I)"
+
+#: ui/tool_rail.slint
+msgid "Stamp (S)"
+msgstr "Sello (S)"

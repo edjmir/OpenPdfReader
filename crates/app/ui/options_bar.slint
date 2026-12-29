@@ -127,20 +127,20 @@ export component OptionsBar inherits Rectangle {
     // the words on its buttons. The room each thing takes comes from hidden
     // copies: it depends on the font and on the language.
     property <length> gap: 4px;
-    highlight-size := ToolButton { visible: false; focusable: false; icon: Icons.highlighter; text: "Highlight"; }
-    underline-size := ToolButton { visible: false; focusable: false; icon: Icons.underline; text: "Underline"; }
-    strike-size := ToolButton { visible: false; focusable: false; icon: Icons.strikethrough; text: "Strikethrough"; }
-    edit-size := ToolButton { visible: false; focusable: false; icon: Icons.pen-line; text: "Edit text"; }
-    delete-size := ToolButton { visible: false; focusable: false; icon: Icons.trash-2; text: "Delete"; }
-    manage-size := ToolButton { visible: false; focusable: false; icon: Icons.stamp; text: "Manage stamps…"; }
-    smaller-size := ToolButton { visible: false; focusable: false; icon: Icons.minus; text: "Smaller"; }
-    larger-size := ToolButton { visible: false; focusable: false; icon: Icons.plus; text: "Larger"; }
+    highlight-size := ToolButton { visible: false; focusable: false; icon: Icons.highlighter; text: @tr("Highlight"); }
+    underline-size := ToolButton { visible: false; focusable: false; icon: Icons.underline; text: @tr("Underline"); }
+    strike-size := ToolButton { visible: false; focusable: false; icon: Icons.strikethrough; text: @tr("Strikethrough"); }
+    edit-size := ToolButton { visible: false; focusable: false; icon: Icons.pen-line; text: @tr("Edit text"); }
+    delete-size := ToolButton { visible: false; focusable: false; icon: Icons.trash-2; text: @tr("Delete"); }
+    manage-size := ToolButton { visible: false; focusable: false; icon: Icons.stamp; text: @tr("Manage stamps…"); }
+    smaller-size := ToolButton { visible: false; focusable: false; icon: Icons.minus; text: @tr("Smaller"); }
+    larger-size := ToolButton { visible: false; focusable: false; icon: Icons.plus; text: @tr("Larger"); }
     hint-size := Hint { visible: false; wrap: no-wrap; text: root.hint; }
     name-size := ActiveColorName { visible: false; palette: root.shown-palette; index: root.shown-color; }
 
     property <string> hint: root.text-controls
-        ? (root.textbox-editing ? "Esc or a click outside finishes it" : "Drag or click on the page, then type")
-        : "Click to place it, or drag to choose the size";
+        ? (root.textbox-editing ? @tr("Esc or a click outside finishes it") : @tr("Drag or click on the page, then type"))
+        : @tr("Click to place it, or drag to choose the size");
     property <[PaletteColor]> shown-palette: root.text-controls ? root.textbox-palette
         : (root.of-selected ? root.annotation-palette : root.markup-palette);
     property <int> shown-color: root.text-controls ? root.textbox-color-index
@@ -202,7 +202,7 @@ export component OptionsBar inherits Rectangle {
     min-width: 0px;
     background: Theme.chrome;
     accessible-role: groupbox;
-    accessible-label: "Options";
+    accessible-label: @tr("Options");
 
     // Under the controls: the ring around the one with the focus reaches it.
     Rectangle {
@@ -230,24 +230,24 @@ export component OptionsBar inherits Rectangle {
         // Markup: what the drag makes, and in which colour.
         if root.marking: ToolButton {
             icon: Icons.highlighter;
-            text: root.kind-words ? "Highlight" : "";
-            tip: root.single-keys ? "Highlight (H)" : "Highlight";
+            text: root.kind-words ? @tr("Highlight") : "";
+            tip: root.single-keys ? @tr("Highlight (H)") : @tr("Highlight");
             toggle: true;
             active: root.shown-kind == 0;
             clicked => { root.choose-kind(0); }
         }
         if root.marking: ToolButton {
             icon: Icons.underline;
-            text: root.kind-words ? "Underline" : "";
-            tip: root.single-keys ? "Underline (U)" : "Underline";
+            text: root.kind-words ? @tr("Underline") : "";
+            tip: root.single-keys ? @tr("Underline (U)") : @tr("Underline");
             toggle: true;
             active: root.shown-kind == 1;
             clicked => { root.choose-kind(1); }
         }
         if root.marking: ToolButton {
             icon: Icons.strikethrough;
-            text: root.kind-words ? "Strikethrough" : "";
-            tip: root.single-keys ? "Strikethrough (K)" : "Strikethrough";
+            text: root.kind-words ? @tr("Strikethrough") : "";
+            tip: root.single-keys ? @tr("Strikethrough (K)") : @tr("Strikethrough");
             toggle: true;
             active: root.shown-kind == 2;
             clicked => { root.choose-kind(2); }
@@ -259,10 +259,10 @@ export component OptionsBar inherits Rectangle {
             changed request => { self.focus(); }
             width: root.roomy ? 150px : 128px;
             text: root.textbox-font-label;
-            tip: "Font";
+            tip: @tr("Font");
             opens-list: true;
             list-open: root.font-list-open;
-            accessible-label: "Font, " + root.textbox-font-label;
+            accessible-label: @tr("Font, {}", root.textbox-font-label);
             clicked => {
                 root.font-picker-requested(
                     self.absolute-position.x, self.absolute-position.y + self.height + 4px);
@@ -270,21 +270,21 @@ export component OptionsBar inherits Rectangle {
         }
         if root.text-controls: ToolButton {
             icon: Icons.bold;
-            tip: "Bold (Ctrl+B)";
+            tip: @tr("Bold (Ctrl+B)");
             toggle: true;
             active: root.textbox-bold;
             clicked => { root.textbox-style-toggled(0); }
         }
         if root.text-controls: ToolButton {
             icon: Icons.italic;
-            tip: "Italic (Ctrl+I)";
+            tip: @tr("Italic (Ctrl+I)");
             toggle: true;
             active: root.textbox-italic;
             clicked => { root.textbox-style-toggled(1); }
         }
         if root.text-controls: ToolButton {
             icon: Icons.underline;
-            tip: "Underline (Ctrl+U)";
+            tip: @tr("Underline (Ctrl+U)");
             toggle: true;
             active: root.textbox-underline;
             clicked => { root.textbox-style-toggled(2); }
@@ -292,11 +292,11 @@ export component OptionsBar inherits Rectangle {
         if root.text-controls: Divider {}
         if root.text-controls: ToolButton {
             icon: Icons.a-arrow-down;
-            tip: "Smaller text";
+            tip: @tr("Smaller text");
             clicked => { root.textbox-size-step(-1); }
         }
         if root.text-controls: Text {
-            text: root.textbox-size-label + " pt";
+            text: @tr("{} pt", root.textbox-size-label);
             color: Theme.text;
             font-size: Theme.text-size;
             vertical-alignment: center;
@@ -305,7 +305,7 @@ export component OptionsBar inherits Rectangle {
         }
         if root.text-controls: ToolButton {
             icon: Icons.a-arrow-up;
-            tip: "Larger text";
+            tip: @tr("Larger text");
             clicked => { root.textbox-size-step(1); }
         }
         if root.text-controls: Divider {}
@@ -336,18 +336,18 @@ export component OptionsBar inherits Rectangle {
         // Image.
         if !root.organizer && root.tool == 2 && !root.textbox-editing && root.image-selected: ToolButton {
             icon: Icons.image-up;
-            text: "Replace…";
-            tip: "Replace the image…";
+            text: @tr("Replace…");
+            tip: @tr("Replace the image…");
             clicked => { root.command("replace-image"); }
         }
         if !root.organizer && root.tool == 2 && !root.textbox-editing && root.image-selected: ToolButton {
             icon: Icons.download;
-            text: "Save…";
-            tip: "Save the image…";
+            text: @tr("Save…");
+            tip: @tr("Save the image…");
             clicked => { root.command("save-image"); }
         }
         if !root.organizer && root.tool == 2 && !root.textbox-editing && !root.image-selected: Hint {
-            text: "Click an image on the page";
+            text: @tr("Click an image on the page");
         }
 
         // Stamp: the one in use.
@@ -377,20 +377,20 @@ export component OptionsBar inherits Rectangle {
         }
         if root.stamping: ToolButton {
             icon: Icons.stamp;
-            text: "Manage stamps…";
+            text: @tr("Manage stamps…");
             clicked => { root.command("stamps"); }
         }
         if root.stamping && root.annotation-kind == 3: Divider {}
         if root.stamping && root.annotation-kind == 3: ToolButton {
             icon: Icons.minus;
-            text: root.width >= root.stamp-size ? "Smaller" : "";
-            tip: "Make the stamp smaller";
+            text: root.width >= root.stamp-size ? @tr("Smaller") : "";
+            tip: @tr("Make the stamp smaller");
             clicked => { root.stamp-resize-clicked(-1); }
         }
         if root.stamping && root.annotation-kind == 3: ToolButton {
             icon: Icons.plus;
-            text: root.width >= root.stamp-size ? "Larger" : "";
-            tip: "Make the stamp larger";
+            text: root.width >= root.stamp-size ? @tr("Larger") : "";
+            tip: @tr("Make the stamp larger");
             clicked => { root.stamp-resize-clicked(1); }
         }
         if root.stamping && root.tool == 4 && !root.annotation-selected: Hint {
@@ -463,14 +463,14 @@ export component OptionsBar inherits Rectangle {
         // The selected annotation, whatever it is.
         if root.selecting == false && !root.organizer && !root.textbox-editing && root.annotation-selected && root.annotation-kind == 2: ToolButton {
             icon: Icons.pen-line;
-            text: root.end-words ? "Edit text" : "";
-            tip: "Edit this text box (double click)";
+            text: root.end-words ? @tr("Edit text") : "";
+            tip: @tr("Edit this text box (double click)");
             clicked => { root.command("edit-annotation"); }
         }
         if !root.organizer && !root.textbox-editing && root.annotation-selected: ToolButton {
             icon: Icons.trash-2;
-            text: (root.stamping ? root.width >= root.stamp-size : root.end-words) ? "Delete" : "";
-            tip: "Delete annotation (Delete)";
+            text: (root.stamping ? root.width >= root.stamp-size : root.end-words) ? @tr("Delete") : "";
+            tip: @tr("Delete annotation (Delete)");
             clicked => { root.command("delete-annotation"); }
         }
         if root.organizer: ToolButton {

@@ -4,6 +4,7 @@
 
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
+import { Texts } from "texts.slint";
 import { Divider, Field, ToolButton } from "controls.slint";
 
 export component MainBar inherits Rectangle {
@@ -62,7 +63,7 @@ export component MainBar inherits Rectangle {
 
         ToolButton {
             icon: Icons.panel-left;
-            tip: root.panel-shown ? "Hide side panel (F9)" : "Show side panel (F9)";
+            tip: root.panel-shown ? @tr("Hide side panel (F9)") : @tr("Show side panel (F9)");
             enabled: root.reading;
             toggle: true;
             active: root.panel-shown && root.reading;
@@ -70,20 +71,20 @@ export component MainBar inherits Rectangle {
         }
         ToolButton {
             icon: Icons.folder-open;
-            text: root.narrow ? "" : "Open…";
-            tip: "Open… (Ctrl+O)";
+            text: root.narrow ? "" : @tr("Open…");
+            tip: @tr("Open… (Ctrl+O)");
             clicked => { root.command("open"); }
         }
         Divider {}
         ToolButton {
             icon: Icons.undo-2;
-            tip: "Undo (Ctrl+Z)";
+            tip: @tr("Undo (Ctrl+Z)");
             enabled: root.can-undo;
             clicked => { root.command("undo"); }
         }
         ToolButton {
             icon: Icons.redo-2;
-            tip: "Redo (Ctrl+Y)";
+            tip: @tr("Redo (Ctrl+Y)");
             enabled: root.can-redo;
             clicked => { root.command("redo"); }
         }
@@ -100,7 +101,7 @@ export component MainBar inherits Rectangle {
 
         ToolButton {
             icon: Icons.chevron-up;
-            tip: "Previous page (Page Up)";
+            tip: @tr("Previous page (Page Up)");
             enabled: root.reading && root.current-page > 1;
             clicked => { root.command("previous-page"); }
         }
@@ -127,7 +128,7 @@ export component MainBar inherits Rectangle {
         }
         Text {
             width: 56px;
-            text: root.page-count > 0 ? "of " + root.page-count : "";
+            text: root.page-count > 0 ? @tr("of {}", root.page-count) : "";
             color: Theme.text;
             opacity: root.reading ? 1 : 0.45;
             font-size: Theme.text-size;
@@ -136,13 +137,13 @@ export component MainBar inherits Rectangle {
         }
         ToolButton {
             icon: Icons.chevron-down;
-            tip: "Next page (Page Down)";
+            tip: @tr("Next page (Page Down)");
             enabled: root.reading && root.current-page < root.page-count;
             clicked => { root.command("next-page"); }
         }
         ToolButton {
             icon: Icons.bookmark;
-            tip: root.bookmarked ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)";
+            tip: root.bookmarked ? @tr("Remove bookmark (Ctrl+D)") : @tr("Bookmark this page (Ctrl+D)");
             toggle: true;
             active: root.bookmarked && root.reading;
             enabled: root.reading;
@@ -151,20 +152,20 @@ export component MainBar inherits Rectangle {
         Divider {}
         ToolButton {
             icon: Icons.minus;
-            tip: "Zoom out (Ctrl+-)";
+            tip: @tr("Zoom out (Ctrl+-)");
             enabled: root.reading;
             clicked => { root.command("zoom-out"); }
         }
         zoom-button := ToolButton {
             width: 88px;
-            text: root.page-count > 0 ? root.zoom-percent + " %" : "–";
-            tip: "Zoom";
+            text: root.page-count > 0 ? Texts.percent(root.zoom-percent) : "–";
+            tip: @tr("Zoom");
             opens-list: true;
             list-open: root.zoom-list-open;
             border-width: 1px;
             border-color: Theme.control-border.with-alpha(self.enabled ? 1 : 0.45);
             enabled: root.reading;
-            accessible-label: "Zoom, " + self.text;
+            accessible-label: @tr("Zoom, {}", self.text);
             clicked => {
                 root.zoom-list-requested(self.absolute-position.x,
                     self.absolute-position.y + self.height + 4px, self.has-focus);
@@ -172,7 +173,7 @@ export component MainBar inherits Rectangle {
         }
         ToolButton {
             icon: Icons.plus;
-            tip: "Zoom in (Ctrl++)";
+            tip: @tr("Zoom in (Ctrl++)");
             enabled: root.reading;
             clicked => { root.command("zoom-in"); }
         }
@@ -187,8 +188,8 @@ export component MainBar inherits Rectangle {
 
         ToolButton {
             icon: Icons.search;
-            text: root.narrow ? "" : "Search";
-            tip: "Search (Ctrl+F)";
+            text: root.narrow ? "" : @tr("Search");
+            tip: @tr("Search (Ctrl+F)");
             toggle: true;
             active: root.searching;
             enabled: root.reading;
@@ -197,8 +198,8 @@ export component MainBar inherits Rectangle {
         Divider {}
         ToolButton {
             icon: Icons.layout-grid;
-            text: root.narrow ? "" : "Organize";
-            tip: root.single-keys ? "Organize pages (F8, O)" : "Organize pages (F8)";
+            text: root.narrow ? "" : @tr("Organize");
+            tip: root.single-keys ? @tr("Organize pages (F8, O)") : @tr("Organize pages (F8)");
             toggle: true;
             active: root.organizer;
             enabled: root.page-count > 0;
@@ -206,8 +207,8 @@ export component MainBar inherits Rectangle {
         }
         ToolButton {
             icon: Icons.presentation;
-            text: root.narrow ? "" : "Present";
-            tip: "Present (F5)";
+            text: root.narrow ? "" : @tr("Present");
+            tip: @tr("Present (F5)");
             enabled: root.page-count > 0;
             clicked => { root.command("present"); }
         }

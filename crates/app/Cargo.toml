@@ -24,6 +24,7 @@ rfd = { workspace = true }        # native "Open file…" dialog (Slint provides
 thiserror = { workspace = true }  # typed app errors shown in the status bar
 dirs = { workspace = true }       # locate the per-user config dir for the recent-files list
 arboard = { workspace = true }    # copy selected text to the OS clipboard (Ctrl+C)
+sys-locale = { workspace = true } # the language of the system, for the interface's
 image = { workspace = true }      # encode rendered pages as PNG/JPEG ("Export…")
 
 # Printing goes through the XDG desktop portal, which only exists on

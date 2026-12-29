@@ -1177,7 +1177,7 @@ export component PageCanvas inherits Rectangle {
         drop-shadow-offset-y: 3px;
         drop-shadow-color: Theme.shadow;
         accessible-role: groupbox;
-        accessible-label: "Selected text";
+        accessible-label: @tr("Selected text");
 
         TouchArea { scroll-event(event) => { return accept; } }
         actions := HorizontalLayout {
@@ -1185,30 +1185,30 @@ export component PageCanvas inherits Rectangle {
             spacing: 4px;
             ToolButton {
                 icon: Icons.copy;
-                tip: "Copy (Ctrl+C)";
+                tip: @tr("Copy (Ctrl+C)");
                 clicked => { root.command("copy"); }
             }
             Divider {}
             ToolButton {
                 icon: Icons.highlighter;
-                tip: "Highlight (Ctrl+H)";
+                tip: @tr("Highlight (Ctrl+H)");
                 clicked => { root.command("highlight-selection"); }
             }
             ToolButton {
                 icon: Icons.underline;
-                tip: "Underline";
+                tip: @tr("Underline");
                 clicked => { root.command("underline-selection"); }
             }
             ToolButton {
                 icon: Icons.strikethrough;
-                tip: "Strikethrough";
+                tip: @tr("Strikethrough");
                 clicked => { root.command("strike-selection"); }
             }
             Divider {}
             ToolButton {
                 icon: Icons.pen-line;
-                text: "Edit text…";
-                tip: "Edit text… (Ctrl+T)";
+                text: @tr("Edit text…");
+                tip: @tr("Edit text… (Ctrl+T)");
                 clicked => { root.command("edit-text"); }
             }
         }
@@ -1226,7 +1226,7 @@ export component PageCanvas inherits Rectangle {
                 spacing: 8px;
 
                 Text {
-                    text: "Open a PDF to get started";
+                    text: @tr("Open a PDF to get started");
                     color: Theme.text;
                     font-size: Theme.title-size;
                     horizontal-alignment: center;
@@ -1238,7 +1238,7 @@ export component PageCanvas inherits Rectangle {
                     padding-bottom: 16px;
                     PushButton {
                         in-dialog: false;
-                        text: "Open…";
+                        text: @tr("Open…");
                         tip: "Ctrl+O";
                         primary: true;
                         min-width: 120px;
@@ -1247,7 +1247,7 @@ export component PageCanvas inherits Rectangle {
                 }
 
                 if root.recent.length > 0: Text {
-                    text: "Recent files";
+                    text: @tr("Recent files");
                     color: Theme.text-secondary;
                     font-size: Theme.small-text-size;
                 }
@@ -1288,7 +1288,7 @@ export component PageCanvas inherits Rectangle {
                         width: 44px;
                         height: 44px;
                         icon: Icons.pin;
-                        tip: entry.pinned ? "Unpin " + entry.name : "Pin " + entry.name + " to the top";
+                        tip: entry.pinned ? @tr("Unpin {}", entry.name) : @tr("Pin {} to the top", entry.name);
                         toggle: true;
                         active: entry.pinned;
                         init => {

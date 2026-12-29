@@ -53,10 +53,22 @@ pub struct PrintRequest {
 
 /// What came of a print request.
 pub enum PrintOutcome {
-    /// Handed to the printer; `what` names the range, for the status bar.
-    Sent { what: String },
+    /// Handed to the printer.
+    Sent(Printed),
     /// The user closed the dialog.
     Cancelled,
+}
+
+/// The pages handed to the printer.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub enum Printed {
+    Document,
+    /// The one with that number.
+    Page(usize),
+    /// That many, the selected ones.
+    Selected(usize),
+    /// As typed in the dialog: "2-5,8".
+    Ranges(String),
 }
 
 impl PrintRequest {
@@ -87,40 +99,27 @@ fn spool(request: &PrintRequest) -> Result<std::fs::File, AppError> {
         std::process::id()
     ));
 
-    pdf_write::save_with_edits(&request.source, &target, &request.edits).map_err(|source| {
-        AppError::Print {
-            reason: format!("could not prepare the pages: {source}"),
-        }
-    })?;
+    pdf_write::save_with_edits(&request.source, &target, &request.edits)?;
 
     let file = std::fs::File::open(&target).map_err(|source| {
         // The written file is unreadable: clean it up, since the unlink
         // below is what normally takes care of that.
         let _ = std::fs::remove_file(&target);
-        AppError::Print {
-            reason: format!("could not open the prepared pages: {source}"),
-        }
+        AppError::Io { path: target.clone(), source }
     })?;
     let _ = std::fs::remove_file(&target);
     Ok(file)
 }
 
-/// Runs the whole print conversation. `preparing` is told what is going on
-/// while the pages are written, and an empty text when they are. Errors carry
-/// a message meant for the user.
+/// Runs the whole print conversation. `preparing` is told when the
+/// pages start being written (true) and when they are (false).
 #[cfg(unix)]
-pub async fn print(mut request: PrintRequest, preparing: impl Fn(&str)) -> Result<PrintOutcome, AppError> {
+pub async fn print(mut request: PrintRequest, preparing: impl Fn(bool)) -> Result<PrintOutcome, AppError> {
     use ashpd::desktop::print::{
         PageSetup, PreparePrintOptions, PrintOptions, PrintPages, PrintProxy, Settings,
     };
 
-    let proxy = PrintProxy::new().await.map_err(|source| AppError::Print {
-        reason: format!(
-            "the system print dialog is unavailable ({source}). \
-             It comes from xdg-desktop-portal — install or start it, or use \
-             \"Save As…\" and print the copy from another application"
-        ),
-    })?;
+    let proxy = PrintProxy::new().await.map_err(|error| AppError::PrintDialog(error.to_string()))?;
 
     // `has_current_page` / `has_selected_pages` tell the dialog which of its
     // range options make sense here; the portal ignores them below version 4.
@@ -149,19 +148,19 @@ pub async fn print(mut request: PrintRequest, preparing: impl Fn(&str)) -> Resul
     let (keep, what) = match prepared.settings.print_pages {
         Some(PrintPages::Current) => {
             let pages = request.pages_at(&[request.current_position]);
-            (pages, format!("page {}", request.current_position + 1))
+            (pages, Printed::Page(request.current_position + 1))
         }
         Some(PrintPages::Selection) if !request.selected_positions.is_empty() => {
             let positions = std::mem::take(&mut request.selected_positions);
             let pages = request.pages_at(&positions);
-            let what = format!("{} selected page(s)", pages.len());
+            let what = Printed::Selected(pages.len());
             (pages, what)
         }
         _ => (
             Vec::new(),
             match prepared.settings.page_ranges.as_deref() {
-                Some(ranges) if !ranges.is_empty() => format!("pages {ranges}"),
-                _ => "the document".to_owned(),
+                Some(ranges) if !ranges.is_empty() => Printed::Ranges(ranges.to_owned()),
+                _ => Printed::Document,
             },
         ),
     };
@@ -169,13 +168,11 @@ pub async fn print(mut request: PrintRequest, preparing: impl Fn(&str)) -> Resul
         request.edits.page_order = keep;
     }
 
-    preparing("Preparing the pages to print…");
+    preparing(true);
     let title = request.title.clone();
     let file = crate::background::run(move || spool(&request)).await;
-    preparing("");
-    let file = file.unwrap_or_else(|| {
-        Err(AppError::Print { reason: "could not prepare the pages".to_owned() })
-    })?;
+    preparing(false);
+    let file = file.unwrap_or(Err(AppError::Stopped))?;
     proxy
         .print(
             None,
@@ -186,7 +183,7 @@ pub async fn print(mut request: PrintRequest, preparing: impl Fn(&str)) -> Resul
         .await
         .map_err(portal_error)?
         .response()
-        .map(|()| PrintOutcome::Sent { what })
+        .map(|()| PrintOutcome::Sent(what))
         .or_else(outcome_of)
 }
 
@@ -203,18 +200,12 @@ fn outcome_of(error: ashpd::Error) -> Result<PrintOutcome, AppError> {
 
 #[cfg(unix)]
 fn portal_error(error: ashpd::Error) -> AppError {
-    AppError::Print {
-        reason: error.to_string(),
-    }
+    AppError::Printing(error.to_string())
 }
 
 #[cfg(not(unix))]
-pub async fn print(_request: PrintRequest, _preparing: impl Fn(&str)) -> Result<PrintOutcome, AppError> {
-    Err(AppError::Print {
-        reason: "the system print dialog comes from the XDG desktop portal, \
-                 which this platform does not provide yet"
-            .to_owned(),
-    })
+pub async fn print(_request: PrintRequest, _preparing: impl Fn(bool)) -> Result<PrintOutcome, AppError> {
+    Err(AppError::PrintUnsupported)
 }
 
 #[cfg(test)]
@@ -345,7 +336,7 @@ mod tests {
         let mut request = request(0, Vec::new());
         request.source = std::env::temp_dir().join("openpdfreader-no-such-source.pdf");
 
-        assert!(matches!(spool(&request), Err(AppError::Print { .. })));
+        assert!(matches!(spool(&request), Err(AppError::Write(_))));
         assert_eq!(spool_files_left(), before);
     }
 }

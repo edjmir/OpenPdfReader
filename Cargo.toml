@@ -26,6 +26,7 @@ slint-build = "1.17"  # Build-time .slint compiler
 thiserror = "2"       # Ergonomic error types; no unwrap/expect in production code
 rfd = "0.17"          # Native file dialogs (MIT); XDG portal backend on Linux
 dirs = "6"            # Platform config-dir resolution (MIT/Apache-2.0); avoids hardcoding XDG
+sys-locale = "0.3.2"  # The language of the system (MIT/Apache-2.0). Slint reads it with this crate too, but only once, so going back to "same as the system" needs it; already in the lock
 arboard = "3"         # OS clipboard for copy (MIT/Apache-2.0); Slint exposes no clipboard API
 # The system print dialog via org.freedesktop.portal.Print (MIT). Verified
 # 0.13.13 on crates.io. `default-features = false` drops its tokio default:

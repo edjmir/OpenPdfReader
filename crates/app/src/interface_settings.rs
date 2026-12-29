@@ -1,4 +1,4 @@
-//! Persisted choices about the interface: the theme, the side panel, the size
+//! Persisted choices about the interface: the theme, the language, the side panel, the size
 //! of the pages in the organizer and the single-key shortcuts.
 //!
 //! Same storage policies as `search_settings.rs`: `<key>\t<value>` lines in a
@@ -10,6 +10,7 @@ use std::io;
 use std::path::PathBuf;
 
 const THEME_KEY: &str = "theme";
+const LANGUAGE_KEY: &str = "language";
 const PANEL_KEY: &str = "side-panel";
 const PANEL_WIDTH_KEY: &str = "side-panel-width";
 const PANEL_TAB_KEY: &str = "side-panel-tab";
@@ -89,8 +90,44 @@ impl ThemeChoice {
     }
 }
 
+/// The language of the interface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LanguageChoice {
+    /// The system's, or English when there is no translation for it.
+    #[default]
+    System,
+    English,
+    Spanish,
+}
+
+impl LanguageChoice {
+    /// In the order of the Preferences.
+    pub const ALL: [Self; 3] = [Self::System, Self::English, Self::Spanish];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::English => "en",
+            Self::Spanish => "es",
+        }
+    }
+
+    /// The code of the language to show. `locale` is the system's ("es-MX").
+    pub fn code(self, locale: Option<&str>) -> &'static str {
+        let system = || {
+            let language = locale.unwrap_or_default().split(['-', '_', '.', '@']).next().unwrap_or_default();
+            if language.eq_ignore_ascii_case("es") { "es" } else { "en" }
+        };
+        match self {
+            Self::System => system(),
+            chosen => chosen.name(),
+        }
+    }
+}
+
 pub struct InterfaceSettings {
     theme: ThemeChoice,
+    language: LanguageChoice,
     panel: SidePanel,
     page_size: PageSize,
     /// Whether keys without Ctrl or Alt are shortcuts.
@@ -103,6 +140,7 @@ impl Default for InterfaceSettings {
     fn default() -> Self {
         Self {
             theme: ThemeChoice::default(),
+            language: LanguageChoice::default(),
             panel: SidePanel::default(),
             page_size: PageSize::default(),
             single_keys: true,
@@ -132,6 +170,11 @@ impl InterfaceSettings {
                 THEME_KEY => {
                     if let Some(theme) = ThemeChoice::ALL.into_iter().find(|theme| theme.name() == value) {
                         settings.theme = theme;
+                    }
+                }
+                LANGUAGE_KEY => {
+                    if let Some(language) = LanguageChoice::ALL.into_iter().find(|language| language.name() == value) {
+                        settings.language = language;
                     }
                 }
                 PANEL_KEY => settings.panel.shown = value != "hidden",
@@ -183,6 +226,19 @@ impl InterfaceSettings {
         self.save()
     }
 
+    pub fn language(&self) -> LanguageChoice {
+        self.language
+    }
+
+    /// Changes the language and persists it.
+    pub fn set_language(&mut self, language: LanguageChoice) -> io::Result<()> {
+        if language == self.language {
+            return Ok(());
+        }
+        self.language = language;
+        self.save()
+    }
+
     pub fn page_size(&self) -> PageSize {
         self.page_size
     }
@@ -223,8 +279,9 @@ impl InterfaceSettings {
         fs::write(
             &temp,
             format!(
-                "{THEME_KEY}\t{}\n{PANEL_KEY}\t{}\n{PANEL_WIDTH_KEY}\t{width}\n{PANEL_TAB_KEY}\t{tab}\n{PAGE_SIZE_KEY}\t{}\n{SINGLE_KEYS_KEY}\t{}\n",
+                "{THEME_KEY}\t{}\n{LANGUAGE_KEY}\t{}\n{PANEL_KEY}\t{}\n{PANEL_WIDTH_KEY}\t{width}\n{PANEL_TAB_KEY}\t{tab}\n{PAGE_SIZE_KEY}\t{}\n{SINGLE_KEYS_KEY}\t{}\n",
                 self.theme.name(),
+                self.language.name(),
                 if shown { "shown" } else { "hidden" },
                 self.page_size.name(),
                 if self.single_keys { "on" } else { "off" },
@@ -275,6 +332,26 @@ mod tests {
         settings.set_theme(ThemeChoice::Dark).unwrap();
         assert_eq!(InterfaceSettings::load_from(storage.clone()).theme(), ThemeChoice::Dark);
         assert!(!storage.with_extension("tmp").exists());
+        fs::remove_file(storage).unwrap();
+    }
+
+    #[test]
+    fn the_language_follows_the_system_until_chosen_and_survives_a_reload() {
+        for (locale, code) in [
+            (Some("es-MX"), "es"), (Some("es"), "es"), (Some("en-US"), "en"),
+            (Some("fr-FR"), "en"), (Some("est-EE"), "en"), (Some("C"), "en"), (None, "en"),
+        ] {
+            assert_eq!(LanguageChoice::System.code(locale), code, "{locale:?}");
+        }
+        assert_eq!(LanguageChoice::English.code(Some("es-MX")), "en");
+        assert_eq!(LanguageChoice::Spanish.code(Some("en-US")), "es");
+
+        let storage = temp_storage("language");
+        let _ = fs::remove_file(&storage);
+        let mut settings = InterfaceSettings::load_from(storage.clone());
+        assert_eq!(settings.language(), LanguageChoice::System);
+        settings.set_language(LanguageChoice::Spanish).unwrap();
+        assert_eq!(InterfaceSettings::load_from(storage.clone()).language(), LanguageChoice::Spanish);
         fs::remove_file(storage).unwrap();
     }
 

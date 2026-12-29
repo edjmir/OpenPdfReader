@@ -22,7 +22,7 @@ use crate::search_settings::SearchSettings;
 use crate::signature_stamps::SignatureStamps;
 use crate::stamp_geometry::scaled_stamp;
 use crate::text_fonts::TextFonts;
-use crate::text_looks::{restyled, LookChange};
+use crate::text_looks::{restyled, Lack, LookChange};
 use crate::ocr_languages::OcrLanguages;
 use crate::recent::RecentFiles;
 
@@ -2299,7 +2299,7 @@ impl AppState {
         &mut self,
         font_size: Option<f64>,
         change: &LookChange,
-    ) -> Result<(bool, Option<String>), String> {
+    ) -> Result<(bool, Option<Lack>), Lack> {
         let unchanged = Ok((false, None));
         let Some(target) = self.selected_annotation else {
             return unchanged;

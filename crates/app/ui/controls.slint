@@ -684,7 +684,7 @@ export component ColorButton inherits Pressable {
     property <bool> known: root.index >= 0 && root.index < root.palette.length;
     property <string> name: root.known ? root.palette[root.index].name : "";
 
-    tip: root.name != "" ? "Colour: " + root.name : "Colour";
+    tip: root.name != "" ? @tr("Colour: {}", root.name) : @tr("Colour");
     in property <bool> list-open: false;
     accessible-label: root.tip;
     accessible-expandable: true;
@@ -779,21 +779,21 @@ export component Field inherits Rectangle {
                 enabled: root.enabled;
                 Menu {
                     MenuItem {
-                        title: "Cut";
+                        title: @tr("Cut");
                         enabled: !root.password;
                         activated => { input.cut(); }
                     }
                     MenuItem {
-                        title: "Copy";
+                        title: @tr("Copy");
                         enabled: !root.password;
                         activated => { input.copy(); }
                     }
                     MenuItem {
-                        title: "Paste";
+                        title: @tr("Paste");
                         activated => { input.paste(); }
                     }
                     MenuItem {
-                        title: "Select all";
+                        title: @tr("Select all");
                         activated => { input.select-all(); }
                     }
                 }
@@ -833,7 +833,7 @@ export component Field inherits Rectangle {
         if root.password: ToolButton {
             in-dialog: true;
             icon: root.revealed ? Icons.eye-off : Icons.eye;
-            tip: root.revealed ? "Hide password" : "Show password";
+            tip: root.revealed ? @tr("Hide password") : @tr("Show password");
             clicked => { root.revealed = !root.revealed; }
         }
     }
