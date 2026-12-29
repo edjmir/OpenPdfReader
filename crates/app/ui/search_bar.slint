@@ -126,8 +126,8 @@ export component SearchBar inherits Rectangle {
             vertical-alignment: center;
             horizontal-alignment: center;
             overflow: elide;
-            min-width: min(210px, max(76px, self.preferred-width));
-            max-width: 210px;
+            min-width: min(222px, max(76px, self.preferred-width + 12px));
+            max-width: 222px;
             accessible-role: AccessibleRole.text;
             accessible-label: self.text;
             accessible-live-region: polite;

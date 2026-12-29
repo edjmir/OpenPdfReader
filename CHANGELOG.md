@@ -52,7 +52,17 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   signature can be moved, resized and removed; once saved, only removed. This
   is a picture, not a digital signature.
 
+- Organize works from the keyboard, shows the selected pages with a border and a
+  mark, has three page sizes, and "Move to…" as an alternative to dragging.
+- Search shows how many matches there are, and never hides the current one.
+- The Menu key and Shift+F10 open the menu of the page, the thumbnails or the
+  selected pages.
+
 ### Changed
+- Deleting pages offers Undo, and resetting their order asks first.
+- A file that does not open says why, by its name; one that is gone can be removed
+  from the recent files there.
+- On narrow windows the options bar stays beside the side panel.
 - Zoom percentages are for the size on paper (96 dpi): what was 133 % is now
   100 %. The maximum is 600 %.
 - The window keeps answering while a document is saved, merged, extracted,
@@ -68,6 +78,7 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   previous query, so typing replaces it.
 
 ### Fixed
+- Highlights no longer fade the text under them before saving.
 - Changing the zoom could land on another page.
 - Pages are drawn pixel for pixel at any screen scale: uneven letter strokes at
   100 % and soft pages at the others are gone. The same goes for thumbnails,

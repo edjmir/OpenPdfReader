@@ -141,6 +141,8 @@ OpenPdfReader/
 │           ├── export.rs      ← Page export as PNG/JPEG
 │           ├── links.rs       ← Link previews (geometry), openable-URI rules, launching
 │           ├── render_worker.rs ← Background page rendering (own Poppler document, own thread)
+│           ├── background.rs ← Writing files off the UI thread
+│           ├── multiply.rs   ← Highlights multiplied into the page picture
 │           ├── print.rs       ← System print dialog (XDG portal) + spooling
 │           └── error.rs       ← Unified error types (thiserror)
 └── tests/
@@ -461,7 +463,8 @@ lost; never claim that the app "complies" with WCAG or ISO.
 - [x] **Between 1 and 2: menu (D5)** — the toolkit's menu cannot be opened from
       the keyboard; ours can. Done 2026-12-28, see the snapshot.
 - [x] **Step 2. Layout** — done 2026-12-28 on `rediseno-ui`, see the snapshot.
-- [ ] **Step 3. Search bar, Organize, error prevention.**
+- [x] **Step 3. Search bar, Organize, error prevention** — done 2026-12-28 on
+      `rediseno-ui`, see the snapshot; the user has yet to approve it.
 - [ ] **Step 4. Keyboard and accessibility** — covers Phase 16's tooltips,
       shortcut list, keyboard pass and single-key switch.
 - [ ] **Step 5. Texts and sharpness** — `@tr()`, Spanish and English, HiDPI.
@@ -551,7 +554,7 @@ Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
 **Phase 12 (signature stamps) was completed on 2026-12-28.**
 **Phase 13 (text box typography) was completed the same day.** Now in **Phase 17
-(interface redesign, urgent): steps 0–2 done, step 3 next**, then Phase 14
+(interface redesign, urgent): steps 0–3 done, step 4 next, once the user approves step 3**, then Phase 14
 (advanced search), Phase 15 (custom markup colours) and Phase 16 (usability). None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
@@ -2489,8 +2492,7 @@ limitation. Orca was not tried.
 *Rules*: menu 32 px + main bar 44 px. No control of the bar or the rail may move
 with the tool. **The page never jumps**: the pages always start 40 px down
 (`inset` in `canvas.slint`), and the options bar covers that strip; Rust's canvas
-height is the visible one, without it. With the document narrower than 840 px the
-options bar also covers the top of the side panel, which moves its content down.
+height is the visible one, without it. The options bar starts at the right of the side panel, which gives way (see step 3).
 The window's minimum is 900×480; below 1060 px the bar shows icons only.
 *Options bar*: shows the active tool's options, or those of the selected
 annotation (D3), whose markup kind can change too. *Typing box*: transparent,
@@ -2500,12 +2502,34 @@ tool, or focus in another field (`typing-over`); then the document has the
 keyboard again. A box from the file is hidden while it is being edited.
 *Notices*: `window.notify(…)` vanishes, `window.notify_error(…)` stays and must
 say what to do. They never take the focus. Long tasks show in the bottom strip
-with Cancel; **saving is still synchronous and cannot be cancelled**. OCR, one page
+with Cancel; saving runs in `background.rs`: no Cancel, and closing waits for it. OCR, one page
 or all, always runs as the batch job; scanned documents get one notice each.
 *Side panel*: 180–400 px, F9; width, tab and visibility persist in
 `interface_settings.rs`.
 *Checking on screen*: the window ignores a size set before it is shown; change the
 preferred size instead.
+**Search bar, Organize, error prevention** (2026-12-28 — Phase 17, step 3).
+*Before it*: zoom percentages are for 96 dpi (1 pt = 96/72 px at 100 %), converted
+in one place, maximum 600 %. No page is rasterized above 128 megapixels, and
+neighbours of a page above 32 are reduced. Export and OCR still use 300 dpi whole.
+*Highlights* are multiplied into the page picture by `multiply.rs` (Slint has no
+blend modes); new ones carry `/BM /Multiply`. Search matches are still painted over.
+*Options bar*: drops the hint, then the colour's name, then the swatches, which
+become one button with a list. The panel's width is limited so that it fits.
+*Errors opening*: `error.rs::OpenFailure`; the notice names the file, its tooltip the
+path, and a missing recent file can be removed from the list there.
+*Search*: `search_bar.slint` reports the area it covers and the current match is
+scrolled, or the page lowered, clear of it. Its options are list 8.
+*Lists* (`lists` / `show-list` in `app.slint`): every pop-up list, context menus
+included, is a row there. `return-focus` says where the keyboard goes afterwards.
+*Organize*: `organizer_cursor` is the page with the keyboard, `organizer_anchor`
+where a Shift range starts. The cell width is `PageSize`, kept in
+`interface-settings`. "Move to…" takes the new position of the first page.
+*Undo in a notice* (`offer-undo`) goes away at the next edit (`edit-serial`), or it
+would undo something other than what it names.
+*Menu key / Shift+F10*: `context-by-key`; the thumbnail list is one Tab stop.
+*Limits*: dragging does not scroll the grid at its edges ("Move to…" reaches any
+page); after a save, the file is still reopened on the UI thread; Orca not tried.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming
