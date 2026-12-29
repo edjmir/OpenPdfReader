@@ -348,7 +348,7 @@ msgstr "Mayús+F10"
 
 #: ui/app.slint
 msgid "Width of the side panel, on its edge"
-msgstr "Ancho del panel lateral, en su borde"
+msgstr "Ancho del panel, con el foco en su borde"
 
 #: ui/app.slint
 msgid "Cancel or close"
@@ -372,7 +372,7 @@ msgstr "Desplazar"
 
 #: ui/app.slint
 msgid "Zoom around the pointer"
-msgstr "Acercar o alejar en el puntero"
+msgstr "Acercar o alejar donde está el puntero"
 
 #: ui/app.slint
 msgid "Ctrl+wheel"
@@ -461,12 +461,12 @@ msgid "Next / previous annotation, or image with its tool"
 msgstr "Anotación siguiente / anterior, o imagen con su herramienta"
 
 #: ui/app.slint
-msgid "Options of the selected one"
-msgstr "Opciones de la seleccionada"
+msgid "Annotation or image options"
+msgstr "Opciones de la anotación o imagen"
 
 #: ui/app.slint
-msgid "Actions on it"
-msgstr "Acciones sobre ella"
+msgid "Annotation or image menu"
+msgstr "Menú de la anotación o imagen"
 
 #: ui/app.slint
 msgid "Delete the annotation"
@@ -601,7 +601,7 @@ msgid "Zoom"
 msgstr "Zoom"
 
 #: ui/app.slint ui/controls.slint
-msgid "Colour"
+msgid "Color"
 msgstr "Color"
 
 #: ui/app.slint ui/options_bar.slint
@@ -681,7 +681,7 @@ msgid "Replacement"
 msgstr "Texto nuevo"
 
 #: ui/app.slint
-msgid "The original font can't display some of those characters. The matching font installed on your system will be embedded for the new text — or a standard one (Helvetica/Times/Courier) if none matches — so its look may differ slightly."
+msgid "The original font doesn't have some of those characters. The new text will use a similar font and may look slightly different."
 msgstr "La fuente original no tiene algunos de esos caracteres. El texto nuevo usará una fuente parecida y puede verse un poco distinto."
 
 #: ui/app.slint
@@ -793,7 +793,7 @@ msgid "Pin {} to the top"
 msgstr "Fijar {} al principio"
 
 #: ui/controls.slint
-msgid "Colour: {}"
+msgid "Color: {}"
 msgstr "Color: {}"
 
 #: ui/controls.slint
@@ -874,7 +874,7 @@ msgstr "Letras como V, H o T, y + y -, sin Ctrl ni Alt. Nunca actúan mientras e
 
 #: ui/dialogs.slint
 msgid "Languages to recognize in scanned pages"
-msgstr "Idiomas por reconocer en páginas escaneadas"
+msgstr "Idiomas del texto escaneado (OCR)"
 
 #: ui/dialogs.slint
 msgid "No language packs found. Install one for Tesseract, for example tesseract-langpack-spa."
@@ -1220,7 +1220,7 @@ msgstr "Luxemburgués"
 
 #: ui/language_names.slint
 msgid "Malayalam"
-msgstr "Malabar"
+msgstr "Malayalam"
 
 #: ui/language_names.slint
 msgid "Marathi"
@@ -1463,8 +1463,8 @@ msgid "Remove bookmark (Ctrl+D)"
 msgstr "Quitar marcador (Ctrl+D)"
 
 #: ui/main_bar.slint
-msgid "Bookmark this page (Ctrl+D)"
-msgstr "Marcar esta página (Ctrl+D)"
+msgid "Add bookmark (Ctrl+D)"
+msgstr "Agregar marcador (Ctrl+D)"
 
 #: ui/main_bar.slint
 msgid "Zoom out (Ctrl+-)"
@@ -1706,7 +1706,7 @@ msgstr "Este documento no tiene índice."
 
 #: ui/sidebar.slint
 msgid "No bookmarks yet. Use Ctrl+D to bookmark a page."
-msgstr "Aún no hay marcadores. Usa Ctrl+D para marcar una página."
+msgstr "Aún no hay marcadores. Usa Ctrl+D para agregar uno."
 
 #: ui/stamp_library.slint
 msgid "Name"
@@ -1757,11 +1757,11 @@ msgid "Pictures of your signature, stored only on this computer. A picture is no
 msgstr "Imágenes de tu firma, guardadas solo en esta computadora. Una imagen no es una firma digital: no demuestra quién firmó."
 
 #: ui/stamp_library.slint
-msgid "No signatures yet. Add a PNG with a transparent background for the best result."
+msgid "No stamps yet. Add a PNG with a transparent background for the best result."
 msgstr "Aún no hay sellos. Para un mejor resultado, agrega un PNG con fondo transparente."
 
 #: ui/stamp_library.slint
-msgid "Add signature…"
+msgid "Add stamp…"
 msgstr "Agregar sello…"
 
 #: ui/texts.slint
@@ -1830,7 +1830,7 @@ msgstr "Falló el reconocimiento de texto."
 
 #: ui/texts.slint
 msgid "The language to recognize is not installed. Choose another one in Preferences."
-msgstr "El idioma por reconocer no está instalado. Elige otro en Preferencias."
+msgstr "El idioma elegido para el OCR no está instalado. Elige otro en Preferencias."
 
 #: ui/texts.slint
 msgid "The print dialog of the system is not available. Install xdg-desktop-portal, or save a copy and print it from another application."
@@ -2312,7 +2312,7 @@ msgstr "{} reemplazará la imagen cuando guardes."
 
 #: ui/texts.slint
 msgid "This exact text is not on the page. Try selecting a single line."
-msgstr "Este texto exacto no está en la página. Prueba a seleccionar una sola línea."
+msgstr "Este texto exacto no está en la página. Intenta seleccionar una sola línea."
 
 #: ui/texts.slint
 msgid "No font available here has some of those characters, so the change can't be saved."

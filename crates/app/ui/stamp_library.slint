@@ -173,7 +173,7 @@ export component StampLibrary inherits Rectangle {
             }
 
             if root.stamps.length == 0: DialogText {
-                text: @tr("No signatures yet. Add a PNG with a transparent background for the best result.");
+                text: @tr("No stamps yet. Add a PNG with a transparent background for the best result.");
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 vertical-stretch: 1;
@@ -209,7 +209,7 @@ export component StampLibrary inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 PushButton {
-                    text: @tr("Add signature…");
+                    text: @tr("Add stamp…");
                     clicked => { root.add-clicked(); }
                 }
                 Rectangle { horizontal-stretch: 1; }

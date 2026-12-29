@@ -563,12 +563,12 @@ export component AppWindow inherits Window {
     in property <[FreeTextBox]> free-texts: [];
     in property <[SelectionRect]> textbox-outline: [];
     in property <bool> textbox-editing: false;
-    in property <length> textbox-x;
-    in property <length> textbox-y;
-    in property <length> textbox-width;
     // While it is typed, Undo and Redo are about its words.
     in property <bool> textbox-can-undo;
     in property <bool> textbox-can-redo;
+    in property <length> textbox-x;
+    in property <length> textbox-y;
+    in property <length> textbox-width;
     in property <length> textbox-height;
     in property <length> textbox-font-size: 12px;
     in property <length> textbox-padding: 2px;
@@ -967,7 +967,7 @@ export component AppWindow inherits Window {
             // handler takes these arrows: a text field uses them too.
             { id: "rotate-left", title: @tr("Rotate left"), shortcut-text: "Ctrl+←", disabled: !root.menu-ready },
             { id: "rotate-right", title: @tr("Rotate right"), shortcut-text: "Ctrl+→", disabled: !root.menu-ready },
-            { id: "bookmark", title: root.current-bookmarked ? @tr("Remove bookmark") : @tr("Bookmark this page"), shortcut: @keys(Control + "d"), disabled: !root.menu-ready },
+            { id: "bookmark", title: root.current-bookmarked ? @tr("Remove bookmark") : @tr("Add bookmark"), shortcut: @keys(Control + "d"), disabled: !root.menu-ready },
             { },
             { id: "organize", title: @tr("Organize pages"), kind: 1, checked: root.organizer, shortcut: @keys(F8), letters: root.single-keys ? "O" : "", disabled: !root.menu-ready },
             { id: "extract", title: @tr("Extract as PDF…"), disabled: !root.menu-ready || !root.pages-at-hand },
@@ -1029,8 +1029,8 @@ export component AppWindow inherits Window {
         ] },
         { title: @tr("Annotations and images"), rows: [
             { title: @tr("Next / previous annotation, or image with its tool"), shortcut-text: "Alt+↓ / Alt+↑" },
-            { title: @tr("Options of the selected one"), shortcut-text: "Enter" },
-            { title: @tr("Actions on it"), shortcut-text: @tr("Shift+F10") },
+            { title: @tr("Annotation or image options"), shortcut-text: "Enter" },
+            { title: @tr("Annotation or image menu"), shortcut-text: @tr("Shift+F10") },
             { title: @tr("Delete the annotation"), shortcut-text: @tr("key" => "Delete") },
             { title: @tr("Place a text box or a stamp, with its tool"), shortcut-text: "Enter" },
             { title: @tr("Move it / move it further"), shortcut-text: @tr("Arrows / Shift+arrows") },
@@ -1102,14 +1102,14 @@ export component AppWindow inherits Window {
             { },
             { id: "rotate-left", title: @tr("Rotate left"), shortcut-text: "Ctrl+←" },
             { id: "rotate-right", title: @tr("Rotate right"), shortcut-text: "Ctrl+→" },
-            { id: "bookmark", title: root.current-bookmarked ? @tr("Remove bookmark") : @tr("Bookmark this page"), shortcut-text: "Ctrl+D" },
+            { id: "bookmark", title: root.current-bookmarked ? @tr("Remove bookmark") : @tr("Add bookmark"), shortcut-text: "Ctrl+D" },
             { },
             { id: "properties", title: @tr("Properties…") },
         ],
         [
             { id: "rotate-left", title: @tr("Rotate left"), shortcut-text: "Ctrl+←" },
             { id: "rotate-right", title: @tr("Rotate right"), shortcut-text: "Ctrl+→" },
-            { id: "bookmark", title: root.current-bookmarked ? @tr("Remove bookmark") : @tr("Bookmark this page"), shortcut-text: "Ctrl+D" },
+            { id: "bookmark", title: root.current-bookmarked ? @tr("Remove bookmark") : @tr("Add bookmark"), shortcut-text: "Ctrl+D" },
             { },
             { id: "extract", title: @tr("Extract as PDF…") },
             { id: "delete-page", title: @tr("Delete page"), shortcut-text: @tr("key" => "Delete"), disabled: root.page-count < 2 },
@@ -1832,7 +1832,7 @@ export component AppWindow inherits Window {
                             root.font-picker-requested();
                         }
                         color-list-requested(x, y, by-key) => {
-                            root.show-list(5, @tr("Colour"), x, y, by-key);
+                            root.show-list(5, @tr("Color"), x, y, by-key);
                         }
                         back-to-typing => { canvas.focus-typing(); }
                         image-selected: root.image-selected;
@@ -2448,7 +2448,7 @@ export component AppWindow inherits Window {
                     tone: 2;
                 }
                 if root.edit-text-fallback-warning: DialogText {
-                    text: @tr("The original font can't display some of those characters. The matching font installed on your system will be embedded for the new text — or a standard one (Helvetica/Times/Courier) if none matches — so its look may differ slightly.");
+                    text: @tr("The original font doesn't have some of those characters. The new text will use a similar font and may look slightly different.");
                     tone: 3;
                 }
                 HorizontalLayout {

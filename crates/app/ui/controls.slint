@@ -687,7 +687,7 @@ export component ColorButton inherits Pressable {
     property <bool> known: root.index >= 0 && root.index < root.palette.length;
     property <string> name: root.known ? root.palette[root.index].name : "";
 
-    tip: root.name != "" ? @tr("Colour: {}", root.name) : @tr("Colour");
+    tip: root.name != "" ? @tr("Color: {}", root.name) : @tr("Color");
     in property <bool> list-open: false;
     accessible-label: root.tip;
     accessible-expandable: true;
