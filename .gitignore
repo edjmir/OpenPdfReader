@@ -8,3 +8,6 @@ tests/corpus/local-*.pdf
 *.trash
 
 __pycache__/
+
+# Redesign mockups: they show a private document, so they stay local.
+docs/redesign/*.png

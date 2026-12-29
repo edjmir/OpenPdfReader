@@ -97,6 +97,7 @@ OpenPdfReader/
 ├── .forgejo/workflows/ci.yml  ← Forgejo Actions CI
 ├── assets/
 │   └── icons/                 ← App icons (SVG source of truth)
+├── docs/redesign/             ← Specification of Phase 17
 ├── docs/PACKAGING.md          ← Per-distro build + Flatpak sketch
 ├── packaging/                 ← openpdfreader.desktop
 ├── crates/
@@ -128,6 +129,7 @@ OpenPdfReader/
 │           ├── text_fonts.rs     ← Installed fonts for text boxes, loaded lazily
 │           ├── text_looks.rs     ← Changing how words of a box look (pure)
 │           ├── text_draft.rs     ← The box being typed: words, looks, caret, undo (pure)
+│           ├── resize_handles.rs ← Handles of a selected box or stamp (pure)
 │           ├── stamp_geometry.rs ← Size and place of a stamp (pure)
 │           ├── export.rs      ← Page export as PNG/JPEG
 │           ├── links.rs       ← Link previews (geometry), openable-URI rules, launching
@@ -425,8 +427,41 @@ text boxes have always been base-14 Helvetica.)
       per box.
 - [x] **Bold / italic** — done 2026-12-28, see the snapshot. Through the
       family's own faces, not synthesized.
-- [ ] **Resize handles** on a selected text box (today a box only moves, and
-      grows downwards when its text needs it), with re-wrap on release.
+- [x] **Resize handles** on a selected text box, and on a stamp placed this
+      session — done 2026-12-28, see the snapshot. **Phase 13 complete.**
+
+### Phase 17 — Interface redesign (URGENT: next, before Phase 14)
+Asked for by the user on 2026-12-28: the interface must follow recognised
+recommendations such as ISO 9241-110. It goes first because Phases 14–16 all
+add controls, which would otherwise be built twice.
+**The specification is `docs/redesign/REDISENO_UI.md`** (the user's document,
+in Spanish; its text wins over the mockups beside it, which are git-ignored
+because they show a private document). Its rules bind: one step at a time, each
+ending with its acceptance criteria, screenshots and a stop; no function may be
+lost; never claim that the app "complies" with WCAG or ISO.
+- [ ] **Step 0. Audit, no code** — the user must approve it before any
+      interface code is written.
+- [ ] **Step 1. Visual base** — `theme.slint`, SVG icons, reusable controls,
+      light and dark, automatic contrast test.
+- [ ] **Step 2. Layout** — one main bar, tool rail, options bar, side panel.
+- [ ] **Step 3. Search bar, Organize, error prevention.**
+- [ ] **Step 4. Keyboard and accessibility** — covers Phase 16's tooltips,
+      shortcut list, keyboard pass and single-key switch.
+- [ ] **Step 5. Texts and sharpness** — `@tr()`, Spanish and English, HiDPI.
+
+*Already checked in the code, for the audit* (2026-12-28): Slint is 1.17.1, so
+everything in the document's section 8 is available. A4 true: single keys cannot
+be turned off. A5: "Reset pages" asks nothing, but can be undone. "Aa ▾" is the
+search options. "Rotate" is a pending edit written on save, so it belongs in
+the Page menu. B4 true: only presentation mode uses the window's scale factor.
+The document's contrast table was recomputed and is right.
+*Open questions the audit must put to the user:* (1) some 50 status messages
+live in the status bar the document removes; it gives a place only to long
+tasks. (2) It gives the Select tool no options bar, but selected annotations
+have actions there (recolour, font and size, edit, stamp size, delete).
+(3) Everything must work from the keyboard, but the text controls must not take
+the focus, or the box being typed closes. (4) How this joins Phase 16's
+Settings with configurable shortcuts.
 
 ### Phase 14 — Advanced search
 Asked for by the user on 2026-12-28; the scope below is a proposal, to be
@@ -504,9 +539,9 @@ steps 3–5 (free-text boxes; select and delete annotations; move / re-edit
 text boxes and recolour markup) done 2026-11-16 — **Phase 10 is complete.
 Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
-**Phase 12 (signature stamps) was completed on 2026-12-28.** Next is
-**Phase 13 (text box typography) in progress: font choice and bold/italic
-underline and per-word looks done 2026-12-28, resize handles are next**, then Phase 14
+**Phase 12 (signature stamps) was completed on 2026-12-28.**
+**Phase 13 (text box typography) was completed the same day.** Next is **Phase 17
+(interface redesign, urgent), starting with its audit**, then Phase 14
 (advanced search), Phase 15 (custom markup colours) and Phase 16 (usability). None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
@@ -2395,6 +2430,19 @@ methods (dead keys, IBus) could not be simulated**.
 *Checking on screen:* `winit-software` stretches page pictures by up to 0.4%
 (its scale has 8 fractional bits) and ignores `transform-rotation`: neither is
 the app's doing.
+**Resize handles** (2026-12-28 — **Phase 13 complete**). `resize_handles.rs`
+(pure) says where the handles are, which one is under the pointer and what a
+drag gives; Rust draws none of it itself but sends the centres
+(`resize-handles`). A text box has corners plus the middle of any side of at
+least 40 px; it re-wraps while dragged, is never shorter than its text, and a
+box exactly as tall as its text stays so when only its width changes. A stamp
+has corners only and keeps its proportions, opposite corner fixed. The gesture
+is `TextBoxMove` with a `handle`, worked out in `frame`: the view the box's text
+reads upright in, so it is right on a page turned since. `hover-kind` 4–7 are
+the handle cursors. One undo step per drag. Limits: a stamp already in the file,
+or a text box that cannot be rewritten here, has no handles; a text box has no
+way yet to be resized from the keyboard. Checked with simulated drags: new and
+saved boxes, turned page, stamps, undo, save.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming

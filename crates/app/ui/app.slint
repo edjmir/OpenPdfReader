@@ -7,7 +7,7 @@ import { Button, CheckBox, LineEdit } from "std-widgets.slint";
 import { PasswordField } from "password_field.slint";
 import { ToolBar, OcrLanguage } from "toolbar.slint";
 import { StatusBar } from "statusbar.slint";
-import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, FormWidget } from "canvas.slint";
+import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, FormWidget } from "canvas.slint";
 import { Sidebar, OutlineRow } from "sidebar.slint";
 import { OrganizerGrid, GridCell } from "organizer.slint";
 import { StampLibrary, StampRow } from "stamp_library.slint";
@@ -21,7 +21,7 @@ export struct SignatureRow {
     kind: int,        // 0 = valid, 1 = warning, 2 = error
 }
 
-export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow }
+export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow }
 
 export component AppWindow inherits Window {
     // File name of the currently open document; empty when none is open.
@@ -259,6 +259,7 @@ export component AppWindow inherits Window {
     // The selected annotation: its outline, whether there is one, and the
     // request to remove it (toolbar button, Edit menu, Delete key).
     in property <[SelectionRect]> annotation-selection: [];
+    in property <[ResizeHandle]> resize-handles: [];
     in property <bool> annotation-selected: false;
     callback annotation-delete-requested();
     // See the matching `ToolBar` properties: what kind is selected, the
@@ -1179,6 +1180,7 @@ export component AppWindow inherits Window {
                         link-preview-y: root.link-preview-y;
                         link-preview-caption: root.link-preview-caption;
                         annotation-selection: root.annotation-selection;
+                        resize-handles: root.resize-handles;
                         free-texts: root.free-texts;
                         placed-stamps: root.placed-stamps;
                         stamp-draft: root.stamp-draft;

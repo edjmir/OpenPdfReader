@@ -14,6 +14,7 @@ mod ocr_languages;
 mod print;
 mod recent;
 mod render_worker;
+mod resize_handles;
 mod search_settings;
 mod signature_stamps;
 mod stamp_geometry;

@@ -30,11 +30,13 @@ use crate::signature_stamps;
 use crate::text_draft::{word_around, TextDraft};
 use crate::text_fonts::{TextFonts, BUILT_IN_FONT_NAME};
 use crate::text_looks::{cleaned, font_name, restyled, CommonLook, LookChange};
+use crate::resize_handles::{handle_at, handles, resized_stamp, resized_text_box, Handle};
 use crate::stamp_geometry::{default_stamp_size, stamp_view_rect};
 use crate::render_worker::{RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
 use crate::{
     AppWindow, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PageSlot, RecentEntry,
     SearchHighlight, SelectionRect, SignatureRow, StampRow, TextEditRect,
+    ResizeHandle,
 };
 
 /// Shared application state. UI-thread only (Poppler objects are
@@ -278,15 +280,21 @@ const MAX_LINK_HISTORY: usize = 50;
 /// still be a click rather than a drag.
 const CLICK_SLOP: f64 = 4.0;
 
-/// A text box or stamp being dragged to a new place.
+/// A text box or stamp being dragged to a new place, or by one of its
+/// handles to a new size.
 struct TextBoxMove {
     /// The page it is on: original index and display position.
     page: usize,
     position: usize,
-    /// Where the press landed and where the box was then, both in the
-    /// page's view space.
+    /// The page rotation the gesture is worked out in: the current view, or
+    /// for resizing a text box the one its text reads upright in.
+    frame: Rotation,
+    /// Where the press landed and where the box was then, both in that
+    /// frame.
     start: (f64, f64),
     origin: pdf_core::PageRect,
+    /// The handle being pulled, seen in that frame; `None` moves the box.
+    handle: Option<Handle>,
     /// The pending annotation being moved — `None` until the pointer has travelled
     /// far enough to call it a drag (a click must not rewrite anything).
     moving: Option<AnnotationTarget>,
@@ -844,6 +852,16 @@ fn refresh_annotation_selection(window: &AppWindow, state: &SharedAppState, cach
     window.set_annotation_kind(kind_index);
     window.set_annotation_palette(ModelRc::from(Rc::new(VecModel::from(swatches))));
     window.set_annotation_color_index(color_index);
+    let resize_handles: Vec<ResizeHandle> = resizable_annotation(&state_ref, &cache_ref)
+        .map(|(rect, corners_only)| handles(rect, corners_only))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, (x, y))| ResizeHandle {
+            x: x as f32,
+            y: y as f32,
+        })
+        .collect();
+    window.set_resize_handles(ModelRc::from(Rc::new(VecModel::from(resize_handles))));
     window.set_annotation_selected(!rects.is_empty());
     window.set_annotation_selection(ModelRc::from(Rc::new(VecModel::from(rects))));
     drop(state_ref);
@@ -896,6 +914,8 @@ fn text_box_move_pressed(window: &AppWindow, state: &SharedAppState, cache: &Sha
             .map(|rect| TextBoxMove {
                 page,
                 position,
+                frame: rotation,
+                handle: None,
                 start: view_point,
                 origin: rotation.apply_to_rect(rect, page_size),
                 moving: None,
@@ -914,16 +934,103 @@ fn text_box_move_pressed(window: &AppWindow, state: &SharedAppState, cache: &Sha
     true
 }
 
-/// Select tool, drag with a text box armed: carry the box along, inside its
-/// page. The first real movement records the undo step (and, for a box
+/// The selected annotation as shown (rectangle in content pixels) when it can
+/// be resized, and whether it only has corner handles: a pending stamp, or a
+/// text box this computer can write.
+fn resizable_annotation(state: &AppState, cache: &ViewCache) -> Option<(pdf_core::PageRect, bool)> {
+    let target = state.selected_annotation()?;
+    let corners_only = match target {
+        AnnotationTarget::PendingStamp(_) => true,
+        _ => {
+            state.free_text_of(target)?;
+            false
+        }
+    };
+    let (page, rects) = state.annotation_rects(target)?;
+    let page_size = state.document()?.page_size(page).ok()?;
+    let placement = cache.layout.placement(state.order_position(page)?);
+    let rect = state.page_rotation(page).apply_to_rect(*rects.first()?, page_size);
+    let scale = cache.scale;
+    let shown = pdf_core::PageRect {
+        x: placement.x + rect.x * scale,
+        y: placement.y + rect.y * scale,
+        width: rect.width * scale,
+        height: rect.height * scale,
+    };
+    Some((shown, corners_only))
+}
+
+/// The resize handle at a viewport point, as seen on screen.
+fn resize_handle_at(window: &AppWindow, state: &AppState, cache: &ViewCache, x: f64, y: f64) -> Option<Handle> {
+    let (rect, corners_only) = resizable_annotation(state, cache)?;
+    let (canvas_width, _) = canvas_size(window);
+    handle_at(rect, corners_only, (x - cache.content_offset(canvas_width), y))
+}
+
+/// A viewport point on the page at `position`, in the page as it looks when
+/// turned by `frame` (rather than by its current rotation).
+fn point_in_frame(
+    window: &AppWindow,
+    state: &AppState,
+    cache: &ViewCache,
+    position: usize,
+    frame: Rotation,
+    x: f64,
+    y: f64,
+) -> Option<(f64, f64)> {
+    let (_, page, point) = text_box_point(window, state, cache, Some(position), x, y)?;
+    let page_size = state.document()?.page_size(page).ok()?;
+    let (x, y) = state.page_rotation(page).unapply_to_point(point, page_size);
+    let point = pdf_core::PageRect { x, y, width: 0.0, height: 0.0 };
+    let point = frame.apply_to_rect(point, page_size);
+    Some((point.x, point.y))
+}
+
+/// Press on a handle of the selected text box or stamp: arm a resize.
+/// `false` when no handle is there.
+fn resize_pressed(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, x: f64, y: f64) -> bool {
+    let armed = {
+        let (state_ref, cache_ref) = (state.borrow(), cache.borrow());
+        resize_handle_at(window, &state_ref, &cache_ref, x, y).and_then(|handle| {
+            let target = state_ref.selected_annotation()?;
+            let (page, rects) = state_ref.annotation_rects(target)?;
+            let page_size = state_ref.document()?.page_size(page).ok()?;
+            let position = state_ref.order_position(page)?;
+            let view = state_ref.page_rotation(page);
+            // Lines run along the text's own direction, wherever the page has
+            // been turned since: work where they run left to right.
+            let frame = state_ref.free_text_of(target).map_or(view, |free_text| free_text.rotation);
+            let start = point_in_frame(window, &state_ref, &cache_ref, position, frame, x, y)?;
+            Some(TextBoxMove {
+                page,
+                position,
+                frame,
+                start,
+                origin: frame.apply_to_rect(*rects.first()?, page_size),
+                handle: Some(handle.seen_after_turning(view.degrees() - frame.degrees())),
+                moving: None,
+            })
+        })
+    };
+    let pressed = armed.is_some();
+    if pressed {
+        cache.borrow_mut().text_box_move = armed;
+    }
+    pressed
+}
+
+/// Select tool, drag with a text box armed: carry the box along, or pull the
+/// handle that was pressed, inside its page. The first real movement records the undo step (and, for a box
 /// already in the file, swaps it for a pending copy).
 fn text_box_move_dragged(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, x: f64, y: f64) -> bool {
-    let (position, page, start, origin, moving) = match cache.borrow().text_box_move.as_ref() {
-        Some(drag) => (drag.position, drag.page, drag.start, drag.origin, drag.moving),
-        None => return false,
-    };
-    let Some((_, _, point)) =
-        text_box_point(window, &state.borrow(), &cache.borrow(), Some(position), x, y)
+    let (position, page, frame, start, origin, handle, moving) =
+        match cache.borrow().text_box_move.as_ref() {
+            Some(drag) => (
+                drag.position, drag.page, drag.frame, drag.start, drag.origin, drag.handle, drag.moving,
+            ),
+            None => return false,
+        };
+    let Some(point) = point_in_frame(window, &state.borrow(), &cache.borrow(), position, frame, x, y)
     else {
         return true;
     };
@@ -954,17 +1061,29 @@ fn text_box_move_dragged(window: &AppWindow, state: &SharedAppState, cache: &Sha
         state_ref
             .document()
             .and_then(|document| document.page_size(page).ok())
-            .map(|page_size| {
-                let rotation = state_ref.page_rotation(page);
-                let in_view = fit_in_view(
-                    pdf_core::PageRect {
-                        x: origin.x + delta.0,
-                        y: origin.y + delta.1,
-                        ..origin
-                    },
-                    rotation.apply_to_size(page_size),
-                );
-                view_rect_to_page(in_view, page_size, rotation)
+            .and_then(|page_size| {
+                let view_size = frame.apply_to_size(page_size);
+                let in_frame = match (handle, target) {
+                    (None, _) => fit_in_view(
+                        pdf_core::PageRect {
+                            x: origin.x + delta.0,
+                            y: origin.y + delta.1,
+                            ..origin
+                        },
+                        view_size,
+                    ),
+                    (Some(handle), AnnotationTarget::PendingFreeText(index)) => {
+                        let free_text = state_ref.pending_free_texts().get(index)?;
+                        let fonts = state_ref.text_fonts();
+                        resized_text_box(origin, handle, delta, view_size, |width| {
+                            fonts
+                                .layout(&free_text.text, &free_text.runs, free_text.font_size, width)
+                                .height()
+                        })?
+                    }
+                    (Some(handle), _) => resized_stamp(origin, handle, delta, view_size),
+                };
+                Some(view_rect_to_page(in_frame, page_size, frame))
             })
     };
     if let Some(rect) = moved {
@@ -1375,6 +1494,8 @@ fn stamp_pressed(window: &AppWindow, state: &SharedAppState, cache: &SharedViewC
             .map(|rect| TextBoxMove {
                 page,
                 position,
+                frame: rotation,
+                handle: None,
                 start: point,
                 origin: rotation.apply_to_rect(rect, page_size),
                 moving: None,
@@ -2438,7 +2559,14 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             text_box_pressed(&window, &state_start, &cache_start, x, y);
             return;
         }
-        if state_start.borrow().tool() == Tool::Stamp {
+        // The handles of what is selected come before anything under them.
+        let tool = state_start.borrow().tool();
+        if matches!(tool, Tool::SelectText | Tool::Stamp)
+            && resize_pressed(&window, &state_start, &cache_start, x, y)
+        {
+            return;
+        }
+        if tool == Tool::Stamp {
             stamp_pressed(&window, &state_start, &cache_start, x, y);
             return;
         }
@@ -3169,6 +3297,13 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     let cache_hover = cache.clone();
     window.on_canvas_hovered(move |x, y| {
         let Some(window) = weak.upgrade() else { return };
+        // The cursor keeps saying what the drag does, wherever it goes.
+        if cache_hover.borrow().text_box_move.is_some() {
+            return;
+        }
+        let handle = resize_handle_at(
+            &window, &state_hover.borrow(), &cache_hover.borrow(), f64::from(x), f64::from(y),
+        );
         let stamping = state_hover.borrow().tool() == Tool::Stamp;
         let target = {
             let state_ref = state_hover.borrow();
@@ -3193,6 +3328,14 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             Some(_) => 1,
             None => 0,
         };
+        if let Some(Handle { x, y }) = handle {
+            hover = match (x, y) {
+                (_, 0) => 6,
+                (0, _) => 7,
+                _ if x == y => 4,
+                _ => 5,
+            };
+        }
         // Our own annotations come first; a link is what is left under the
         // pointer. Resting on one outlines it and, after a moment, previews
         // where it leads.

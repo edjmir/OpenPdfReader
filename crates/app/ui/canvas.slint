@@ -49,6 +49,12 @@ export struct SearchHighlight {
 }
 
 // One rectangle of the text-selection overlay (same content coordinates).
+// The centre of a resize handle, in content coordinates.
+export struct ResizeHandle {
+    x: length,
+    y: length,
+}
+
 export struct SelectionRect {
     x: length,
     y: length,
@@ -187,7 +193,8 @@ export component PageCanvas inherits Rectangle {
     // Search-match overlays, drawn above the page column.
     in property <[SearchHighlight]> highlights: [];
     // Pointer feedback. What the pointer is over with the Select tool
-    // (0 nothing, 1 text markup — clickable, 2 a text box — draggable),
+    // (0 nothing, 1 text markup — clickable, 2 a text box — draggable,
+    // 3 a link, 4 to 7 a resize handle pulling diagonally (4, 5), sideways (6) or vertically (7)),
     // reported by Rust from `hovered`; and what the active tool is set to
     // make, shown as a small badge beside the pointer: `markup-kind`
     // (0 highlight, 1 underline, 2 strike-through) in `markup-color`, or a
@@ -218,6 +225,8 @@ export component PageCanvas inherits Rectangle {
     callback pointer-moved();
     // Outline of the selected annotation (one rect per line fragment).
     in property <[SelectionRect]> annotation-selection: [];
+    // Centres of the handles that resize the selected annotation.
+    in property <[ResizeHandle]> resize-handles: [];
     // Pending text boxes, and the outline of one being dragged out.
     in property <[FreeTextBox]> free-texts: [];
     in property <[SelectionRect]> textbox-outline: [];
@@ -364,7 +373,12 @@ export component PageCanvas inherits Rectangle {
             // the badge below saying how. Text tool: crosshair, to draw a
             // box. Image tool: hand. Stamp tool: a stamp already placed can
             // be dragged, as with the Select tool; elsewhere a crosshair.
-            mouse-cursor: (root.tool == 0 || (root.tool == 4 && root.hover-kind == 2))
+            // On a resize handle: arrows along the way it pulls.
+            mouse-cursor: ((root.tool == 0 || root.tool == 4) && root.hover-kind >= 4)
+                ? (root.hover-kind == 4 ? MouseCursor.nwse-resize
+                    : (root.hover-kind == 5 ? MouseCursor.nesw-resize
+                    : (root.hover-kind == 6 ? MouseCursor.ew-resize : MouseCursor.ns-resize)))
+                : (root.tool == 0 || (root.tool == 4 && root.hover-kind == 2))
                 ? (root.hover-kind == 2
                     ? (self.pressed ? MouseCursor.grabbing : MouseCursor.move)
                     : ((root.hover-kind == 1 || root.hover-kind == 3) ? MouseCursor.pointer : MouseCursor.text))
@@ -543,7 +557,7 @@ export component PageCanvas inherits Rectangle {
         }
 
         // What a click would place, before there is a press.
-        if root.tool == 4 && selection-area.has-hover && !selection-area.pressed && root.hover-kind != 2: Image {
+        if root.tool == 4 && selection-area.has-hover && !selection-area.pressed && root.hover-kind != 2 && root.hover-kind < 4: Image {
             x: selection-area.mouse-x - self.width / 2;
             y: selection-area.mouse-y - self.height / 2;
             width: root.active-stamp-width;
@@ -726,6 +740,17 @@ export component PageCanvas inherits Rectangle {
             border-width: 2px;
             border-color: #4a90d9;
             border-radius: 2px;
+        }
+
+        for h in root.resize-handles: Rectangle {
+            x: flick.content-offset + h.x - 4px;
+            y: h.y - 4px;
+            width: 8px;
+            height: 8px;
+            background: white;
+            border-width: 1.5px;
+            border-color: #4a90d9;
+            border-radius: 1px;
         }
 
         for r in root.image-selection: Rectangle {

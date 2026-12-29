@@ -31,6 +31,8 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Ctrl+U), with the font's own bold and italic. A font without them says so.
 - Words in one text box can differ in font, bold, italic, underline and colour:
   select them while typing and choose.
+- Handles to resize a selected text box, whose words wrap again as you drag, or a
+  signature stamp, which keeps its proportions.
 - Signature stamps (Tools menu): a library for pictures of your signature
   (add, rename, remove), stored only on your computer, and a Stamp tool that
   places one on any page: click, or drag to choose the size. A placed
