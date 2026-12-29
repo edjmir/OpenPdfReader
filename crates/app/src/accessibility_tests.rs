@@ -801,6 +801,19 @@ fn redo_is_there_only_when_something_was_undone() {
 }
 
 #[test]
+fn closing_while_a_text_box_is_typed_asks_first() {
+    let screen = Screen::open(Some("text.pdf"));
+    screen.press("t");
+    screen.press(Key::Return);
+    screen.press(Key::Return);
+    screen.press("a");
+    assert!(!screen.state.borrow().has_unsaved_edits(), "it is still being typed");
+    screen.window.invoke_quit_requested();
+    assert!(screen.window.get_close_prompt());
+    assert_eq!(screen.state.borrow().pending_free_texts()[0].text, "a");
+}
+
+#[test]
 fn the_page_does_not_move_when_the_options_come_and_go() {
     let screen = Screen::open(Some("three-pages.pdf"));
     {

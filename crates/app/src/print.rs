@@ -13,8 +13,8 @@
 //!    already has open, so the file is passed as an fd, never as a path.
 //!
 //! Between the two we materialize what is actually going to print: the
-//! pending edits are baked into a temp PDF with [`pdf_write::save_with_edits`]
-//! — the same writer "Save As…" uses — so **what prints is what is on
+//! pending edits are baked into a temp PDF by [`Output`], which
+//! "Save As…" uses too, so **what prints is what is on
 //! screen**, not what is on disk.
 //!
 //! Page ranges are split by who can answer them. `Ranges` stays with the
@@ -28,18 +28,15 @@
 //! No UI types here: the caller snapshots a [`PrintRequest`] and shows the
 //! outcome.
 
-use std::path::PathBuf;
-
 use crate::error::AppError;
+use crate::outputs::{Output, PrivateFolder};
 
 /// Everything the print job needs, snapshotted before the dialog opens (no
 /// application state may be borrowed across an await).
 pub struct PrintRequest {
-    /// The document to print from; edits are applied to a copy of it.
-    pub source: PathBuf,
-    /// Pending edits, exactly as "Save" would write them. `page_order` is
-    /// overwritten when the dialog asks for a subset.
-    pub edits: pdf_write::Edits,
+    /// The document with its pending changes, exactly as "Save" would write
+    /// it. Cut down to some pages when the dialog asks for them.
+    pub output: Output,
     /// Original page indices in display order — the pending view. Resolves
     /// the display positions below into pages the writer understands.
     pub page_order: Vec<usize>,
@@ -87,28 +84,17 @@ impl PrintRequest {
 ///
 /// The file is **unlinked as soon as it is open**: the portal only ever sees
 /// the descriptor, so the bytes stay reachable for as long as the job needs
-/// them while nothing is left behind on disk — not even if the process dies
-/// mid-print. It lives in the system temp directory, never beside the user's
-/// document.
-fn spool(request: &PrintRequest) -> Result<std::fs::File, AppError> {
-    // Unique per job: two prints can be in flight at once.
-    static JOB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let job = JOB.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let target = std::env::temp_dir().join(format!(
-        "openpdfreader-print-{}-{job}.pdf",
-        std::process::id()
-    ));
-
-    pdf_write::save_with_edits(&request.source, &target, &request.edits)?;
-
-    let file = std::fs::File::open(&target).map_err(|source| {
-        // The written file is unreadable: clean it up, since the unlink
-        // below is what normally takes care of that.
-        let _ = std::fs::remove_file(&target);
-        AppError::Io { path: target.clone(), source }
-    })?;
-    let _ = std::fs::remove_file(&target);
-    Ok(file)
+/// them while nothing is left behind on disk. It lives in a private folder of
+/// the system's temp directory, never beside the user's document.
+pub(crate) fn spool(output: &Output) -> Result<std::fs::File, AppError> {
+    let folder = PrivateFolder::new("print")?;
+    let target = folder.file();
+    output.save(&target)?;
+    // Without qpdf it still prints, as well as the system's filters can.
+    if let Err(error) = pdf_write::flatten_for_printing(&target) {
+        eprintln!("the annotations go to the printer as they are: {error}");
+    }
+    std::fs::File::open(&target).map_err(|source| AppError::Io { path: target, source })
 }
 
 /// Runs the whole print conversation. `preparing` is told when the
@@ -165,12 +151,12 @@ pub async fn print(mut request: PrintRequest, preparing: impl Fn(bool)) -> Resul
         ),
     };
     if !keep.is_empty() {
-        request.edits.page_order = keep;
+        request.output = request.output.only(keep);
     }
 
     preparing(true);
     let title = request.title.clone();
-    let file = crate::background::run(move || spool(&request)).await;
+    let file = crate::background::run(move || spool(&request.output)).await;
     preparing(false);
     let file = file.unwrap_or(Err(AppError::Stopped))?;
     proxy
@@ -213,9 +199,9 @@ mod tests {
     use super::*;
 
     use std::io::Read;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    use crate::app::Document;
+    use crate::app::{AppState, Document};
 
     /// Serializes the tests that touch the temp directory: they count the
     /// spool files left in it, and a spool another test is in the middle of
@@ -234,22 +220,10 @@ mod tests {
     /// A request over the corpus document with no pending edits, the given
     /// page shown, and the given organizer selection.
     fn request(current: usize, selected: Vec<usize>) -> PrintRequest {
+        let mut state = AppState::default();
+        state.set_document(Document::open(&corpus_three_pages()).unwrap());
         PrintRequest {
-            source: corpus_three_pages(),
-            edits: pdf_write::Edits {
-                markups: Vec::new(),
-                free_texts: Vec::new(),
-                stamps: Vec::new(),
-                deleted_annotations: Vec::new(),
-                rotations: Vec::new(),
-                page_order: Vec::new(),
-                merge_with: Vec::new(),
-                ocr_text: Vec::new(),
-                source_password: None,
-                form_values: Vec::new(),
-                text_edits: Vec::new(),
-                image_edits: Vec::new(),
-            },
+            output: Output::of(&state).unwrap(),
             page_order: vec![0, 1, 2],
             current_position: current,
             selected_positions: selected,
@@ -308,7 +282,7 @@ mod tests {
 
         // An empty keep-list means the whole pending view, as the portal's
         // own range handling expects.
-        let file = spool(&request).unwrap();
+        let file = spool(&request.output).unwrap();
         assert_eq!(page_count_of(file), 3);
         assert_eq!(
             spool_files_left(),
@@ -322,10 +296,11 @@ mod tests {
         let _guard = temp_dir_guard();
         let mut request = request(1, Vec::new());
         // What the dialog's "Current page" resolves to at position 1.
-        request.edits.page_order = request.pages_at(&[request.current_position]);
-        assert_eq!(request.edits.page_order, vec![1]);
+        let pages = request.pages_at(&[request.current_position]);
+        assert_eq!(pages, vec![1]);
+        request.output = request.output.only(pages);
 
-        let file = spool(&request).unwrap();
+        let file = spool(&request.output).unwrap();
         assert_eq!(page_count_of(file), 1);
     }
 
@@ -334,9 +309,9 @@ mod tests {
         let _guard = temp_dir_guard();
         let before = spool_files_left();
         let mut request = request(0, Vec::new());
-        request.source = std::env::temp_dir().join("openpdfreader-no-such-source.pdf");
+        request.output.source = std::env::temp_dir().join("openpdfreader-no-such-source.pdf");
 
-        assert!(matches!(spool(&request), Err(AppError::Write(_))));
+        assert!(matches!(spool(&request.output), Err(AppError::Write(_))));
         assert_eq!(spool_files_left(), before);
     }
 }
