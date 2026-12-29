@@ -4,6 +4,8 @@
 // must not end the typing.
 
 import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PopupFrame, ScrollBar } from "controls.slint";
 
 export component FontPicker inherits Rectangle {
     // Every family; the first is the built-in one.
@@ -23,19 +25,16 @@ export component FontPicker inherits Rectangle {
         scroll-event(event) => { return accept; }
     }
 
-    Rectangle {
+    PopupFrame {
         x: min(root.anchor-x, root.width - self.width - 8px);
         y: root.anchor-y;
         width: 320px;
         height: min(420px, root.height - self.y - 8px, root.fonts.length * root.row-height + 12px);
-        background: #383838;
-        border-width: 1px;
-        border-color: #555555;
-        border-radius: 4px;
 
         TouchArea {}
 
         list := ListView {
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
             x: 6px;
             y: 6px;
             width: parent.width - 12px;
@@ -49,9 +48,9 @@ export component FontPicker inherits Rectangle {
 
             for font[index] in root.fonts: Rectangle {
                 height: root.row-height;
-                background: touch.has-hover ? #4b4b4b
-                    : (index == root.current-index ? #2f5f8f : transparent);
-                border-radius: 3px;
+                background: touch.has-hover ? Theme.hover
+                    : (index == root.current-index ? Theme.selected : transparent);
+                border-radius: Theme.radius;
                 accessible-role: button;
                 accessible-label: font;
                 accessible-action-default => { root.chosen(index); }
@@ -64,7 +63,8 @@ export component FontPicker inherits Rectangle {
                     // spell theirs.
                     Text {
                         text: font;
-                        color: #e8e8e8;
+                        color: Theme.text;
+                        font-size: Theme.text-size;
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
@@ -73,7 +73,7 @@ export component FontPicker inherits Rectangle {
                         text: "Abc 123";
                         font-family: font;
                         font-size: 15px;
-                        color: #c8c8c8;
+                        color: Theme.text-secondary;
                         vertical-alignment: center;
                         horizontal-stretch: 0;
                     }
@@ -82,6 +82,13 @@ export component FontPicker inherits Rectangle {
                     clicked => { root.chosen(index); }
                 }
             }
+        }
+        ScrollBar {
+            y: list.y;
+            height: list.height;
+            viewport-y <=> list.viewport-y;
+            viewport-height: list.viewport-height;
+            visible-height: list.visible-height;
         }
     }
 }

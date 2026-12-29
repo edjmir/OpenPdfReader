@@ -4,6 +4,9 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { PageSlot } from "canvas.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { BadgeButton, ScrollBar, Tab, ToolButton } from "controls.slint";
 
 // One row of the contents panel, precomputed by Rust from the PDF outline
 // (flat pre-order list; nesting expressed as depth).
@@ -47,87 +50,38 @@ export component Sidebar inherits Rectangle {
 
     property <bool> show-outline: root.active-tab == 1 && root.outline.length > 0;
     property <bool> show-bookmarks: root.active-tab == 2;
-    property <length> tabs-height: 28px;
+    property <length> tabs-height: 40px;
 
-    background: #333333;
+    background: Theme.panel;
     clip: true;
 
     // Tab bar: Pages, Contents (only when an outline exists), Bookmarks.
     Rectangle {
         y: 0;
         height: root.tabs-height;
-        background: #2b2b2b;
+        background: Theme.panel;
 
+        // All three as icons: their names do not fit side by side.
         HorizontalLayout {
-            padding: 3px;
-            spacing: 3px;
-
-            Rectangle {
-                border-radius: 3px;
-                background: !root.show-outline && !root.show-bookmarks
-                    ? #525252
-                    : (pages-touch.has-hover ? #3f3f3f : transparent);
-
-                pages-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.active-tab = 0; }
-                }
-
-                Text {
-                    width: 100%;
-                    height: 100%;
-                    text: "Pages";
-                    color: #e8e8e8;
-                    font-size: 11px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+            padding: 4px;
+            spacing: 4px;
+            Tab {
+                icon: Icons.files;
+                tip: "Pages";
+                active: !root.show-outline && !root.show-bookmarks;
+                clicked => { root.active-tab = 0; }
             }
-
-            if root.outline.length > 0: Rectangle {
-                border-radius: 3px;
-                background: root.show-outline
-                    ? #525252
-                    : (contents-touch.has-hover ? #3f3f3f : transparent);
-
-                contents-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.active-tab = 1; }
-                }
-
-                Text {
-                    width: 100%;
-                    height: 100%;
-                    text: "Contents";
-                    color: #e8e8e8;
-                    font-size: 11px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+            if root.outline.length > 0: Tab {
+                icon: Icons.list;
+                tip: "Contents";
+                active: root.show-outline;
+                clicked => { root.active-tab = 1; }
             }
-
-            Rectangle {
-                // Star tab: label kept to a glyph so three tabs fit 160px.
-                width: 26px;
-                border-radius: 3px;
-                background: root.show-bookmarks
-                    ? #525252
-                    : (bookmarks-touch.has-hover ? #3f3f3f : transparent);
-
-                bookmarks-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.active-tab = 2; }
-                }
-
-                Text {
-                    width: 100%;
-                    height: 100%;
-                    text: "★";
-                    color: #e8e8e8;
-                    font-size: 11px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+            Tab {
+                icon: Icons.bookmark;
+                tip: "Bookmarks";
+                active: root.show-bookmarks;
+                clicked => { root.active-tab = 2; }
             }
         }
     }
@@ -138,6 +92,7 @@ export component Sidebar inherits Rectangle {
         height: parent.height - root.tabs-height;
 
         thumbs-flick := ScrollView {
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
             visible: !root.show-outline && !root.show-bookmarks;
             // No drag-panning here: dragging a thumbnail *reorders* it
             // (the wheel and the scrollbar still scroll).
@@ -159,7 +114,7 @@ export component Sidebar inherits Rectangle {
                         x: (parent.width - self.width) / 2;
                         width: slot.width;
                         height: slot.height;
-                        background: white;
+                        background: Theme.page;
 
                         Image {
                             source: slot.image;
@@ -174,7 +129,7 @@ export component Sidebar inherits Rectangle {
                             height: 100%;
                             background: transparent;
                             border-width: index + 1 == root.current-page ? 2px : 1px;
-                            border-color: index + 1 == root.current-page ? #4a90d9 : #202020;
+                            border-color: index + 1 == root.current-page ? Theme.accent : Theme.divider;
                         }
 
                         // Page number badge, bottom-right.
@@ -183,15 +138,15 @@ export component Sidebar inherits Rectangle {
                             y: parent.height - self.height - 4px;
                             width: badge.preferred-width + 8px;
                             height: badge.preferred-height + 4px;
-                            background: #000000aa;
+                            background: Theme.badge;
                             border-radius: 3px;
 
                             badge := Text {
                                 x: 4px;
                                 y: 2px;
                                 text: index + 1;
-                                color: white;
-                                font-size: 11px;
+                                color: Theme.on-badge;
+                                font-size: Theme.small-text-size;
                             }
                         }
 
@@ -237,30 +192,15 @@ export component Sidebar inherits Rectangle {
                         // Delete button, revealed on hover (top-right;
                         // hidden on the last remaining page). Being on
                         // top, its click never reaches the drag area.
-                        delete-touch := TouchArea {
-                            x: parent.width - 22px;
+                        delete-button := BadgeButton {
+                            x: parent.width - 26px;
                             y: 2px;
-                            width: 20px;
-                            height: 20px;
+                            icon: Icons.x;
+                            tip: "Delete page";
+                            focusable: false;
                             visible: (touch.has-hover || self.has-hover)
                                 && root.thumbnails.length > 1;
-                            mouse-cursor: pointer;
                             clicked => { root.page-deleted(index); }
-
-                            Rectangle {
-                                background: #000000aa;
-                                border-radius: 3px;
-
-                                Text {
-                                    width: 100%;
-                                    height: 100%;
-                                    text: "✕";
-                                    color: delete-touch.has-hover ? #ff8a8a : #e0e0e0;
-                                    font-size: 11px;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
                         }
                     }
                 }
@@ -271,11 +211,12 @@ export component Sidebar inherits Rectangle {
                 y: root.drop-indicator-y - 1px;
                 height: 3px;
                 width: 100%;
-                background: #4a90d9;
+                background: Theme.accent;
             }
         }
 
         outline-flick := ScrollView {
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
             visible: root.show-outline;
 
             VerticalLayout {
@@ -285,7 +226,7 @@ export component Sidebar inherits Rectangle {
                 for row[index] in root.outline: Rectangle {
                     height: 24px;
                     border-radius: 3px;
-                    background: row-touch.has-hover ? #4a4a4a : transparent;
+                    background: row-touch.has-hover ? Theme.hover : transparent;
 
                     row-touch := TouchArea {
                         clicked => { root.outline-clicked(index); }
@@ -298,8 +239,8 @@ export component Sidebar inherits Rectangle {
                         vertical-alignment: center;
                         text: row.title;
                         // Entries without an in-document target are muted.
-                        color: row.has-page ? #e8e8e8 : #909090;
-                        font-size: 12px;
+                        color: row.has-page ? Theme.text : Theme.text-secondary;
+                        font-size: Theme.small-text-size;
                         overflow: elide;
                     }
                 }
@@ -307,6 +248,7 @@ export component Sidebar inherits Rectangle {
         }
 
         bookmarks-flick := ScrollView {
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
             visible: root.show-bookmarks;
 
             VerticalLayout {
@@ -316,7 +258,7 @@ export component Sidebar inherits Rectangle {
                 for page[index] in root.bookmarks: Rectangle {
                     height: 26px;
                     border-radius: 3px;
-                    background: bookmark-touch.has-hover ? #4a4a4a : transparent;
+                    background: bookmark-touch.has-hover ? Theme.hover : transparent;
 
                     bookmark-touch := TouchArea {
                         clicked => { root.bookmark-clicked(page); }
@@ -328,29 +270,22 @@ export component Sidebar inherits Rectangle {
                         height: 100%;
                         vertical-alignment: center;
                         text: "Page " + (page + 1);
-                        color: #e8e8e8;
-                        font-size: 12px;
+                        color: Theme.text;
+                        font-size: Theme.small-text-size;
                         overflow: elide;
                     }
 
                     // Remove button, revealed on row hover. Being on top,
                     // its click does not bubble into the row's jump.
-                    remove-touch := TouchArea {
-                        x: parent.width - 24px;
-                        width: 20px;
+                    ToolButton {
+                        x: parent.width - self.width;
+                        width: 26px;
                         height: 100%;
+                        icon: Icons.x;
+                        tip: "Remove bookmark";
+                        focusable: false;
                         visible: bookmark-touch.has-hover || self.has-hover;
                         clicked => { root.bookmark-removed(page); }
-
-                        Text {
-                            width: 100%;
-                            height: 100%;
-                            text: "✕";
-                            color: remove-touch.has-hover ? #ff8a8a : #a0a0a0;
-                            font-size: 11px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
                     }
                 }
             }
@@ -360,10 +295,31 @@ export component Sidebar inherits Rectangle {
             x: 10px;
             y: 12px;
             width: parent.width - 20px;
-            text: "No bookmarks yet.\n\nCtrl+D (or ☆ in the toolbar) bookmarks the current page.";
-            color: #a8a8a8;
-            font-size: 11px;
+            text: "No bookmarks yet.\n\nCtrl+D bookmarks the current page.";
+            color: Theme.text-secondary;
+            font-size: Theme.small-text-size;
             wrap: word-wrap;
+        }
+
+        ScrollBar {
+            viewport-y <=> thumbs-flick.viewport-y;
+            viewport-height: thumbs-flick.viewport-height;
+            visible-height: thumbs-flick.visible-height;
+            visible: thumbs-flick.visible && self.viewport-height > self.visible-height;
+        }
+
+        ScrollBar {
+            viewport-y <=> outline-flick.viewport-y;
+            viewport-height: outline-flick.viewport-height;
+            visible-height: outline-flick.visible-height;
+            visible: outline-flick.visible && self.viewport-height > self.visible-height;
+        }
+
+        ScrollBar {
+            viewport-y <=> bookmarks-flick.viewport-y;
+            viewport-height: bookmarks-flick.viewport-height;
+            visible-height: bookmarks-flick.visible-height;
+            visible: bookmarks-flick.visible && self.viewport-height > self.visible-height;
         }
     }
 }

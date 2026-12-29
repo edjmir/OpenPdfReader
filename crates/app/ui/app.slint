@@ -3,8 +3,10 @@
 // dialog, lazy rendering, zoom/layout math) lives in Rust; this file only
 // declares structure, style and the callbacks Rust wires up.
 
-import { Button, CheckBox, LineEdit } from "std-widgets.slint";
-import { PasswordField } from "password_field.slint";
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { CheckBox, Dialog, DialogText, Field, Icon, PaletteColor, PushButton } from "controls.slint";
 import { ToolBar, OcrLanguage } from "toolbar.slint";
 import { StatusBar } from "statusbar.slint";
 import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, FormWidget } from "canvas.slint";
@@ -21,7 +23,7 @@ export struct SignatureRow {
     kind: int,        // 0 = valid, 1 = warning, 2 = error
 }
 
-export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow }
+export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow, PaletteColor }
 
 export component AppWindow inherits Window {
     // File name of the currently open document; empty when none is open.
@@ -76,7 +78,7 @@ export component AppWindow inherits Window {
     // (0 highlight, 1 underline, 2 strike-through), that kind's palette and
     // which entry new markups use — see `markup_settings.rs`.
     in property <int> markup-kind: 0;
-    in property <[color]> markup-palette: [];
+    in property <[PaletteColor]> markup-palette: [];
     in property <int> markup-color-index: 0;
     in property <bool> selection-active;
     // Whether the pending page order differs from the document's (enables
@@ -118,6 +120,17 @@ export component AppWindow inherits Window {
     // swaps its buttons) — with no focused element, plain keys go nowhere.
     public function focus-document() {
         key-handler.focus();
+    }
+    // The theme in use, one flag per entry of the View menu. Rust sets all
+    // three after each choice (a menu entry flips its own when clicked).
+    in-out property <bool> theme-system: true;
+    in-out property <bool> theme-light: false;
+    in-out property <bool> theme-dark: false;
+    // 0 the system's, 1 light, 2 dark.
+    callback theme-selected(int);
+    public function apply-theme(theme: int) {
+        Palette.color-scheme = theme == 1 ? ColorScheme.light
+            : (theme == 2 ? ColorScheme.dark : ColorScheme.unknown);
     }
     // Whether anything is pending that "Save" would write (any edit kind).
     in property <bool> has-unsaved-edits: false;
@@ -253,8 +266,8 @@ export component AppWindow inherits Window {
     in property <bool> can-go-forward: false;
     callback go-back-requested();
     callback go-forward-requested();
-    in property <color> markup-color: #ffe600;
-    in property <color> text-tool-color: black;
+    in property <color> markup-color;
+    in property <color> text-tool-color;
     callback canvas-hovered(length, length);
     // The selected annotation: its outline, whether there is one, and the
     // request to remove it (toolbar button, Edit menu, Delete key).
@@ -266,7 +279,7 @@ export component AppWindow inherits Window {
     // palette to recolour markup with, and the re-edit request (toolbar
     // button or a double click on the page).
     in property <int> annotation-kind: 0;
-    in property <[color]> annotation-palette: [];
+    in property <[PaletteColor]> annotation-palette: [];
     in property <int> annotation-color-index: -1;
     callback annotation-color-selected(int);
     callback annotation-edit-requested();
@@ -297,7 +310,7 @@ export component AppWindow inherits Window {
     callback textbox-offset-at(length, length) -> int;
     callback textbox-word-at(length, length) -> TextSpan;
     in property <string> textbox-size-label: "12";
-    in property <[color]> textbox-palette: [];
+    in property <[PaletteColor]> textbox-palette: [];
     in property <int> textbox-color-index: 0;
     callback textbox-size-step(int);
     in property <bool> textbox-bold-active: false;
@@ -425,6 +438,8 @@ export component AppWindow inherits Window {
     title: root.document-name == ""
         ? "OpenPdfReader"
         : root.document-name + " — OpenPdfReader";
+    // Shows behind the menu bar, which draws none of its own.
+    background: Theme.chrome;
     preferred-width: 1024px;
     preferred-height: 768px;
     forward-focus: key-handler;
@@ -763,6 +778,28 @@ export component AppWindow inherits Window {
                 shortcut: @keys(F5);
                 enabled: root.menu-ready;
                 activated => { root.presentation-toggle-requested(); }
+            }
+            MenuSeparator {}
+            Menu {
+                title: "Theme";
+                MenuItem {
+                    title: "Same as the system";
+                    checkable: true;
+                    checked <=> root.theme-system;
+                    activated => { root.theme-selected(0); }
+                }
+                MenuItem {
+                    title: "Light";
+                    checkable: true;
+                    checked <=> root.theme-light;
+                    activated => { root.theme-selected(1); }
+                }
+                MenuItem {
+                    title: "Dark";
+                    checkable: true;
+                    checked <=> root.theme-dark;
+                    activated => { root.theme-selected(2); }
+                }
             }
         }
 
@@ -1271,7 +1308,7 @@ export component AppWindow inherits Window {
         if root.presentation: Rectangle {
             width: 100%;
             height: 100%;
-            background: black;
+            background: Theme.presentation;
 
             Image {
                 width: 100%;
@@ -1281,67 +1318,42 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Password prompt: a modal for encrypted documents, above everything.
-        if root.password-prompt: Rectangle {
-            width: 100%;
-            height: 100%;
-            background: #000000aa;
+        // Asks for the password of an encrypted document. Above everything:
+        // nothing else may be used until it is answered or cancelled.
+        if root.password-prompt: Dialog {
+            icon: Icons.lock;
+            title: "Password required";
+            panel-width: 420px;
 
-            // Swallow clicks on the dimmed backdrop.
-            TouchArea {}
-
-            Rectangle {
-                width: min(420px, root.width - 40px);
-                height: layout.preferred-height;
-                background: #2f2f2f;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: #555555;
-
-                layout := VerticalLayout {
-                    padding: 20px;
-                    spacing: 12px;
-
-                    Text {
-                        text: "🔒 Password required";
-                        color: #f0f0f0;
-                        font-size: 15px;
+            VerticalLayout {
+                spacing: 12px;
+                DialogText {
+                    text: root.password-prompt-name;
+                    tone: 1;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+                password-input := Field {
+                    password: true;
+                    placeholder: "Enter password";
+                    init => { self.take-focus(); }
+                    accepted => { root.password-submitted(self.text); }
+                }
+                if root.password-error: DialogText {
+                    text: "Incorrect password. Try again.";
+                    tone: 2;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    PushButton {
+                        text: "Cancel";
+                        clicked => { root.password-cancelled(); }
                     }
-
-                    Text {
-                        text: root.password-prompt-name;
-                        color: #b0b0b0;
-                        font-size: 12px;
-                        overflow: elide;
-                    }
-
-                    password-input := PasswordField {
-                        placeholder: "Enter password";
-                        // Auto-focus when the modal appears.
-                        init => { self.take-focus(); }
-                        accepted => { root.password-submitted(self.text); }
-                    }
-
-                    if root.password-error: Text {
-                        text: "Incorrect password — try again.";
-                        color: #ff8a8a;
-                        font-size: 12px;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
-
-                        Button {
-                            text: "Cancel";
-                            clicked => { root.password-cancelled(); }
-                        }
-
-                        Button {
-                            text: "Unlock";
-                            primary: true;
-                            clicked => { root.password-submitted(password-input.text); }
-                        }
+                    PushButton {
+                        text: "Unlock";
+                        primary: true;
+                        clicked => { root.password-submitted(password-input.text); }
                     }
                 }
             }
@@ -1350,56 +1362,31 @@ export component AppWindow inherits Window {
         // "Replace image…" confirmation: names the picture and, when the
         // same object is drawn on several pages, warns that all of them
         // change. Confirming opens the file picker.
-        if root.image-prompt: Rectangle {
-            width: 100%;
-            height: 100%;
-            background: #000000aa;
+        if root.image-prompt: Dialog {
+            icon: Icons.image-up;
+            title: "Replace image";
+            panel-width: 460px;
 
-            TouchArea {}
-
-            Rectangle {
-                width: min(460px, root.width - 40px);
-                height: image-layout.preferred-height;
-                background: #2f2f2f;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: #555555;
-
-                image-layout := VerticalLayout {
-                    padding: 20px;
-                    spacing: 12px;
-
-                    Text {
-                        text: "🖼  Replace image";
-                        color: #f0f0f0;
-                        font-size: 15px;
+            VerticalLayout {
+                spacing: 12px;
+                DialogText {
+                    text: root.image-prompt-detail;
+                }
+                if root.image-prompt-warning != "": DialogText {
+                    text: root.image-prompt-warning;
+                    tone: 3;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    PushButton {
+                        text: "Cancel";
+                        clicked => { root.image-replace-cancelled(); }
                     }
-                    Text {
-                        text: root.image-prompt-detail;
-                        color: #c8c8c8;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-                    if root.image-prompt-warning != "": Text {
-                        text: root.image-prompt-warning;
-                        color: #ffcc66;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
-
-                        Button {
-                            text: "Cancel";
-                            clicked => { root.image-replace-cancelled(); }
-                        }
-                        Button {
-                            text: "Choose image…";
-                            primary: true;
-                            clicked => { root.image-replace-confirmed(); }
-                        }
+                    PushButton {
+                        text: "Choose image…";
+                        primary: true;
+                        clicked => { root.image-replace-confirmed(); }
                     }
                 }
             }
@@ -1408,81 +1395,49 @@ export component AppWindow inherits Window {
         // "Edit text…" prompt: shows the selected run and an editable copy.
         // Rust seeds `edit-text-replacement` from the selection when opening
         // and reads it on submit (validating the run is replaceable).
-        if root.edit-text-prompt: Rectangle {
-            width: 100%;
-            height: 100%;
-            background: #000000aa;
+        if root.edit-text-prompt: Dialog {
+            icon: Icons.pen-line;
+            title: "Replace text";
+            panel-width: 480px;
 
-            TouchArea {}
-
-            Rectangle {
-                width: min(480px, root.width - 40px);
-                height: edit-text-layout.preferred-height;
-                background: #2f2f2f;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: #555555;
-
-                edit-text-layout := VerticalLayout {
-                    padding: 20px;
-                    spacing: 12px;
-
-                    Text {
-                        text: "✏️  Replace text";
-                        color: #f0f0f0;
-                        font-size: 15px;
+            VerticalLayout {
+                spacing: 12px;
+                DialogText {
+                    text: "Original";
+                    tone: 1;
+                }
+                DialogText {
+                    text: root.edit-text-original;
+                }
+                DialogText {
+                    text: "Replacement";
+                    tone: 1;
+                }
+                Field {
+                    label: "Replacement";
+                    text <=> root.edit-text-replacement;
+                    init => { self.take-focus(); }
+                    accepted => { root.edit-text-submitted(); }
+                }
+                if root.edit-text-error != "": DialogText {
+                    text: root.edit-text-error;
+                    tone: 2;
+                }
+                if root.edit-text-fallback-warning: DialogText {
+                    text: "The original font can't display some of those characters. The matching font installed on your system will be embedded for the new text — or a standard one (Helvetica/Times/Courier) if none matches — so its look may differ slightly.";
+                    tone: 3;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    PushButton {
+                        text: "Cancel";
+                        clicked => { root.edit-text-cancelled(); }
                     }
-
-                    Text {
-                        text: "Original";
-                        color: #909090;
-                        font-size: 11px;
-                    }
-                    Text {
-                        text: root.edit-text-original;
-                        color: #c8c8c8;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                    }
-
-                    Text {
-                        text: "Replacement";
-                        color: #909090;
-                        font-size: 11px;
-                    }
-                    edit-text-input := LineEdit {
-                        text <=> root.edit-text-replacement;
-                        init => { self.focus(); }
-                        accepted => { root.edit-text-submitted(); }
-                    }
-
-                    if root.edit-text-error != "": Text {
-                        text: root.edit-text-error;
-                        color: #ff8a8a;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-
-                    if root.edit-text-fallback-warning: Text {
-                        text: "⚠ The original font can't display some of those characters. The matching font installed on your system will be embedded for the new text — or a standard one (Helvetica/Times/Courier) if none matches — so its look may differ slightly.";
-                        color: #ffcc66;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
-
-                        Button {
-                            text: "Cancel";
-                            clicked => { root.edit-text-cancelled(); }
-                        }
-                        Button {
-                            text: root.edit-text-fallback-warning ? "Replace anyway" : "Replace";
-                            primary: true;
-                            clicked => { root.edit-text-submitted(); }
-                        }
+                    PushButton {
+                        text: root.edit-text-fallback-warning ? "Replace anyway" : "Replace";
+                        primary: true;
+                        clicked => { root.edit-text-submitted(); }
                     }
                 }
             }
@@ -1491,118 +1446,84 @@ export component AppWindow inherits Window {
         // Protect prompt: an open password (optional) plus permission
         // toggles; a permissions password appears when anything is
         // restricted. Rust reads the bound properties and validates.
-        if root.encrypt-prompt: Rectangle {
-            width: 100%;
-            height: 100%;
-            background: #000000aa;
+        if root.encrypt-prompt: Dialog {
+            icon: Icons.lock;
+            title: "Protect document";
+            panel-width: 440px;
 
-            TouchArea {}
-
-            enc-panel := Rectangle {
+            protect := VerticalLayout {
                 // True while at least one capability is being restricted.
-                property <bool> restricting: !(root.encrypt-allow-print
-                    && root.encrypt-allow-copy
-                    && root.encrypt-allow-modify
-                    && root.encrypt-allow-annotate);
-
-                width: min(440px, root.width - 40px);
-                height: enc-layout.preferred-height;
-                background: #2f2f2f;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: #555555;
-
-                enc-layout := VerticalLayout {
-                    padding: 20px;
-                    spacing: 10px;
-
-                    Text {
-                        text: "🔒 Protect document";
-                        color: #f0f0f0;
-                        font-size: 15px;
+                property <bool> restricting: !(root.encrypt-allow-print && root.encrypt-allow-copy
+                    && root.encrypt-allow-modify && root.encrypt-allow-annotate);
+                spacing: 12px;
+                DialogText {
+                    text: "Password to open (leave empty to allow opening without one):";
+                    tone: 1;
+                }
+                Field {
+                    password: true;
+                    placeholder: "Open password";
+                    text <=> root.encrypt-open-password;
+                    init => { self.take-focus(); }
+                    accepted => { root.encrypt-submitted(); }
+                }
+                Field {
+                    password: true;
+                    placeholder: "Confirm open password";
+                    text <=> root.encrypt-open-confirm;
+                    accepted => { root.encrypt-submitted(); }
+                }
+                DialogText {
+                    text: "Permissions";
+                    tone: 1;
+                }
+                CheckBox {
+                    text: "Allow printing";
+                    checked <=> root.encrypt-allow-print;
+                }
+                CheckBox {
+                    text: "Allow copying text";
+                    checked <=> root.encrypt-allow-copy;
+                }
+                CheckBox {
+                    text: "Allow modifying";
+                    checked <=> root.encrypt-allow-modify;
+                }
+                CheckBox {
+                    text: "Allow commenting and forms";
+                    checked <=> root.encrypt-allow-annotate;
+                }
+                if protect.restricting: DialogText {
+                    text: "Permissions password (required to enforce the restrictions, and different from the open password):";
+                    tone: 1;
+                }
+                if protect.restricting: Field {
+                    password: true;
+                    placeholder: "Permissions password";
+                    text <=> root.encrypt-owner-password;
+                    accepted => { root.encrypt-submitted(); }
+                }
+                if protect.restricting: Field {
+                    password: true;
+                    placeholder: "Confirm permissions password";
+                    text <=> root.encrypt-owner-confirm;
+                    accepted => { root.encrypt-submitted(); }
+                }
+                if root.encrypt-error != "": DialogText {
+                    text: root.encrypt-error;
+                    tone: 2;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    PushButton {
+                        text: "Cancel";
+                        clicked => { root.encrypt-cancelled(); }
                     }
-
-                    Text {
-                        text: "Password to open (leave empty to allow opening without one):";
-                        color: #b0b0b0;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-
-                    enc-password := PasswordField {
-                        placeholder: "Open password";
-                        text <=> root.encrypt-open-password;
-                        init => { self.take-focus(); }
-                        accepted => { root.encrypt-submitted(); }
-                    }
-
-                    enc-confirm := PasswordField {
-                        placeholder: "Confirm open password";
-                        text <=> root.encrypt-open-confirm;
-                        accepted => { root.encrypt-submitted(); }
-                    }
-
-                    Text {
-                        text: "Permissions";
-                        color: #d0d0d0;
-                        font-size: 12px;
-                    }
-
-                    CheckBox {
-                        text: "Allow printing";
-                        checked <=> root.encrypt-allow-print;
-                    }
-                    CheckBox {
-                        text: "Allow copying text";
-                        checked <=> root.encrypt-allow-copy;
-                    }
-                    CheckBox {
-                        text: "Allow modifying";
-                        checked <=> root.encrypt-allow-modify;
-                    }
-                    CheckBox {
-                        text: "Allow commenting and forms";
-                        checked <=> root.encrypt-allow-annotate;
-                    }
-
-                    if enc-panel.restricting: Text {
-                        text: "Permissions password (required to enforce the restrictions, and different from the open password):";
-                        color: #b0b0b0;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-                    if enc-panel.restricting: PasswordField {
-                        placeholder: "Permissions password";
-                        text <=> root.encrypt-owner-password;
-                        accepted => { root.encrypt-submitted(); }
-                    }
-                    if enc-panel.restricting: PasswordField {
-                        placeholder: "Confirm permissions password";
-                        text <=> root.encrypt-owner-confirm;
-                        accepted => { root.encrypt-submitted(); }
-                    }
-
-                    if root.encrypt-error != "": Text {
-                        text: root.encrypt-error;
-                        color: #ff8a8a;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
-
-                        Button {
-                            text: "Cancel";
-                            clicked => { root.encrypt-cancelled(); }
-                        }
-
-                        Button {
-                            text: "Protect…";
-                            primary: true;
-                            clicked => { root.encrypt-submitted(); }
-                        }
+                    PushButton {
+                        text: "Protect…";
+                        primary: true;
+                        clicked => { root.encrypt-submitted(); }
                     }
                 }
             }
@@ -1610,70 +1531,54 @@ export component AppWindow inherits Window {
 
         // Signatures panel: a read-only list of the document's digital
         // signatures and their validation results.
-        if root.signatures-prompt: Rectangle {
-            width: 100%;
-            height: 100%;
-            background: #000000aa;
+        if root.signatures-prompt: Dialog {
+            icon: Icons.badge-check;
+            title: "Digital signatures";
+            panel-width: 520px;
 
-            TouchArea {}
+            VerticalLayout {
+                spacing: 12px;
+                for signature in root.signatures: Rectangle {
+                    background: Theme.chrome;
+                    border-radius: Theme.radius;
 
-            Rectangle {
-                width: min(520px, root.width - 40px);
-                height: min(sig-layout.preferred-height, root.height - 40px);
-                background: #2f2f2f;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: #555555;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
 
-                sig-layout := VerticalLayout {
-                    padding: 20px;
-                    spacing: 12px;
-
-                    Text {
-                        text: "🔏 Digital signatures";
-                        color: #f0f0f0;
-                        font-size: 15px;
-                    }
-
-                    for signature in root.signatures: Rectangle {
-                        background: #383838;
-                        border-radius: 6px;
-
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 4px;
-
-                            Text {
-                                text: signature.signer;
-                                color: #f0f0f0;
-                                font-size: 13px;
-                                overflow: elide;
+                        DialogText {
+                            text: signature.signer;
+                            wrap: no-wrap;
+                            overflow: elide;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Icon {
+                                y: 1px;
+                                source: signature.kind == 0 ? Icons.check
+                                    : (signature.kind == 1 ? Icons.triangle-alert : Icons.x);
+                                tint: status.color;
                             }
-
-                            Text {
+                            status := DialogText {
                                 text: signature.status;
-                                color: signature.kind == 0
-                                    ? #8bc34a
-                                    : (signature.kind == 1 ? #ffb300 : #ff8a8a);
-                                font-size: 12px;
-                                wrap: word-wrap;
+                                color: signature.kind == 0 ? Theme.success
+                                    : (signature.kind == 1 ? Theme.warning : Theme.error);
+                                horizontal-stretch: 1;
                             }
-
-                            if signature.detail != "": Text {
-                                text: signature.detail;
-                                color: #a8a8a8;
-                                font-size: 11px;
-                                wrap: word-wrap;
-                            }
+                        }
+                        if signature.detail != "": DialogText {
+                            text: signature.detail;
+                            tone: 1;
+                            font-size: Theme.small-text-size;
                         }
                     }
-
-                    HorizontalLayout {
-                        alignment: end;
-                        Button {
-                            text: "Close";
-                            clicked => { root.signatures-closed(); }
-                        }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    PushButton {
+                        text: "Close";
+                        clicked => { root.signatures-closed(); }
                     }
                 }
             }
@@ -1706,79 +1611,36 @@ export component AppWindow inherits Window {
         }
 
         // Unsaved-changes prompt on close: compact, with all four choices.
-        if root.close-prompt: Rectangle {
-            width: 100%;
-            height: 100%;
-            background: #000000aa;
+        if root.close-prompt: Dialog {
+            icon: Icons.triangle-alert;
+            title: "Unsaved changes";
+            panel-width: 540px;
 
-            TouchArea {}
-
-            Rectangle {
-                width: min(540px, root.width - 40px);
-                height: close-layout.preferred-height;
-                background: #2f2f2f;
-                border-radius: 10px;
-                border-width: 1px;
-                border-color: #565656;
-                drop-shadow-blur: 24px;
-                drop-shadow-color: #00000099;
-
-                close-layout := VerticalLayout {
-                    padding: 22px;
-                    spacing: 18px;
-
-                    HorizontalLayout {
-                        spacing: 14px;
-
-                        Text {
-                            text: "⚠️";
-                            font-size: 26px;
-                            vertical-alignment: center;
-                        }
-
-                        VerticalLayout {
-                            spacing: 4px;
-                            alignment: center;
-
-                            Text {
-                                text: "Unsaved changes";
-                                color: #f2f2f2;
-                                font-size: 16px;
-                                font-weight: 700;
-                            }
-                            Text {
-                                text: "Save your changes before closing the document?";
-                                color: #b4b4b4;
-                                font-size: 13px;
-                                wrap: word-wrap;
-                            }
-                        }
+            VerticalLayout {
+                spacing: 20px;
+                DialogText {
+                    text: "Save your changes before closing the document?";
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    PushButton {
+                        text: "Discard";
+                        clicked => { root.close-discard(); }
                     }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-
-                        Button {
-                            text: "Discard";
-                            clicked => { root.close-discard(); }
-                        }
-
-                        // Push the confirming actions to the right.
-                        Rectangle { horizontal-stretch: 1; }
-
-                        Button {
-                            text: "Cancel";
-                            clicked => { root.close-cancel(); }
-                        }
-                        Button {
-                            text: "Save As…";
-                            clicked => { root.close-save-as(); }
-                        }
-                        Button {
-                            text: "Save";
-                            primary: true;
-                            clicked => { root.close-save(); }
-                        }
+                    // Push the confirming actions to the right.
+                    Rectangle { horizontal-stretch: 1; }
+                    PushButton {
+                        text: "Cancel";
+                        clicked => { root.close-cancel(); }
+                    }
+                    PushButton {
+                        text: "Save As…";
+                        clicked => { root.close-save-as(); }
+                    }
+                    PushButton {
+                        text: "Save";
+                        primary: true;
+                        clicked => { root.close-save(); }
                     }
                 }
             }

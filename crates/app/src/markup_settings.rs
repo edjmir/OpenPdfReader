@@ -53,6 +53,18 @@ pub fn palette(kind: MarkupKind) -> &'static [Rgb; 6] {
     }
 }
 
+/// What a palette colour is called; empty for any other colour.
+pub fn color_name(color: Rgb) -> &'static str {
+    const HIGHLIGHTS: [&str; 6] = ["Yellow", "Green", "Light blue", "Pink", "Orange", "Lilac"];
+    const LINES: [&str; 6] = ["Red", "Green", "Blue", "Black", "Orange", "Purple"];
+    let named = |palette: &[Rgb; 6], names: [&'static str; 6]| {
+        palette.iter().position(|&known| known == color).map(|index| names[index])
+    };
+    named(&HIGHLIGHT_PALETTE, HIGHLIGHTS)
+        .or_else(|| named(&LINE_PALETTE, LINES))
+        .unwrap_or_default()
+}
+
 /// The colour `kind` starts in: yellow highlights, green underlines and red
 /// strike-throughs — the conventions of desktop readers.
 fn default_color(kind: MarkupKind) -> Rgb {

@@ -1,10 +1,12 @@
 // Bottom status bar: one line of contextual feedback (opened file, errors).
 
+import { Theme } from "theme.slint";
+
 export component StatusBar inherits Rectangle {
     in property <string> text;
 
     height: 26px;
-    background: #2b2b2b;
+    background: Theme.chrome;
 
     HorizontalLayout {
         padding-left: 10px;
@@ -12,7 +14,8 @@ export component StatusBar inherits Rectangle {
 
         Text {
             text: root.text;
-            color: #d0d0d0;
+            color: Theme.text;
+            font-size: Theme.small-text-size;
             vertical-alignment: center;
             overflow: elide;
         }

@@ -8,88 +8,14 @@
 //
 // Structure/style only — logic lives in Rust.
 
-import { Button, CheckBox, LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { ActiveColorName, CheckBox, Divider, Field, Icon, PaletteColor, PopupFrame, Swatch, ToolButton } from "controls.slint";
 
 // One installed Tesseract language pack and whether it is selected.
 export struct OcrLanguage {
     code: string,
     selected: bool,
-}
-
-// A thin vertical rule separating groups of controls in a row. The outer
-// Rectangle is what the layout sizes; the inset rule is drawn inside it.
-// One colour of the markup palette. The active one gets a white ring.
-component Swatch inherits Rectangle {
-    in property <color> swatch;
-    in property <bool> active;
-    callback clicked();
-    width: 24px;
-    accessible-role: button;
-    accessible-label: "Markup colour";
-    accessible-action-default => { root.clicked(); }
-    Rectangle {
-        width: 20px;
-        height: 20px;
-        border-radius: 10px;
-        background: root.swatch;
-        border-width: root.active ? 2px : 1px;
-        border-color: root.active ? white : #00000080;
-    }
-    TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-// A small button that does **not** take the keyboard focus when clicked
-// (a std `Button` does). The text-box controls need that: the box being
-// typed commits as soon as its input loses the focus, so a focus-stealing
-// "A+" would close the box instead of enlarging its text.
-component QuietButton inherits Rectangle {
-    in property <string> text;
-    // A switch that is on.
-    in property <bool> active: false;
-    in property <int> font-weight: 400;
-    in property <bool> font-italic: false;
-    in property <bool> underlined: false;
-    callback clicked();
-    width: 36px;
-    border-radius: 4px;
-    background: root.active ? #2f5f8f
-        : (touch.pressed ? #5c5c5c : (touch.has-hover ? #4b4b4b : #3c3c3c));
-    border-width: 1px;
-    border-color: #555555;
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
-    label := Text {
-        width: parent.width - 8px;
-        text: root.text;
-        font-weight: root.font-weight;
-        font-italic: root.font-italic;
-        color: #e8e8e8;
-        overflow: elide;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    if root.underlined: Rectangle {
-        y: root.height / 2 + 8px;
-        width: 9px;
-        height: 1px;
-        background: label.color;
-    }
-    touch := TouchArea {
-        clicked => { root.clicked(); }
-    }
-}
-
-component Divider inherits Rectangle {
-    width: 1px;
-    Rectangle {
-        y: 6px;
-        height: max(parent.height - 12px, 0px);
-        background: #454545;
-    }
 }
 
 export component ToolBar inherits Rectangle {
@@ -128,7 +54,7 @@ export component ToolBar inherits Rectangle {
     // 1 underline, 2 strike-through — `markup_settings::MARKUP_KINDS`),
     // that kind's palette and which entry new markups use.
     in property <int> markup-kind: 0;
-    in property <[color]> markup-palette: [];
+    in property <[PaletteColor]> markup-palette: [];
     in property <int> markup-color-index: 0;
     callback markup-kind-selected(int);
     callback markup-color-selected(int);
@@ -141,7 +67,7 @@ export component ToolBar inherits Rectangle {
     out property <bool> text-controls: !root.organizer
         && (root.tool == 3 || root.textbox-editing
             || (root.tool == 0 && root.annotation-kind == 2));
-    in property <[color]> textbox-palette: [];
+    in property <[PaletteColor]> textbox-palette: [];
     in property <int> textbox-color-index: 0;
     callback textbox-size-step(int);
     in property <string> textbox-font-label;
@@ -162,7 +88,7 @@ export component ToolBar inherits Rectangle {
     // can be resized). `annotation-color-index` is
     // -1 when the markup's current colour is not known or not in the palette.
     in property <int> annotation-kind: 0;
-    in property <[color]> annotation-palette: [];
+    in property <[PaletteColor]> annotation-palette: [];
     in property <int> annotation-color-index: -1;
     callback annotation-color-selected(int);
     callback annotation-edit-clicked();
@@ -263,107 +189,124 @@ export component ToolBar inherits Rectangle {
     }
 
     // The contextual row folds away with no document open.
-    height: root.page-count > 0 ? 88px : 46px;
-    background: #2b2b2b;
+    // Labels that an icon can stand for go when they do not all fit, which
+    // depends on what row 2 carries. (Set, not bound: the labels' widths
+    // feed the window's own layout.)
+    property <bool> compact: true;
+    property <bool> roomy: false;
+    // Row 1 has fewer labels, and gives them up later.
+    property <bool> narrow: false;
+    function fit-labels() {
+        root.compact = root.width
+            < (!root.text-controls ? 1300px : (root.tool == 3 ? 1520px : 1720px));
+        root.roomy = root.width >= 1800px;
+        root.narrow = root.width < 1000px;
+    }
+    init => { root.fit-labels(); }
+    changed width => { root.fit-labels(); }
+    changed text-controls => { root.fit-labels(); }
+    changed tool => { root.fit-labels(); }
+
+    height: root.page-count > 0 ? 88px : 44px;
+    background: Theme.chrome;
 
     VerticalLayout {
-        padding: 5px;
-        spacing: 4px;
+        padding: 6px;
+        spacing: 12px;
 
-        // ── Row 1: navigation, zoom, search. Always the same controls. ──
+        // Row 1: always there, never moves.
         HorizontalLayout {
-            height: 32px;
-            spacing: 5px;
+            height: Theme.control-size;
+            spacing: 4px;
 
-            Button {
-                text: "Open…";
+            ToolButton {
+                icon: Icons.folder-open;
+                text: root.narrow ? "" : "Open…";
+                tip: "Open (Ctrl+O)";
                 clicked => { root.open-clicked(); }
             }
-
             Divider {}
-
-            Button {
-                text: "◀";
+            ToolButton {
+                icon: Icons.chevron-up;
+                tip: "Previous page (Page Up)";
                 enabled: root.current-page > 1;
                 clicked => { root.previous-clicked(); }
             }
-
-            // Page indicator, e.g. "3 / 10"; hidden while nothing is open.
             Text {
                 text: root.page-count > 0 ? root.current-page + " / " + root.page-count : "";
-                color: #d0d0d0;
+                color: Theme.text;
+                font-size: Theme.text-size;
                 vertical-alignment: center;
                 horizontal-alignment: center;
                 min-width: 60px;
             }
-
-            Button {
-                text: "▶";
+            ToolButton {
+                icon: Icons.chevron-down;
+                tip: "Next page (Page Down)";
                 enabled: root.current-page < root.page-count;
                 clicked => { root.next-clicked(); }
             }
-
             Divider {}
-
-            Button {
-                text: "−";
+            ToolButton {
+                icon: Icons.minus;
+                tip: "Zoom out (Ctrl+-)";
                 enabled: root.page-count > 0;
                 clicked => { root.zoom-out-clicked(); }
             }
-
             Text {
-                text: root.page-count > 0 ? root.zoom-percent + "%" : "";
-                color: #d0d0d0;
+                text: root.page-count > 0 ? root.zoom-percent + " %" : "";
+                color: Theme.text;
+                font-size: Theme.text-size;
                 vertical-alignment: center;
                 horizontal-alignment: center;
                 min-width: 48px;
             }
-
-            Button {
-                text: "+";
+            ToolButton {
+                icon: Icons.plus;
+                tip: "Zoom in (Ctrl++)";
                 enabled: root.page-count > 0;
                 clicked => { root.zoom-in-clicked(); }
             }
-
-            Button {
-                text: "Fit page";
+            ToolButton {
+                icon: root.narrow ? Icons.maximize : @image-url("");
+                text: root.narrow ? "" : "Fit page";
+                tip: "Fit page (Ctrl+0)";
                 enabled: root.page-count > 0;
                 clicked => { root.fit-page-clicked(); }
             }
-
-            Button {
-                text: "Fit width";
+            ToolButton {
+                icon: root.narrow ? Icons.move-horizontal : @image-url("");
+                text: root.narrow ? "" : "Fit width";
+                tip: "Fit width (Ctrl+2)";
                 enabled: root.page-count > 0;
                 clicked => { root.fit-width-clicked(); }
             }
-
             Divider {}
-
-            Button {
-                // After following a link: back to where it was clicked.
-                text: "↩ Back";
+            ToolButton {
+                icon: Icons.arrow-left;
+                text: root.narrow ? "" : "Back";
+                tip: "Back to where the link was (Alt+←)";
                 enabled: root.can-go-back;
                 clicked => { root.back-clicked(); }
             }
 
-            // Pushes the search cluster to the far right.
             Rectangle { horizontal-stretch: 1; }
 
-            // Match options. Lit while any is on, since they hide or add
-            // matches without another sign on screen.
+            // Search options: how a query matches. Opening them hands the
+            // focus to the field, so the choice can be followed by typing.
             Rectangle {
                 width: search-options-button.preferred-width;
-                search-options-button := Button {
+                horizontal-stretch: 0;
+                search-options-button := ToolButton {
                     width: parent.width;
-                    height: parent.height;
-                    text: "Aa ▾";
-                    accessible-label: "Search options";
+                    icon: Icons.case-sensitive;
+                    tip: "Search options";
+                    opens-list: true;
+                    toggle: true;
                     enabled: root.page-count > 0;
-                    primary: root.search-match-case || root.search-whole-words
+                    active: root.search-match-case || root.search-whole-words
                         || root.search-ignore-accents;
                     clicked => {
-                        // Closing the popup returns the focus to whoever had
-                        // it: the field, so Enter goes on stepping.
                         search-input.focus();
                         search-options-popup.show();
                     }
@@ -372,14 +315,10 @@ export component ToolBar inherits Rectangle {
                     x: 0;
                     y: parent.height + 4px;
                     close-policy: PopupClosePolicy.close-on-click-outside;
-                    Rectangle {
-                        background: #383838;
-                        border-width: 1px;
-                        border-color: #555555;
-                        border-radius: 4px;
+                    PopupFrame {
                         VerticalLayout {
-                            padding: 10px;
-                            spacing: 6px;
+                            padding: 12px;
+                            spacing: 8px;
                             CheckBox {
                                 text: "Match case";
                                 checked <=> root.search-match-case;
@@ -400,11 +339,11 @@ export component ToolBar inherits Rectangle {
                 }
             }
 
-            search-input := LineEdit {
+            search-input := Field {
                 width: 170px;
-                placeholder-text: "Search (Ctrl+F)";
+                placeholder: "Search (Ctrl+F)";
                 enabled: root.page-count > 0;
-                // Enter / Down: next hit; Shift+Enter / Up: previous one.
+                // Enter and Down step forwards, Shift+Enter and Up backwards.
                 key-pressed(event) => {
                     if (event.text == Key.Return) {
                         root.search-step(!event.modifiers.shift);
@@ -425,354 +364,361 @@ export component ToolBar inherits Rectangle {
                 }
             }
 
-            Button {
-                text: "▲";
+            ToolButton {
+                icon: Icons.chevron-up;
+                tip: "Previous match (Shift+F3)";
                 enabled: root.search-active;
-                clicked => {
-                    root.search-previous-clicked();
-                    // Keep the keyboard on the search: Enter goes on stepping.
-                    search-input.focus();
-                }
+                clicked => { root.search-previous-clicked(); search-input.focus(); }
             }
-
             Text {
                 text: root.search-status;
-                color: #d0d0d0;
+                color: Theme.text;
+                font-size: Theme.text-size;
                 vertical-alignment: center;
                 horizontal-alignment: center;
                 min-width: 60px;
             }
-
-            Button {
-                text: "▼";
+            ToolButton {
+                icon: Icons.chevron-down;
+                tip: "Next match (F3)";
                 enabled: root.search-active;
-                clicked => {
-                    root.search-next-clicked();
-                    search-input.focus();
-                }
+                clicked => { root.search-next-clicked(); search-input.focus(); }
             }
         }
 
-        // ── Row 2: the active mode's tools. ──
+        // Row 2: the tools, and what the active one offers.
         if root.page-count > 0: HorizontalLayout {
-            height: 32px;
-            spacing: 5px;
+            height: Theme.control-size;
+            spacing: 4px;
 
-            // Tool group: the pressed one stays active until changed
-            // (Escape returns to "Select"). Hidden while organizing — the
-            // grid has no page canvas to use them on.
-            // `primary` (not `checkable`) shows which one is active:
-            // assigning to a checkable Button's `checked` drops its binding,
-            // so a radio-style group would keep several buttons lit.
-            if !root.organizer: Button {
-                text: "Select";
-                primary: root.tool == 0;
+            // The tools. In a narrow window only their icons fit.
+            if !root.organizer: ToolButton {
+                icon: Icons.mouse-pointer-2;
+                text: root.compact ? "" : "Select";
+                tip: "Select (V)";
+                toggle: true;
+                active: root.tool == 0;
                 clicked => { root.tool-selected(0); }
             }
-
-            if !root.organizer: Button {
-                text: "Markup";
-                primary: root.tool == 1;
+            if !root.organizer: ToolButton {
+                icon: Icons.highlighter;
+                text: root.compact ? "" : "Markup";
+                tip: "Markup (H, U, K)";
+                toggle: true;
+                active: root.tool == 1;
                 clicked => { root.tool-selected(1); }
             }
-
-            if !root.organizer: Button {
-                text: "Text";
-                primary: root.tool == 3;
+            if !root.organizer: ToolButton {
+                icon: Icons.type;
+                text: root.compact ? "" : "Text";
+                tip: "Text (T)";
+                toggle: true;
+                active: root.tool == 3;
                 clicked => { root.tool-selected(3); }
             }
-
-            if !root.organizer: Button {
-                text: "Image";
-                primary: root.tool == 2;
+            if !root.organizer: ToolButton {
+                icon: Icons.image;
+                text: root.compact ? "" : "Image";
+                tip: "Image (I)";
+                toggle: true;
+                active: root.tool == 2;
                 clicked => { root.tool-selected(2); }
             }
-
-            if !root.organizer: Button {
-                // Places a picture from the signature library.
-                text: "Stamp";
-                primary: root.tool == 4;
+            if !root.organizer: ToolButton {
+                icon: Icons.stamp;
+                text: root.compact ? "" : "Stamp";
+                tip: "Stamp (S)";
+                toggle: true;
+                active: root.tool == 4;
                 clicked => { root.tool-selected(4); }
             }
-
             if !root.organizer: Divider {}
 
-            // Actions of the active tool. With the Markup tool the drag
-            // itself makes the markup, so it shows settings, not actions.
-            if !root.organizer && root.tool == 0: Button {
-                // Turns the text selection into a highlight (Ctrl+H).
-                text: "Highlight selection";
+            // Select: what can be done with the selected text.
+            if !root.organizer && root.tool == 0: ToolButton {
+                icon: Icons.highlighter;
+                text: root.compact ? "" : "Highlight selection";
+                tip: "Highlight selection (Ctrl+H)";
                 enabled: root.selection-active;
                 clicked => { root.highlight-clicked(); }
             }
-
-            if !root.organizer && root.tool == 0: Button {
-                // Replaces the selected text run keeping its place (Ctrl+T).
-                text: "Edit text…";
+            if !root.organizer && root.tool == 0: ToolButton {
+                icon: Icons.pen-line;
+                text: root.compact ? "" : "Edit text…";
+                tip: "Edit the selected text (Ctrl+T)";
                 enabled: root.selection-active;
                 clicked => { root.edit-text-clicked(); }
             }
 
-            // A click on an annotation selects it (Select tool); this and the
-            // Delete key remove it.
-            if !root.organizer && root.tool == 4: Button {
-                // Which signature is placed; opens the library to change it.
-                text: root.active-stamp-name + " ▾";
+            // Stamp: the one in use, and the size of the selected one.
+            if !root.organizer && root.tool == 4: ToolButton {
+                text: root.active-stamp-name;
+                tip: "Choose or manage stamps";
+                opens-list: true;
                 clicked => { root.stamp-library-clicked(); }
             }
-
-            if !root.organizer && (root.tool == 0 || root.tool == 4) && root.annotation-kind == 3: Button {
+            if !root.organizer && (root.tool == 0 || root.tool == 4) && root.annotation-kind == 3: ToolButton {
                 text: "Smaller";
                 clicked => { root.stamp-resize-clicked(-1); }
             }
-
-            if !root.organizer && (root.tool == 0 || root.tool == 4) && root.annotation-kind == 3: Button {
+            if !root.organizer && (root.tool == 0 || root.tool == 4) && root.annotation-kind == 3: ToolButton {
                 text: "Larger";
                 clicked => { root.stamp-resize-clicked(1); }
             }
-
             if !root.organizer && root.tool == 4 && !root.annotation-selected: Text {
                 text: "Click to place it, or drag to choose the size";
-                color: #a0a0a0;
-                font-size: 11px;
+                color: Theme.text-secondary;
+                font-size: Theme.small-text-size;
+                overflow: elide;
+                min-width: 0px;
                 vertical-alignment: center;
             }
 
-            if !root.organizer && (root.tool == 0 || root.tool == 4) && root.annotation-selected: Button {
-                text: "Delete annotation";
+            // The selected annotation.
+            if !root.organizer && (root.tool == 0 || root.tool == 4) && root.annotation-selected: ToolButton {
+                icon: Icons.trash-2;
+                text: root.compact ? "" : "Delete annotation";
+                tip: "Delete annotation (Delete)";
                 clicked => { root.annotation-delete-clicked(); }
             }
-
-            if !root.organizer && root.tool == 0 && root.annotation-kind == 2: Button {
-                // Also a double click on the box. Drag the box to move it.
-                text: "Edit text";
+            if !root.organizer && root.tool == 0 && root.annotation-kind == 2: ToolButton {
+                icon: Icons.pen-line;
+                text: root.compact ? "" : "Edit text";
+                tip: "Edit this text box (double click)";
                 clicked => { root.annotation-edit-clicked(); }
             }
-
-            // Recolour the selected markup.
             for swatch[index] in (!root.organizer && root.tool == 0 && root.annotation-kind == 1) ? root.annotation-palette : []: Swatch {
                 swatch: swatch;
                 active: index == root.annotation-color-index;
                 clicked => { root.annotation-color-selected(index); }
             }
+            if !root.organizer && root.tool == 0 && root.annotation-kind == 1: ActiveColorName {
+                palette: root.annotation-palette;
+                index: root.annotation-color-index;
+            }
 
-            // The Markup tool's settings: what a drag makes, then the colour
-            // it is made in. `primary` (not `checkable`) marks the active
-            // kind, for the same dropped-binding reason as the tool buttons.
-            if !root.organizer && root.tool == 1: Button {
-                text: "Highlight";
-                primary: root.markup-kind == 0;
+            // Markup: what the drag makes, and in which colour.
+            if !root.organizer && root.tool == 1: ToolButton {
+                icon: Icons.highlighter;
+                text: root.compact ? "" : "Highlight";
+                tip: "Highlight (H)";
+                toggle: true;
+                active: root.markup-kind == 0;
                 clicked => { root.markup-kind-selected(0); }
             }
-
-            if !root.organizer && root.tool == 1: Button {
-                text: "Underline";
-                primary: root.markup-kind == 1;
+            if !root.organizer && root.tool == 1: ToolButton {
+                icon: Icons.underline;
+                text: root.compact ? "" : "Underline";
+                tip: "Underline (U)";
+                toggle: true;
+                active: root.markup-kind == 1;
                 clicked => { root.markup-kind-selected(1); }
             }
-
-            if !root.organizer && root.tool == 1: Button {
-                text: "Strike";
-                primary: root.markup-kind == 2;
+            if !root.organizer && root.tool == 1: ToolButton {
+                icon: Icons.strikethrough;
+                text: root.compact ? "" : "Strike";
+                tip: "Strike (K)";
+                toggle: true;
+                active: root.markup-kind == 2;
                 clicked => { root.markup-kind-selected(2); }
             }
-
-            // (`if` and `for` cannot nest on one element, hence the
-            // conditional model.)
             for swatch[index] in (!root.organizer && root.tool == 1) ? root.markup-palette : []: Swatch {
                 swatch: swatch;
                 active: index == root.markup-color-index;
                 clicked => { root.markup-color-selected(index); }
             }
+            if !root.organizer && root.tool == 1: ActiveColorName {
+                palette: root.markup-palette;
+                index: root.markup-color-index;
+            }
 
-            // The text controls: font, size stepper, then the colour.
-            if root.text-controls: font-button := QuietButton {
+            // The text controls take no focus: the box being typed closes
+            // when its input loses it.
+            if root.text-controls: font-button := ToolButton {
                 width: 150px;
-                text: root.textbox-font-label + " ▾";
+                text: root.textbox-font-label;
+                tip: "Font";
+                opens-list: true;
+                focusable: false;
                 clicked => {
                     root.font-picker-requested(
                         self.absolute-position.x, self.absolute-position.y + self.height + 4px);
                 }
             }
-
-            if root.text-controls: QuietButton {
-                width: 28px;
-                text: "B";
-                font-weight: 800;
+            if root.text-controls: ToolButton {
+                icon: Icons.bold;
+                tip: "Bold (Ctrl+B)";
+                toggle: true;
                 active: root.textbox-bold;
-                accessible-label: "Bold";
+                focusable: false;
                 clicked => { root.textbox-style-toggled(0); }
             }
-
-            if root.text-controls: QuietButton {
-                width: 28px;
-                text: "I";
-                font-italic: true;
+            if root.text-controls: ToolButton {
+                icon: Icons.italic;
+                tip: "Italic (Ctrl+I)";
+                toggle: true;
                 active: root.textbox-italic;
-                accessible-label: "Italic";
+                focusable: false;
                 clicked => { root.textbox-style-toggled(1); }
             }
-
-            if root.text-controls: QuietButton {
-                width: 28px;
-                text: "U";
-                underlined: true;
+            if root.text-controls: ToolButton {
+                icon: Icons.underline;
+                tip: "Underline (Ctrl+U)";
+                toggle: true;
                 active: root.textbox-underline;
-                accessible-label: "Underline";
+                focusable: false;
                 clicked => { root.textbox-style-toggled(2); }
             }
-
-            if root.text-controls: QuietButton {
-                text: "A−";
+            if root.text-controls: ToolButton {
+                icon: Icons.a-arrow-down;
+                tip: "Smaller text";
+                focusable: false;
                 clicked => { root.textbox-size-step(-1); }
             }
-
             if root.text-controls: Text {
                 text: root.textbox-size-label + " pt";
-                color: #d0d0d0;
+                color: Theme.text;
+                font-size: Theme.text-size;
                 vertical-alignment: center;
                 horizontal-alignment: center;
                 min-width: 44px;
             }
-
-            if root.text-controls: QuietButton {
-                text: "A+";
+            if root.text-controls: ToolButton {
+                icon: Icons.a-arrow-up;
+                tip: "Larger text";
+                focusable: false;
                 clicked => { root.textbox-size-step(1); }
             }
-
-            for swatch[index] in root.text-controls ? root.textbox-palette : []: Swatch {
+            for swatch[index] in (root.text-controls) ? root.textbox-palette : []: Swatch {
                 swatch: swatch;
                 active: index == root.textbox-color-index;
+                focusable: false;
                 clicked => { root.textbox-color-selected(index); }
             }
-
-            if !root.organizer && root.tool == 3: Text {
-                // The first to give way when the row is too narrow.
+            if root.text-controls: ActiveColorName {
+                palette: root.textbox-palette;
+                index: root.textbox-color-index;
+            }
+            if !root.organizer && root.tool == 3 && root.roomy: Text {
                 text: "Drag a box on the page (or click), then type";
+                color: Theme.text-secondary;
+                font-size: Theme.small-text-size;
                 overflow: elide;
                 min-width: 0px;
-                color: #a0a0a0;
-                font-size: 11px;
                 vertical-alignment: center;
             }
 
-            if !root.organizer && root.tool == 2: Button {
-                // Swaps the picture clicked on the page for another file.
+            // Image: the picked picture.
+            if !root.organizer && root.tool == 2: ToolButton {
+                icon: Icons.image-up;
                 text: "Replace image…";
                 enabled: root.image-selected;
                 clicked => { root.replace-image-clicked(); }
             }
-
-            if !root.organizer && root.tool == 2: Button {
-                // Saves the picked picture to disk, at its own resolution.
+            if !root.organizer && root.tool == 2: ToolButton {
+                icon: Icons.download;
                 text: "Save image…";
                 enabled: root.image-selected;
                 clicked => { root.save-image-clicked(); }
             }
-
             if !root.organizer && root.tool == 2 && !root.image-selected: Text {
                 text: "Click a picture on the page";
-                color: #a0a0a0;
-                font-size: 11px;
+                color: Theme.text-secondary;
+                font-size: Theme.small-text-size;
+                overflow: elide;
+                min-width: 0px;
                 vertical-alignment: center;
             }
 
-            // Contextual actions while organizing: they act on the grid
-            // selection instead of the current page.
+            // Organizer: the selection, and what to do with it.
             if root.organizer: Text {
                 text: root.organizer-selection-count > 0
                     ? root.organizer-selection-count + " selected"
                     : "Select pages";
-                color: #d0d0d0;
+                color: Theme.text;
+                font-size: Theme.text-size;
                 vertical-alignment: center;
+                horizontal-alignment: center;
+                min-width: 0px;
             }
-
-            if root.organizer: Button {
+            if root.organizer: ToolButton {
                 text: "Select all";
+                tip: "Select all pages (Ctrl+A)";
                 clicked => { root.organizer-select-all-clicked(); }
             }
-
-            if root.organizer: Button {
+            if root.organizer: ToolButton {
+                icon: Icons.trash-2;
                 text: "Delete";
+                tip: "Delete the selected pages (Delete)";
                 enabled: root.organizer-selection-count > 0;
                 clicked => { root.organizer-delete-clicked(); }
             }
-
-            if root.organizer: Button {
+            if root.organizer: ToolButton {
+                icon: Icons.file-output;
                 text: "Extract…";
                 enabled: root.organizer-selection-count > 0;
                 clicked => { root.organizer-extract-clicked(); }
             }
 
             Divider {}
-
-            Button {
-                // Rotate a quarter turn counter-clockwise (Ctrl+←): the
-                // current page, or the whole selection while organizing.
-                text: "⟲";
+            ToolButton {
+                icon: Icons.rotate-ccw;
+                tip: "Rotate left (Ctrl+←)";
                 clicked => { root.rotate-counter-clockwise-clicked(); }
             }
-
-            Button {
-                // Rotate a quarter turn clockwise (Ctrl+→).
-                text: "⟳";
+            ToolButton {
+                icon: Icons.rotate-cw;
+                tip: "Rotate right (Ctrl+→)";
                 clicked => { root.rotate-clockwise-clicked(); }
             }
-
-            if !root.organizer: Button {
-                // Bookmark toggle for the current page (Ctrl+D).
-                text: root.bookmarked ? "★" : "☆";
+            if !root.organizer: ToolButton {
+                icon: Icons.bookmark;
+                tip: root.bookmarked ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)";
+                toggle: true;
+                active: root.bookmarked;
                 clicked => { root.bookmark-clicked(); }
             }
-
             Divider {}
-
-            Button {
-                // Takes back the last edit of any kind (Ctrl+Z).
-                text: "Undo";
+            ToolButton {
+                icon: Icons.undo-2;
+                tip: "Undo (Ctrl+Z)";
                 enabled: root.can-undo;
                 clicked => { root.undo-clicked(); }
             }
-
-            Button {
-                // Brings back what Undo took (Ctrl+Y / Ctrl+Shift+Z).
-                text: "Redo";
+            ToolButton {
+                icon: Icons.redo-2;
+                tip: "Redo (Ctrl+Y)";
                 enabled: root.can-redo;
                 clicked => { root.redo-clicked(); }
             }
-
-            Button {
-                // Undoes pending page moves/deletions (view-only edits).
-                text: "Reset pages";
+            ToolButton {
+                icon: Icons.list-restart;
+                text: root.compact || (root.text-controls && !root.roomy) ? "" : "Reset pages";
+                tip: "Reset pages: original order, deleted pages back";
                 enabled: root.reordered;
                 clicked => { root.reset-pages-clicked(); }
             }
 
-            // Scanned page: pick the recognition language(s), then run OCR;
-            // once recognized, show it is staged for saving. Hidden while a
-            // batch runs — it covers these pages anyway.
+            // Text recognition.
             if root.current-image-only && !root.current-ocr-done && !root.ocr-batch-running: Divider {}
-
             if root.current-image-only && !root.current-ocr-done && !root.ocr-batch-running: Rectangle {
                 width: language-button.preferred-width;
-                language-button := Button {
+                horizontal-stretch: 0;
+                language-button := ToolButton {
                     width: parent.width;
-                    height: parent.height;
-                    text: root.ocr-language-spec + " ▾";
+                    text: root.ocr-language-spec;
+                    tip: "Languages to recognize";
+                    opens-list: true;
                     clicked => { language-popup.show(); }
                 }
                 language-popup := PopupWindow {
                     x: 0;
                     y: parent.height + 4px;
                     close-policy: PopupClosePolicy.close-on-click-outside;
-                    Rectangle {
-                        background: #383838;
-                        border-width: 1px;
-                        border-color: #555555;
-                        border-radius: 4px;
+                    PopupFrame {
                         VerticalLayout {
-                            padding: 10px;
-                            spacing: 6px;
+                            padding: 12px;
+                            spacing: 8px;
                             for language in root.ocr-languages: CheckBox {
                                 text: language.code;
                                 checked: language.selected;
@@ -780,58 +726,63 @@ export component ToolBar inherits Rectangle {
                             }
                             if root.ocr-languages.length == 0: Text {
                                 text: "No language packs found";
-                                color: #d0d0d0;
+                                color: Theme.text;
+                                font-size: Theme.text-size;
                             }
                         }
                     }
                 }
             }
-
-            if root.current-image-only && !root.current-ocr-done && !root.ocr-batch-running: Button {
+            if root.current-image-only && !root.current-ocr-done && !root.ocr-batch-running: ToolButton {
+                icon: Icons.scan-text;
                 text: "OCR";
+                tip: "Recognize the text on this page";
                 clicked => { root.ocr-clicked(); }
             }
-
+            if root.current-image-only && root.current-ocr-done: Icon {
+                y: (parent.height - self.height) / 2;
+                source: Icons.check;
+                tint: Theme.success;
+            }
             if root.current-image-only && root.current-ocr-done: Text {
-                text: "OCR ✓";
-                color: #8bc34a;
-                font-size: 11px;
+                text: "Text recognized";
+                color: Theme.success;
+                font-size: Theme.small-text-size;
                 vertical-alignment: center;
             }
-
-            // Whole-document OCR: every page still lacking a text layer.
-            if root.has-ocr-candidates && !root.ocr-batch-running: Button {
+            if root.has-ocr-candidates && !root.ocr-batch-running: ToolButton {
+                icon: Icons.scan-text;
                 text: "OCR all";
+                tip: "Recognize the text on every scanned page";
                 clicked => { root.ocr-batch-clicked(); }
             }
-
             if root.ocr-batch-running: Text {
                 text: "OCR " + root.ocr-batch-progress;
-                color: #d0d0d0;
+                color: Theme.text;
+                font-size: Theme.text-size;
                 vertical-alignment: center;
+                horizontal-alignment: center;
+                min-width: 0px;
             }
-
-            if root.ocr-batch-running: Button {
+            if root.ocr-batch-running: ToolButton {
                 text: "Cancel";
                 clicked => { root.ocr-batch-cancel-clicked(); }
             }
 
-            // Mode switches, kept at the far right of the contextual row.
             Rectangle { horizontal-stretch: 1; }
 
-            Button {
-                // Organizer grid: multi-select pages to reorder/delete/
-                // extract (F8; Esc leaves).
-                text: "Organize";
-                // Same reason as the tool group: a bound `checked` would go
-                // stale the moment F8 or Escape changed the mode instead.
-                primary: root.organizer;
+            ToolButton {
+                icon: Icons.layout-grid;
+                text: root.compact ? "" : "Organize";
+                tip: "Organize pages (O)";
+                toggle: true;
+                active: root.organizer;
                 clicked => { root.organizer-clicked(); }
             }
-
-            Button {
-                // Fullscreen presentation mode (F5; Esc leaves).
-                text: "Present";
+            ToolButton {
+                icon: Icons.presentation;
+                text: root.compact ? "" : "Present";
+                tip: "Present (F5)";
                 clicked => { root.present-clicked(); }
             }
         }

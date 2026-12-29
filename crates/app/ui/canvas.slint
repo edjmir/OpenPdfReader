@@ -1,7 +1,9 @@
 // The main page canvas: a continuously scrolling column of pages.
 // Structure/style only — lazy rendering and layout math live in Rust.
 
-import { ComboBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { DropDown, Icon } from "controls.slint";
 
 // One editable form-field widget, positioned over its page in content-block
 // coordinates (same space as the overlays). `kind`: 0 text, 1 checkbox,
@@ -218,8 +220,8 @@ export component PageCanvas inherits Rectangle {
     // The pointer left the page area: nothing is hovered any more.
     callback hover-left();
     in property <int> markup-kind: 0;
-    in property <color> markup-color: #ffe600;
-    in property <color> text-tool-color: black;
+    in property <color> markup-color;
+    in property <color> text-tool-color;
     callback hovered(length, length);
     // The pointer moved over the pages, whatever the tool.
     callback pointer-moved();
@@ -244,7 +246,7 @@ export component PageCanvas inherits Rectangle {
     in property <length> textbox-caret-x;
     in property <length> textbox-caret-y;
     in property <length> textbox-caret-height;
-    in property <length> textbox-font-size: 12px;
+    in property <length> textbox-font-size: Theme.small-text-size;
     in property <length> textbox-padding: 2px;
     in-out property <string> textbox-text;
     callback textbox-commit();
@@ -322,7 +324,7 @@ export component PageCanvas inherits Rectangle {
     callback scrolled();
     callback resized();
 
-    background: #525252;
+    background: Theme.canvas;
     changed width => { root.resized(); }
     changed height => { root.resized(); }
 
@@ -350,7 +352,7 @@ export component PageCanvas inherits Rectangle {
             y: slot.y;
             width: slot.width;
             height: slot.height;
-            background: white;
+            background: Theme.page;
 
             Image {
                 source: slot.image;
@@ -442,7 +444,7 @@ export component PageCanvas inherits Rectangle {
             // after saving. The written file pads with transparency and the
             // page shows through there; white is what a page nearly always
             // is, and the same approximation the text-edit preview makes.
-            background: white;
+            background: Theme.page;
             clip: true;
 
             Image {
@@ -479,7 +481,7 @@ export component PageCanvas inherits Rectangle {
             y: s.y;
             width: s.width;
             height: s.height;
-            background: #3584e455;
+            background: Theme.page-selection;
         }
 
         for h in root.highlights: Rectangle {
@@ -487,7 +489,7 @@ export component PageCanvas inherits Rectangle {
             y: h.y;
             width: h.width;
             height: h.height;
-            background: h.current ? #ff980090 : #ffd54f60;
+            background: h.current ? Theme.page-hit-current : Theme.page-hit;
             border-radius: 2px;
         }
 
@@ -499,7 +501,7 @@ export component PageCanvas inherits Rectangle {
             y: e.y;
             width: e.width;
             height: e.height;
-            background: white;
+            background: Theme.page;
             // Do not clip: a longer replacement must stay readable, mirroring
             // how the written file lays it out (no reflow of the rest).
             clip: false;
@@ -508,7 +510,7 @@ export component PageCanvas inherits Rectangle {
                 y: 0;
                 height: 100%;
                 text: e.text;
-                color: black;
+                color: Theme.page-text;
                 font-size: parent.height * 0.8;
                 vertical-alignment: center;
                 horizontal-alignment: left;
@@ -573,9 +575,9 @@ export component PageCanvas inherits Rectangle {
             y: r.y;
             width: r.width;
             height: r.height;
-            background: #4a90d91a;
+            background: Theme.page-accent.with-alpha(0.1);
             border-width: 1px;
-            border-color: #4a90d9;
+            border-color: Theme.page-accent;
         }
 
         // The text box being typed into. It grows downwards with the text;
@@ -585,9 +587,9 @@ export component PageCanvas inherits Rectangle {
             y: root.textbox-y;
             width: root.textbox-width;
             height: root.textbox-height;
-            background: #ffffffe6;
+            background: Theme.page.with-alpha(0.9);
             border-width: 1px;
-            border-color: #4a90d9;
+            border-color: Theme.page-accent;
 
             // Takes the keyboard, the clipboard and input methods, but shows
             // nothing: a field draws all its text in one look.
@@ -680,7 +682,7 @@ export component PageCanvas inherits Rectangle {
                 y: root.textbox-padding + part.y;
                 width: part.width;
                 height: part.height;
-                background: #4a90d966;
+                background: Theme.page-accent.with-alpha(0.35);
             }
 
             LaidOutText {
@@ -696,7 +698,7 @@ export component PageCanvas inherits Rectangle {
                 y: root.textbox-padding + root.textbox-caret-y;
                 width: 1px;
                 height: root.textbox-caret-height;
-                background: #202020;
+                background: Theme.page-text;
             }
 
             // On top, so that clicks go where the words are drawn. It takes
@@ -738,7 +740,7 @@ export component PageCanvas inherits Rectangle {
             height: r.height + 4px;
             background: transparent;
             border-width: 2px;
-            border-color: #4a90d9;
+            border-color: Theme.page-accent;
             border-radius: 2px;
         }
 
@@ -747,9 +749,9 @@ export component PageCanvas inherits Rectangle {
             y: h.y - 4px;
             width: 8px;
             height: 8px;
-            background: white;
+            background: Theme.page;
             border-width: 1.5px;
-            border-color: #4a90d9;
+            border-color: Theme.page-accent;
             border-radius: 1px;
         }
 
@@ -760,7 +762,7 @@ export component PageCanvas inherits Rectangle {
             height: r.height;
             background: transparent;
             border-width: 2px;
-            border-color: #4a90d9;
+            border-color: Theme.page-accent;
             border-radius: 2px;
         }
 
@@ -770,9 +772,9 @@ export component PageCanvas inherits Rectangle {
             y: r.y;
             width: r.width;
             height: r.height;
-            background: #4a90d926;
+            background: Theme.page-accent.with-alpha(0.15);
             border-width: 1px;
-            border-color: #4a90d980;
+            border-color: Theme.page-accent.with-alpha(0.5);
             border-radius: 2px;
         }
 
@@ -786,11 +788,11 @@ export component PageCanvas inherits Rectangle {
             width: 22px;
             height: 22px;
             border-radius: 4px;
-            background: #fffffff0;
+            background: Theme.page-badge;
             border-width: 1px;
-            border-color: #505050;
+            border-color: Theme.page-badge-border;
             drop-shadow-blur: 3px;
-            drop-shadow-color: #00000060;
+            drop-shadow-color: Theme.shadow;
 
             // Highlight: a band of the colour behind the letter.
             if root.tool == 1 && root.markup-kind == 0: Rectangle {
@@ -805,7 +807,7 @@ export component PageCanvas inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 text: root.tool == 3 ? "T" : "A";
-                color: root.tool == 3 ? root.text-tool-color : #111111;
+                color: root.tool == 3 ? root.text-tool-color : Theme.page-text;
                 font-size: 13px;
                 font-weight: 700;
                 horizontal-alignment: center;
@@ -840,12 +842,12 @@ export component PageCanvas inherits Rectangle {
             y: (root.link-preview-y + 22px + self.box-height > -flick.viewport-y + flick.height - 6px)
                 ? max(-flick.viewport-y + 6px, root.link-preview-y - self.box-height - 12px)
                 : root.link-preview-y + 22px;
-            background: #f4f4f4;
+            background: Theme.panel;
             border-width: 1px;
-            border-color: #4a90d9;
+            border-color: Theme.control-border;
             border-radius: 4px;
             drop-shadow-blur: 8px;
-            drop-shadow-color: #00000090;
+            drop-shadow-color: Theme.shadow;
             drop-shadow-offset-y: 2px;
             clip: true;
 
@@ -864,15 +866,15 @@ export component PageCanvas inherits Rectangle {
                 y: root.link-preview-has-image ? parent.height - 22px : 0px;
                 width: parent.width;
                 height: root.link-preview-has-image ? 22px : parent.height;
-                background: root.link-preview-has-image ? #e6eefa : transparent;
+                background: root.link-preview-has-image ? Theme.chrome : transparent;
 
                 Text {
                     x: 8px;
                     width: parent.width - 16px;
                     height: parent.height;
                     text: root.link-preview-caption;
-                    color: #1a1a1a;
-                    font-size: 11px;
+                    color: Theme.text;
+                    font-size: Theme.small-text-size;
                     vertical-alignment: center;
                     wrap: word-wrap;
                     overflow: elide;
@@ -900,11 +902,11 @@ export component PageCanvas inherits Rectangle {
                 property <bool> shown: text-input.has-focus;
                 clip: true;
                 border-radius: 4px;
-                background: text-box.shown ? #ffffff : #4a90d914;
+                background: text-box.shown ? Theme.page : Theme.page-accent.with-alpha(0.08);
                 border-width: text-box.shown ? 2px : 1px;
-                border-color: text-box.shown ? #4a90d9 : #4a90d955;
+                border-color: text-box.shown ? Theme.page-accent : Theme.page-accent.with-alpha(0.33);
                 drop-shadow-blur: text-box.shown ? 8px : 0px;
-                drop-shadow-color: #0000004d;
+                drop-shadow-color: Theme.shadow;
 
                 text-input := TextInput {
                     // `dirty` gates the commit so unedited fields don't
@@ -915,7 +917,9 @@ export component PageCanvas inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     // Transparent while latent so the page value shows, not
                     // a duplicate; dark while editing.
-                    color: text-box.shown ? #111111 : transparent;
+                    color: text-box.shown ? Theme.page-text : transparent;
+                    selection-background-color: Theme.page-accent;
+                    selection-foreground-color: Theme.page;
                     font-size: min(max(parent.height * 0.55, 8px), 15px);
                     single-line: true;
                     init => { self.text = w.text-value; }
@@ -936,9 +940,9 @@ export component PageCanvas inherits Rectangle {
             // Checkbox: latent; the page shows the state, a click toggles it.
             if w.kind == 1: Rectangle {
                 border-radius: 3px;
-                background: #4a90d914;
+                background: Theme.page-accent.with-alpha(0.08);
                 border-width: 1px;
-                border-color: #4a90d955;
+                border-color: Theme.page-accent.with-alpha(0.33);
                 TouchArea {
                     clicked => { root.form-checkbox-toggled(w.name, !w.bool-value); }
                 }
@@ -949,16 +953,16 @@ export component PageCanvas inherits Rectangle {
             // can't be told which option to render without matching, so the
             // overlay shows the live choice; a save+reopen renders natively.
             if w.kind == 3: radio := Rectangle {
-                background: #ffffff;
+                background: Theme.page;
                 border-width: 1.5px;
-                border-color: #4a90d9;
+                border-color: Theme.page-accent;
                 border-radius: max(self.width, self.height);
 
                 Rectangle {
                     width: parent.width * 0.5;
                     height: parent.height * 0.5;
                     border-radius: max(self.width, self.height);
-                    background: w.bool-value ? #4a90d9 : transparent;
+                    background: w.bool-value ? Theme.page-accent : transparent;
                 }
                 TouchArea {
                     clicked => { root.form-radio-selected(w.name, w.on-state); }
@@ -969,14 +973,15 @@ export component PageCanvas inherits Rectangle {
             if w.kind == 2: choice := Rectangle {
                 property <bool> open;
                 border-radius: 3px;
-                background: choice.open ? transparent : #4a90d914;
+                background: choice.open ? Theme.field : Theme.page-accent.with-alpha(0.08);
                 border-width: 1px;
-                border-color: choice.open ? transparent : #4a90d955;
+                border-color: choice.open ? transparent : Theme.page-accent.with-alpha(0.33);
 
                 if !choice.open: TouchArea {
                     clicked => { choice.open = true; }
                 }
-                if choice.open: ComboBox {
+                if choice.open: DropDown {
+                    label: w.name;
                     width: 100%;
                     height: 100%;
                     model: w.options;
@@ -1000,21 +1005,21 @@ export component PageCanvas inherits Rectangle {
 
                 Text {
                     text: "Open a PDF to get started";
-                    color: #e8e8e8;
-                    font-size: 15px;
+                    color: Theme.text;
+                    font-size: Theme.title-size;
                     horizontal-alignment: center;
                 }
 
                 if root.recent.length > 0: Text {
                     text: "Recent files";
-                    color: #a8a8a8;
-                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    font-size: Theme.small-text-size;
                 }
 
                 for entry[index] in root.recent: Rectangle {
                     height: 44px;
                     border-radius: 4px;
-                    background: touch.has-hover ? #616161 : #4a4a4a;
+                    background: touch.has-hover ? Theme.hover : Theme.chrome;
 
                     touch := TouchArea {
                         clicked => { root.recent-clicked(index); }
@@ -1028,15 +1033,15 @@ export component PageCanvas inherits Rectangle {
 
                         Text {
                             text: entry.name;
-                            color: #f0f0f0;
-                            font-size: 13px;
+                            color: Theme.text;
+                            font-size: Theme.text-size;
                             overflow: elide;
                         }
 
                         Text {
                             text: entry.path;
-                            color: #a8a8a8;
-                            font-size: 10px;
+                            color: Theme.text-secondary;
+                            font-size: Theme.small-text-size;
                             overflow: elide;
                         }
                     }
@@ -1051,16 +1056,9 @@ export component PageCanvas inherits Rectangle {
                         visible: entry.pinned || touch.has-hover || self.has-hover;
                         clicked => { root.recent-pin-toggled(index); }
 
-                        Text {
-                            width: 100%;
-                            height: 100%;
-                            text: "📌";
-                            font-size: 13px;
-                            opacity: entry.pinned
-                                ? 1.0
-                                : (pin-touch.has-hover ? 0.7 : 0.35);
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        Icon {
+                            source: Icons.pin;
+                            tint: entry.pinned ? Theme.accent : Theme.text-secondary;
                         }
                     }
                 }

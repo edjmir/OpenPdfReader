@@ -7,6 +7,9 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Light and dark interface. It follows the system, or choose in View > Theme.
+- Every icon button shows its name and shortcut when the pointer rests on it,
+  colours have names, and the keyboard focus is always visible.
 - Hyperlinks. Click a link to follow it: internal links scroll to the
   destination, web and mail links open in your browser or mail program.
 - Link previews: rest the pointer on a link and, after a moment, a small

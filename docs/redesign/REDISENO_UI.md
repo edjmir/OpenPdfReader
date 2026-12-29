@@ -355,3 +355,11 @@ La auditoría está en `AUDITORIA.md`. Si otra sección contradice esta, manda e
 | D7 | Edición > Preferencias, también con `Ctrl+,`. Los atajos configurables van después del rediseño; la opción de desactivar los de una sola tecla sigue en la fase 4 |
 | D8 | Miniaturas de Organizar en tres tamaños, mediano por defecto; se recuerda la elección. Entra en la fase 3 |
 | Restablecer | Se llama "Restablecer orden y páginas…". Confirmación: "Se recuperarán el orden original y las páginas eliminadas. Los giros no cambiarán." |
+
+### Precisiones para la fase 2 (2026-12-28, al aprobar la fase 1)
+
+- El panel lateral mide 240 px por defecto y sus tres pestañas llevan texto:
+  Páginas, Índice y Marcadores.
+- El Índice se muestra aunque esté vacío, con su mensaje.
+- Los controles de texto se alcanzan con Tab sin cerrar el cuadro.
+- La ventana funciona desde 900 px lógicos de ancho.

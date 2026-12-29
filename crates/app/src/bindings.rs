@@ -25,7 +25,8 @@ use crate::app::{
 };
 use crate::error::AppError;
 use crate::export;
-use crate::markup_settings::{palette, LINE_PALETTE, MARKUP_KINDS};
+use crate::interface_settings::{InterfaceSettings, ThemeChoice};
+use crate::markup_settings::{color_name, palette, LINE_PALETTE, MARKUP_KINDS};
 use crate::signature_stamps;
 use crate::text_draft::{word_around, TextDraft};
 use crate::text_fonts::{TextFonts, BUILT_IN_FONT_NAME};
@@ -36,7 +37,7 @@ use crate::render_worker::{RenderOutcome, RenderRequest, RenderTarget, RenderWor
 use crate::{
     AppWindow, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PageSlot, RecentEntry,
     SearchHighlight, SelectionRect, SignatureRow, StampRow, TextEditRect,
-    ResizeHandle,
+    PaletteColor, ResizeHandle,
 };
 
 /// Shared application state. UI-thread only (Poppler objects are
@@ -845,12 +846,8 @@ fn refresh_annotation_selection(window: &AppWindow, state: &SharedAppState, cach
         Some(pdf_core::AnnotationKind::Stamp) => (0, Vec::new(), -1),
         None => (0, Vec::new(), -1),
     };
-    let swatches: Vec<slint::Color> = swatches
-        .iter()
-        .map(|color| slint::Color::from_rgb_u8(color.r, color.g, color.b))
-        .collect();
     window.set_annotation_kind(kind_index);
-    window.set_annotation_palette(ModelRc::from(Rc::new(VecModel::from(swatches))));
+    window.set_annotation_palette(palette_model(&swatches));
     window.set_annotation_color_index(color_index);
     let resize_handles: Vec<ResizeHandle> = resizable_annotation(&state_ref, &cache_ref)
         .map(|(rect, corners_only)| handles(rect, corners_only))
@@ -3240,10 +3237,6 @@ fn refresh_text_box_settings(window: &AppWindow, state: &SharedAppState, cache: 
     window.set_textbox_bold_active(look.style.bold);
     window.set_textbox_italic_active(look.style.italic);
     window.set_textbox_underline_active(look.underline);
-    let swatches: Vec<slint::Color> = LINE_PALETTE
-        .iter()
-        .map(|color| slint::Color::from_rgb_u8(color.r, color.g, color.b))
-        .collect();
     // The badge follows the Text tool's own setting: it announces what a
     // *new* box will look like.
     let tool_color = state_ref.markup_settings().text_color();
@@ -3256,13 +3249,53 @@ fn refresh_text_box_settings(window: &AppWindow, state: &SharedAppState, cache: 
         format!("{size:.1}")
     };
     window.set_textbox_size_label(label.into());
-    window.set_textbox_palette(ModelRc::from(Rc::new(VecModel::from(swatches))));
+    window.set_textbox_palette(palette_model(&LINE_PALETTE));
     let index = LINE_PALETTE
         .iter()
         .position(|&known| Some(known) == look.color)
         .and_then(|index| i32::try_from(index).ok())
         .unwrap_or(-1);
     window.set_textbox_color_index(index);
+}
+
+/// A palette as the swatches show it: colours with their names.
+fn palette_model(colors: &[pdf_core::Rgb]) -> ModelRc<PaletteColor> {
+    let swatches: Vec<PaletteColor> = colors
+        .iter()
+        .map(|&color| PaletteColor {
+            color: slint::Color::from_rgb_u8(color.r, color.g, color.b),
+            name: color_name(color).into(),
+        })
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(swatches)))
+}
+
+/// Applies the saved theme and wires View ▸ Theme.
+pub fn wire_theme(window: &AppWindow, mut settings: InterfaceSettings) {
+    show_theme(window, settings.theme());
+    let weak = window.as_weak();
+    window.on_theme_selected(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        let chosen = usize::try_from(index)
+            .ok()
+            .and_then(|index| ThemeChoice::ALL.get(index).copied())
+            .unwrap_or_default();
+        if let Err(error) = settings.set_theme(chosen) {
+            eprintln!("could not save the interface settings: {error}");
+        }
+        show_theme(&window, chosen);
+    });
+}
+
+fn show_theme(window: &AppWindow, theme: ThemeChoice) {
+    window.invoke_apply_theme(match theme {
+        ThemeChoice::System => 0,
+        ThemeChoice::Light => 1,
+        ThemeChoice::Dark => 2,
+    });
+    window.set_theme_system(theme == ThemeChoice::System);
+    window.set_theme_light(theme == ThemeChoice::Light);
+    window.set_theme_dark(theme == ThemeChoice::Dark);
 }
 
 /// Wires the text-box tool's own callbacks: the typing box losing the
@@ -4182,7 +4215,7 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             );
             let warning = (image.pages_used > 1).then(|| {
                 format!(
-                    "⚠ This picture is stored once and drawn on {} pages — replacing it changes all of them.",
+                    "This picture is stored once and drawn on {} pages — replacing it changes all of them.",
                     image.pages_used
                 )
             });
@@ -5253,15 +5286,11 @@ fn refresh_markup_settings(window: &AppWindow, state: &SharedAppState) {
     let settings = state_ref.markup_settings();
     let kind = settings.kind();
     let kind_index = MARKUP_KINDS.iter().position(|&known| known == kind).unwrap_or(0);
-    let swatches: Vec<slint::Color> = palette(kind)
-        .iter()
-        .map(|color| slint::Color::from_rgb_u8(color.r, color.g, color.b))
-        .collect();
     // The pointer badge shows the kind in the colour it will be made in.
     let color = settings.color(kind);
     window.set_markup_color(slint::Color::from_rgb_u8(color.r, color.g, color.b));
     window.set_markup_kind(i32::try_from(kind_index).unwrap_or(0));
-    window.set_markup_palette(ModelRc::from(Rc::new(VecModel::from(swatches))));
+    window.set_markup_palette(palette_model(palette(kind)));
     window.set_markup_color_index(i32::try_from(settings.color_index(kind)).unwrap_or(0));
 }
 

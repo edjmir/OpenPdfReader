@@ -3,6 +3,8 @@
 // Arranger experience). Structure/style only: grid layout math, lazy
 // rendering and the selection itself live in Rust.
 
+import { Theme } from "theme.slint";
+
 // One grid cell. Geometry comes from Rust's GridLayout in content-block
 // coordinates (the grid centers the block); `image` stays empty until
 // lazily rendered.
@@ -39,7 +41,7 @@ export component OrganizerGrid inherits Rectangle {
     callback reorder-dropped();
     callback scrolled();
 
-    background: #3a3a3a;
+    background: Theme.canvas;
 
     flick := Flickable {
         // Explicit size (the std-widgets ScrollView pattern; see canvas).
@@ -59,7 +61,7 @@ export component OrganizerGrid inherits Rectangle {
             y: cell.y;
             width: cell.width;
             height: cell.height;
-            background: white;
+            background: Theme.page;
             // The picked-up page floats as a dimmed ghost until dropped.
             opacity: index == root.dragged-cell ? 0.4 : 1;
 
@@ -73,9 +75,9 @@ export component OrganizerGrid inherits Rectangle {
             Rectangle {
                 width: 100%;
                 height: 100%;
-                background: cell.selected ? #4a90d92e : transparent;
+                background: cell.selected ? Theme.page-accent.with-alpha(0.18) : transparent;
                 border-width: cell.selected ? 3px : 1px;
-                border-color: cell.selected ? #4a90d9 : #202020;
+                border-color: cell.selected ? Theme.accent : Theme.divider;
             }
 
             // Page number badge, bottom-center — this *is* the number
@@ -85,15 +87,15 @@ export component OrganizerGrid inherits Rectangle {
                 y: parent.height - self.height - 4px;
                 width: badge.preferred-width + 10px;
                 height: badge.preferred-height + 4px;
-                background: #000000aa;
+                background: Theme.badge;
                 border-radius: 3px;
 
                 badge := Text {
                     x: 5px;
                     y: 2px;
                     text: index + 1;
-                    color: white;
-                    font-size: 11px;
+                    color: Theme.on-badge;
+                    font-size: Theme.small-text-size;
                 }
             }
 
@@ -154,7 +156,7 @@ export component OrganizerGrid inherits Rectangle {
             y: root.drop-y;
             width: 3px;
             height: root.drop-height;
-            background: #4a90d9;
+            background: Theme.accent;
         }
     }
 }

@@ -96,7 +96,7 @@ OpenPdfReader/
 ├── .cargo/config.toml         ← bindgen clang workaround (see system deps)
 ├── .forgejo/workflows/ci.yml  ← Forgejo Actions CI
 ├── assets/
-│   └── icons/                 ← App icons (SVG source of truth)
+│   └── icons/                 ← App icon; `lucide/` = interface icons (ISC, licence beside them)
 ├── docs/redesign/             ← Specification of Phase 17
 ├── docs/PACKAGING.md          ← Per-distro build + Flatpak sketch
 ├── packaging/                 ← openpdfreader.desktop
@@ -117,7 +117,9 @@ OpenPdfReader/
 │       │   ├── sidebar.slint
 │       │   ├── canvas.slint
 │       │   ├── organizer.slint
-│       │   ├── password_field.slint
+│       │   ├── theme.slint    ← Every colour and size (`Theme`)
+│       │   ├── icons.slint    ← The icon set (`Icons`, Lucide)
+│       │   ├── controls.slint ← Buttons, fields, swatches, tabs, dialogs
 │       │   ├── stamp_library.slint
 │       │   ├── font_picker.slint
 │       │   └── statusbar.slint
@@ -125,7 +127,7 @@ OpenPdfReader/
 │           ├── main.rs        ← Entry point, app init
 │           ├── app.rs         ← App state, top-level logic
 │           ├── bindings.rs    ← Slint ↔ Rust data bridge
-│           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs / search_settings.rs / signature_stamps.rs  ← Config-dir persistence
+│           ├── recent.rs / bookmarks.rs / ocr_languages.rs / markup_settings.rs / search_settings.rs / interface_settings.rs / signature_stamps.rs  ← Config-dir persistence
 │           ├── text_fonts.rs     ← Installed fonts for text boxes, loaded lazily
 │           ├── text_looks.rs     ← Changing how words of a box look (pure)
 │           ├── text_draft.rs     ← The box being typed: words, looks, caret, undo (pure)
@@ -448,14 +450,19 @@ lost; never claim that the app "complies" with WCAG or ISO.
       menu plus a one-time notice; Preferences (Ctrl+,); three thumbnail sizes;
       "Reset pages" becomes "Restablecer orden y páginas…", with a confirmation.
       Work happens on the branch `rediseno-ui`.
-- [ ] **Step 1. Visual base** — `theme.slint`, SVG icons, reusable controls,
-      light and dark, automatic contrast test.
+- [x] **Step 1. Visual base** — done 2026-12-28 on `rediseno-ui`, see the
+      snapshot. `theme.slint`, SVG icons, reusable controls, light and dark,
+      automatic contrast test.
 - [ ] **Between 1 and 2: menu prototype (D5)** — confirm by *running* the app
       that the menu cannot be opened from the keyboard, build a minimal one that
       can (F10, arrows, Enter, Esc, shortcuts shown, not clipped, exposed to
       Orca), check whether the current one is native on macOS and Windows, and
       show the result before step 2.
 - [ ] **Step 2. Layout** — one main bar, tool rail, options bar, side panel.
+      Fixed by the user on approving step 1: the panel is 240 px wide by default
+      and its three tabs carry text (Páginas, Índice, Marcadores); Índice shows
+      even when empty, with its message; the text controls are reached with Tab
+      without closing the box; the window works from 900 logical px of width.
 - [ ] **Step 3. Search bar, Organize, error prevention.**
 - [ ] **Step 4. Keyboard and accessibility** — covers Phase 16's tooltips,
       shortcut list, keyboard pass and single-key switch.
@@ -2441,6 +2448,30 @@ the handle cursors. One undo step per drag. Limits: a stamp already in the file,
 or a text box that cannot be rewritten here, has no handles; a text box has no
 way yet to be resized from the keyboard. Checked with simulated drags: new and
 saved boxes, turned page, stamps, undo, save.
+**Visual base** (2026-12-28 — Phase 17, step 1; positions unchanged, that is
+step 2). **Rules, enforced by `crates/app/tests/interface.rs`:** literal colours
+only in `ui/theme.slint`; every new foreground/background pair goes into that
+test's contrast table; no Unicode character as an icon (arrows naming a key are
+fine). `Theme.dark` is derived from the lightness of the toolkit's text colour,
+because `Palette.color-scheme` may say "unknown"; the `page-*` tokens do not
+change with the theme, since they lie on paper.
+*Controls* (`controls.slint`): `ToolButton`, `PushButton`, `BadgeButton`,
+`Swatch`, `Tab` (all on `Pressable`), `Field` (replaces `LineEdit` and the old
+`PasswordField`), `Dialog`, `DialogText`, `CheckBox`, `DropDown`, `ScrollBar`.
+The last three replace the toolkit's, whose colours follow the desktop's accent
+and not `Theme`; only `ScrollView` / `ListView` remain, with their own bar
+hidden, and the menus, which D5 replaces. A `TextInput` must set its selection
+colours for the same reason. A click never takes the focus; Tab
+does, unless `focusable: false`, which **every control shown while a text box is
+typed must keep** until step 2 (D4). `tip` = name + shortcut, as tooltip and
+accessible name. The tooltip lies *above* the `TouchArea`, or never shows.
+*Palettes* reach the UI as `[PaletteColor {color, name}]`
+(`markup_settings::color_name`), and the active name is written.
+*Theme choice*: View ▸ Theme, `interface_settings.rs`, wired by
+`bindings::wire_theme`, apart from `AppState`.
+*Narrow windows*: labels turn into icons (`fit-labels` in `toolbar.slint`; it is
+*set* on width changes, a binding would loop through the layout). With the text
+controls the window still cannot go below about 1160 px: step 2 solves it.
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming

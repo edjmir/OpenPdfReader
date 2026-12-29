@@ -192,3 +192,6 @@ Foundation, **version 3**. It is distributed in the hope that it will be
 useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the [LICENSE](LICENSE)
 file for the full text.
+
+The interface icons are from [Lucide](https://lucide.dev), under the ISC license
+([text](assets/icons/lucide/LICENSE)).
