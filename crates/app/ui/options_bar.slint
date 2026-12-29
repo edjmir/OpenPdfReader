@@ -204,6 +204,13 @@ export component OptionsBar inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: "Options";
 
+    // Under the controls: the ring around the one with the focus reaches it.
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.divider;
+    }
+
     // Clicks here are not for the page behind.
     TouchArea { scroll-event(event) => { return accept; } }
 
@@ -489,11 +496,5 @@ export component OptionsBar inherits Rectangle {
         width: 0px;
         enabled: root.textbox-editing;
         changed has-focus => { if (self.has-focus) { root.back-to-typing(); } }
-    }
-
-    Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: Theme.divider;
     }
 }

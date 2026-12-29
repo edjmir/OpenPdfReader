@@ -966,11 +966,11 @@ export component AppWindow inherits Window {
     // key handler below is what answers to them.
     property <[MenuTitle]> other-keys: [
         { title: "Moving around the window", rows: [
-            { title: "Next / previous part of the window", shortcut-text: "F6 / Shift+F6" },
+            { title: "Next / previous area", shortcut-text: "F6 / Shift+F6" },
             { title: "Next / previous control", shortcut-text: "Tab / Shift+Tab" },
             { title: "Menu", shortcut-text: "F10, Alt+letter" },
-            { title: "Menu of what is selected", shortcut-text: "Shift+F10" },
-            { title: "Leave what is in progress", shortcut-text: "Esc" },
+            { title: "Context menu", shortcut-text: "Shift+F10" },
+            { title: "Cancel or close", shortcut-text: "Esc" },
         ] },
         { title: "Reading", rows: [
             { title: "Previous / next page", shortcut-text: "Page Up / Page Down, ← / →" },
@@ -984,7 +984,7 @@ export component AppWindow inherits Window {
         ] },
         { title: "Organizing pages", rows: [
             { title: "Go from page to page", shortcut-text: "Arrows, Home, End" },
-            { title: "Select the page, or not", shortcut-text: "Space" },
+            { title: "Select or deselect the page", shortcut-text: "Space" },
             { title: "Select a range", shortcut-text: "Shift+arrows" },
             { title: "Select all pages", shortcut-text: "Ctrl+A" },
             { title: "Move, extract…", shortcut-text: "Shift+F10" },

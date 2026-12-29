@@ -6,6 +6,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CheckBox, Dialog, DialogText, Field, PushButton, RadioRow, ScrollBar } from "controls.slint";
 import { MenuTitle } from "menu.slint";
+import { LanguageNames } from "language_names.slint";
 
 // One installed Tesseract language pack and whether it is selected.
 export struct OcrLanguage {
@@ -230,7 +231,7 @@ export component PreferencesDialog inherits Dialog {
             spacing: 6px;
             DialogText { text: "Languages to recognize in scanned pages"; font-weight: Theme.strong; }
             for language in root.languages: CheckBox {
-                text: language.code;
+                text: LanguageNames.name(language.code);
                 checked: language.selected;
                 toggled => { root.language-toggled(language.code); }
             }
