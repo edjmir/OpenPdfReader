@@ -14,6 +14,7 @@ import { Sidebar, OutlineRow } from "sidebar.slint";
 import { OrganizerGrid, GridCell } from "organizer.slint";
 import { StampLibrary, StampRow } from "stamp_library.slint";
 import { FontPicker } from "font_picker.slint";
+import { MenuKeys, MenuLayer, MenuRow, MenuTitle } from "menu.slint";
 
 // One digital signature, precomputed by Rust for the signatures panel.
 export struct SignatureRow {
@@ -23,7 +24,7 @@ export struct SignatureRow {
     kind: int,        // 0 = valid, 1 = warning, 2 = error
 }
 
-export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow, PaletteColor }
+export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow, PaletteColor, MenuKeys, MenuRow }
 
 export component AppWindow inherits Window {
     // File name of the currently open document; empty when none is open.
@@ -121,12 +122,8 @@ export component AppWindow inherits Window {
     public function focus-document() {
         key-handler.focus();
     }
-    // The theme in use, one flag per entry of the View menu. Rust sets all
-    // three after each choice (a menu entry flips its own when clicked).
-    in-out property <bool> theme-system: true;
-    in-out property <bool> theme-light: false;
-    in-out property <bool> theme-dark: false;
-    // 0 the system's, 1 light, 2 dark.
+    // The theme in use: 0 the system's, 1 light, 2 dark.
+    in property <int> theme: 0;
     callback theme-selected(int);
     public function apply-theme(theme: int) {
         Palette.color-scheme = theme == 1 ? ColorScheme.light
@@ -469,7 +466,11 @@ export component AppWindow inherits Window {
     // and ignore the click. So this only turns off once the document itself
     // is used again (`leave-text`), never because a menu opened.
     property <bool> text-editing: false;
+    property <bool> search-had-focus: false;
     changed text-focused => {
+        if (toolbar.search-focused) {
+            root.search-had-focus = true;
+        }
         if (self.text-focused) {
             self.text-editing = true;
         } else if (key-handler.has-focus) {
@@ -507,7 +508,7 @@ export component AppWindow inherits Window {
     }
     // The single-letter keys that reach the key handler; true if used. The
     // tools normally fire from the Tools menu: here they cover the first key
-    // after leaving a text field, when the menu has not caught up yet.
+    // after leaving a text field, when its keys are still switched off.
     function letter-key(letter: string) -> bool {
         if (letter == "o" && !root.presentation && !root.font-picker-open) {
             root.organizer-toggle-requested();
@@ -541,342 +542,204 @@ export component AppWindow inherits Window {
         return false;
     }
 
-    // Document-wide actions live here rather than in the toolbar: 34
-    // controls in one row overflowed the window. Menu-bar shortcuts are
-    // processed before the focused element, so only keys that no text input
-    // uses may live here — Ctrl+C, Ctrl+Z and Ctrl+A stay in the key handler
-    // below so copy/undo/select-all keep working inside a field.
+    // macOS and Windows show their own menu. Elsewhere it is `app-menu`,
+    // which the keyboard can open.
+    in property <bool> native-menu:
+        Platform.os == OperatingSystemType.macos || Platform.os == OperatingSystemType.windows;
+
+    // The one table behind both menus, and behind every shortcut a menu
+    // entry has. `run` says what each id does.
+    property <[MenuTitle]> menus: [
+        { title: "File", letter: @keys(Alt + "f"), rows: [
+            { id: "open", title: "Open…", shortcut: @keys(Control + "o"), disabled: root.modal-open },
+            { },
+            { id: "save", title: "Save", shortcut: @keys(Control + "s"), disabled: !root.menu-ready || !root.save-ready },
+            { id: "save-as", title: "Save As…", shortcut: @keys(Control + Shift + "s"), disabled: !root.menu-ready },
+            { },
+            { id: "export", title: "Export page as image…", shortcut: @keys(Control + "e"), disabled: !root.menu-ready },
+            { id: "merge", title: "Merge with other PDFs…", disabled: !root.menu-ready },
+            { },
+            { id: "print", title: "Print…", shortcut: @keys(Control + "p"), disabled: !root.menu-ready },
+            { },
+            { id: "protect", title: "Protect…", disabled: !root.menu-ready },
+            { id: "signatures", title: "Digital signatures…", disabled: !root.menu-ready || !root.has-signatures },
+            { },
+            { id: "quit", title: "Quit", shortcut: @keys(Control + "q"), disabled: root.modal-open },
+        ] },
+        { title: "Edit", letter: @keys(Alt + "e"), rows: [
+            // A text field has its own undo and copy, with the same keys.
+            { id: "undo", title: "Undo", shortcut: @keys(Control + "z"), quiet: root.text-editing, disabled: !root.menu-ready || !root.can-undo },
+            { id: "redo", title: "Redo", shortcut: @keys(Control + "y"), quiet: root.text-editing, disabled: !root.menu-ready || !root.can-redo },
+            { },
+            { id: "copy", title: "Copy", shortcut: @keys(Control + "c"), quiet: root.text-editing, disabled: !root.menu-ready || !root.selection-active },
+            { id: "highlight-selection", title: "Highlight selection", shortcut: @keys(Control + "h"), disabled: !root.menu-ready || !root.selection-active },
+            { id: "edit-text", title: "Edit text…", shortcut: @keys(Control + "t"), disabled: !root.menu-ready || !root.selection-active },
+            { },
+            { id: "replace-image", title: "Replace image…", disabled: !root.menu-ready || !root.image-selected },
+            { id: "save-image", title: "Save image…", disabled: !root.menu-ready || !root.image-selected },
+            { },
+            { id: "delete-annotation", title: "Delete annotation", disabled: !root.menu-ready || !root.annotation-selected },
+            { },
+            { id: "find", title: "Find…", shortcut: @keys(Control + "f"), disabled: !root.menu-ready },
+            { id: "find-next", title: "Find next", shortcut: @keys(F3), disabled: !root.menu-ready || !root.search-active },
+            { id: "find-previous", title: "Find previous", shortcut: @keys(Shift + F3), disabled: !root.menu-ready || !root.search-active },
+        ] },
+        { title: "View", letter: @keys(Alt + "v"), submenu: 1, rows: [
+            { id: "zoom-in", title: "Zoom in", shortcut: @keys(Control + Shift? + "+"), shortcut-text: "Ctrl++", disabled: !root.menu-ready },
+            { id: "zoom-out", title: "Zoom out", shortcut: @keys(Control + "-"), disabled: !root.menu-ready },
+            // Acrobat's numbering.
+            { id: "fit-page", title: "Fit page (F, P)", shortcut: @keys(Control + "0"), disabled: !root.menu-ready },
+            { id: "fit-width", title: "Fit width (F, W)", shortcut: @keys(Control + "2"), disabled: !root.menu-ready },
+            { },
+            { id: "spread", title: "Two-page spread", kind: 1, checked: root.dual-mode, disabled: !root.menu-ready },
+            { id: "present", title: "Presentation", shortcut: @keys(F5), disabled: !root.menu-ready },
+            { },
+            // Through the places links were followed from.
+            { id: "back", title: "Back", shortcut: @keys(Alt + LeftArrow), shortcut-text: "Alt+←", disabled: !root.menu-ready || !root.can-go-back },
+            { id: "forward", title: "Forward", shortcut: @keys(Alt + RightArrow), shortcut-text: "Alt+→", disabled: !root.menu-ready || !root.can-go-forward },
+            { },
+            { id: "theme", title: "Theme", submenu: 1 },
+        ] },
+        { title: "Page", letter: @keys(Alt + "p"), rows: [
+            // The selection while organizing, else the page in view. The key
+            // handler takes these arrows: a text field uses them too.
+            { id: "rotate-left", title: "Rotate left", shortcut-text: "Ctrl+←", disabled: !root.menu-ready },
+            { id: "rotate-right", title: "Rotate right", shortcut-text: "Ctrl+→", disabled: !root.menu-ready },
+            { id: "bookmark", title: root.current-bookmarked ? "Remove bookmark" : "Bookmark this page", shortcut: @keys(Control + "d"), disabled: !root.menu-ready },
+            { },
+            { id: "organize", title: "Organize pages (O)", kind: 1, checked: root.organizer, shortcut: @keys(F8), disabled: !root.menu-ready },
+            { id: "extract", title: "Extract as PDF…", disabled: !root.menu-ready || !root.pages-at-hand },
+            { id: "delete-page", title: root.organizer ? "Delete selected pages" : "Delete page", disabled: !root.menu-ready || !root.pages-at-hand },
+            { },
+            { id: "reset-pages", title: "Reset page order and pages", disabled: !root.menu-ready || !root.reordered },
+        ] },
+        { title: "Tools", letter: @keys(Alt + "t"), rows: [
+            // Single letters: they switch off wherever no tool can be used.
+            { id: "tool-select", title: "Select", kind: 2, checked: root.tool == 0, shortcut: @keys("v"), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { },
+            { id: "tool-highlight", title: "Highlight", kind: 2, checked: root.tool == 1 && root.markup-kind == 0, shortcut: @keys("h"), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-underline", title: "Underline", kind: 2, checked: root.tool == 1 && root.markup-kind == 1, shortcut: @keys("u"), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-strike", title: "Strikethrough", kind: 2, checked: root.tool == 1 && root.markup-kind == 2, shortcut: @keys("k"), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { },
+            { id: "tool-text", title: "Text", kind: 2, checked: root.tool == 3, shortcut: @keys("t"), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-image", title: "Image", kind: 2, checked: root.tool == 2, shortcut: @keys("i"), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-stamp", title: "Stamp", kind: 2, checked: root.tool == 4, shortcut: @keys("s"), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "stamps", title: "Manage stamps…", disabled: root.modal-open },
+            { },
+            { id: "ocr-page", title: "Recognize text on this page (OCR)", disabled: !root.menu-ready || !root.current-image-only || root.current-ocr-done || root.ocr-batch-running },
+            { id: "ocr-all", title: "Recognize text on all pages (OCR)", disabled: !root.menu-ready || !root.has-ocr-candidates || root.ocr-batch-running },
+        ] },
+    ];
+    property <[[MenuRow]]> submenus: [
+        [
+            { id: "theme-system", title: "Same as the system", kind: 2, checked: root.theme == 0 },
+            { id: "theme-light", title: "Light", kind: 2, checked: root.theme == 1 },
+            { id: "theme-dark", title: "Dark", kind: 2, checked: root.theme == 2 },
+        ],
+    ];
+    // Whether there is a page to act on: while organizing, the selected ones.
+    property <bool> pages-at-hand: !root.organizer || root.organizer-selection-count > 0;
+
+    // What each entry does, by id. Buttons and lists use the same ids.
+    function run(id: string) {
+        if (id == "open") { root.open-file-requested(); }
+        else if (id == "save") { root.save-requested(); }
+        else if (id == "save-as") { root.save-as-requested(); }
+        else if (id == "export") { root.export-requested(); }
+        else if (id == "merge") { root.merge-requested(); }
+        else if (id == "print") { root.print-requested(); }
+        else if (id == "protect") { root.encrypt-requested(); }
+        else if (id == "signatures") { root.signatures-requested(); }
+        else if (id == "quit") { root.quit-requested(); }
+        else if (id == "undo") { root.undo-requested(); }
+        else if (id == "redo") { root.redo-requested(); }
+        else if (id == "copy") { root.copy-requested(); }
+        else if (id == "highlight-selection") { root.highlight-requested(); }
+        else if (id == "edit-text") { root.edit-text-requested(); }
+        else if (id == "replace-image") { root.image-replace-requested(); }
+        else if (id == "save-image") { root.image-save-requested(); }
+        else if (id == "delete-annotation") { root.annotation-delete-requested(); }
+        else if (id == "find") { toolbar.focus-search(); }
+        else if (id == "find-next") { root.search-next-requested(); }
+        else if (id == "find-previous") { root.search-previous-requested(); }
+        else if (id == "zoom-in") { root.zoom-in-requested(); }
+        else if (id == "zoom-out") { root.zoom-out-requested(); }
+        else if (id == "fit-page") { root.fit-page-requested(); }
+        else if (id == "fit-width") { root.fit-width-requested(); }
+        else if (id == "spread") { root.dual-mode = !root.dual-mode; root.spread-toggle-requested(); }
+        else if (id == "present") { root.presentation-toggle-requested(); }
+        else if (id == "back") { root.go-back-requested(); }
+        else if (id == "forward") { root.go-forward-requested(); }
+        else if (id == "theme-system") { root.theme-selected(0); }
+        else if (id == "theme-light") { root.theme-selected(1); }
+        else if (id == "theme-dark") { root.theme-selected(2); }
+        else if (id == "rotate-left") { root.rotate-counter-clockwise-requested(); }
+        else if (id == "rotate-right") { root.rotate-clockwise-requested(); }
+        else if (id == "bookmark") { root.bookmark-toggle-requested(); }
+        else if (id == "organize") { root.organizer-toggle-requested(); }
+        else if (id == "extract") {
+            if (root.organizer) { root.organizer-extract-requested(); } else { root.extract-requested(); }
+        }
+        else if (id == "delete-page") {
+            if (root.organizer) { root.organizer-delete-requested(); } else { root.page-delete-requested(); }
+        }
+        else if (id == "reset-pages") { root.reset-pages-requested(); }
+        else if (id == "tool-select") { root.tool-selected(0); }
+        else if (id == "tool-highlight") { root.markup-kind-selected(0); root.tool-selected(1); }
+        else if (id == "tool-underline") { root.markup-kind-selected(1); root.tool-selected(1); }
+        else if (id == "tool-strike") { root.markup-kind-selected(2); root.tool-selected(1); }
+        else if (id == "tool-text") { root.tool-selected(3); }
+        else if (id == "tool-image") { root.tool-selected(2); }
+        else if (id == "tool-stamp") { root.tool-selected(4); }
+        else if (id == "stamps") { root.stamps-requested(); }
+        else if (id == "ocr-page") { root.ocr-requested(); }
+        else if (id == "ocr-all") { root.ocr-batch-requested(); }
+    }
+
+    // The native menu of macOS and Windows. Hidden, as elsewhere, it still
+    // provides the shortcuts, which work wherever the focus is: they come
+    // before the focused element, so a key that a text field uses must be
+    // `quiet` while one has the focus.
+    //
+    // No row may *be* anything else because of the focus: opening a native
+    // menu moves it, and Slint renumbers the entries when what they read
+    // changes, so the open menu would hold dead ones.
     MenuBar {
-        // Presentation mode is meant to be nothing but the page on black;
-        // the shortcuts keep working while it is hidden.
-        visible: !root.presentation;
-
-        Menu {
-            title: "File";
-            MenuItem {
-                title: "Open…";
-                shortcut: @keys(Control + "o");
-                enabled: !root.modal-open;
-                activated => { root.open-file-requested(); }
+        visible: root.native-menu && !root.presentation;
+        for menu in root.menus: Menu {
+            title: menu.title;
+            for row in menu.rows: MenuItem {
+                // How Slint tells a separator. A row with a submenu becomes
+                // one too: the submenu follows it, and it must be the last.
+                title: row.id == "" || row.submenu > 0 ? "\u{e001}⸺" : row.title;
+                shortcut: row.quiet || app-menu.open >= 0 ? @keys() : row.shortcut;
+                enabled: !row.disabled;
+                // Not `checkable`: the menu would flip it by itself.
+                icon: row.checked ? Icons.check : @image-url("");
+                activated => { root.run(row.id); }
             }
-            MenuSeparator {}
-            MenuItem {
-                title: "Save";
-                shortcut: @keys(Control + "s");
-                enabled: root.menu-ready && root.save-ready;
-                activated => { root.save-requested(); }
-            }
-            MenuItem {
-                title: "Save As…";
-                shortcut: @keys(Control + Shift + "s");
-                enabled: root.menu-ready;
-                activated => { root.save-as-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Export page as image…";
-                shortcut: @keys(Control + "e");
-                enabled: root.menu-ready;
-                activated => { root.export-requested(); }
-            }
-            MenuItem {
-                title: "Extract page as PDF…";
-                enabled: root.menu-ready;
-                activated => { root.extract-requested(); }
-            }
-            MenuItem {
-                title: "Merge with other PDFs…";
-                enabled: root.menu-ready;
-                activated => { root.merge-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Print…";
-                shortcut: @keys(Control + "p");
-                enabled: root.menu-ready;
-                activated => { root.print-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Protect…";
-                enabled: root.menu-ready;
-                activated => { root.encrypt-requested(); }
-            }
-            MenuItem {
-                title: "Digital signatures…";
-                enabled: root.menu-ready && root.has-signatures;
-                activated => { root.signatures-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Quit";
-                shortcut: @keys(Control + "q");
-                enabled: !root.modal-open;
-                activated => { root.quit-requested(); }
-            }
-        }
-
-        Menu {
-            title: "Edit";
-            // Undo, redo and copy are menu shortcuts — they work wherever the
-            // focus is — but switch off while a text field is being typed
-            // into (`document-keys`), so the field keeps its own.
-            MenuItem {
-                title: "Undo";
-                shortcut: @keys(Control + "z");
-                enabled: root.document-keys && root.can-undo;
-                activated => { root.undo-requested(); }
-            }
-            MenuItem {
-                // Ctrl+Shift+Z does the same (root key handler).
-                title: "Redo";
-                shortcut: @keys(Control + "y");
-                enabled: root.document-keys && root.can-redo;
-                activated => { root.redo-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Copy";
-                shortcut: @keys(Control + "c");
-                enabled: root.document-keys && root.selection-active;
-                activated => { root.copy-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Highlight selection";
-                shortcut: @keys(Control + "h");
-                enabled: root.menu-ready && root.selection-active;
-                activated => { root.highlight-requested(); }
-            }
-            MenuItem {
-                title: "Replace text…";
-                shortcut: @keys(Control + "t");
-                enabled: root.menu-ready && root.selection-active;
-                activated => { root.edit-text-requested(); }
-            }
-            MenuItem {
-                title: "Replace image…";
-                enabled: root.menu-ready && root.image-selected;
-                activated => { root.image-replace-requested(); }
-            }
-            MenuItem {
-                title: "Save image as…";
-                enabled: root.menu-ready && root.image-selected;
-                activated => { root.image-save-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                // Click an annotation with the Select tool first. The Delete
-                // key does the same while one is selected.
-                title: "Delete annotation";
-                enabled: root.menu-ready && root.annotation-selected;
-                activated => { root.annotation-delete-requested(); }
-            }
-            MenuItem {
-                // The current page. While organizing, the Delete key and the
-                // contextual row act on the whole grid selection instead.
-                title: "Delete page";
-                enabled: root.menu-ready && !root.organizer;
-                activated => { root.page-delete-requested(); }
-            }
-            MenuItem {
-                title: "Reset page edits";
-                enabled: root.menu-ready && root.reordered;
-                activated => { root.reset-pages-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Find…";
-                shortcut: @keys(Control + "f");
-                enabled: root.menu-ready;
-                activated => { toolbar.focus-search(); }
-            }
-            MenuItem {
-                title: "Find next";
-                shortcut: @keys(F3);
-                enabled: root.menu-ready && root.search-active;
-                activated => { root.search-next-requested(); }
-            }
-            MenuItem {
-                title: "Find previous";
-                shortcut: @keys(Shift + F3);
-                enabled: root.menu-ready && root.search-active;
-                activated => { root.search-previous-requested(); }
-            }
-        }
-
-        Menu {
-            title: "View";
-            // Zoom follows the convention of every reader and browser.
-            // Plain + / − (and Ctrl+= on layouts where + needs Shift) also
-            // work, from the root key handler.
-            MenuItem {
-                title: "Zoom in";
-                shortcut: @keys(Control + Shift? + "+");
-                enabled: root.menu-ready;
-                activated => { root.zoom-in-requested(); }
-            }
-            MenuItem {
-                title: "Zoom out";
-                shortcut: @keys(Control + "-");
-                enabled: root.menu-ready;
-                activated => { root.zoom-out-requested(); }
-            }
-            MenuItem {
-                // Acrobat's numbering: Ctrl+0 fits the page, Ctrl+2 its width.
-                title: "Fit page (F, P)";
-                shortcut: @keys(Control + "0");
-                enabled: root.menu-ready;
-                activated => { root.fit-page-requested(); }
-            }
-            MenuItem {
-                title: "Fit width (F, W)";
-                shortcut: @keys(Control + "2");
-                enabled: root.menu-ready;
-                activated => { root.fit-width-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Rotate left";
-                enabled: root.menu-ready;
-                activated => { root.rotate-counter-clockwise-requested(); }
-            }
-            MenuItem {
-                title: "Rotate right";
-                enabled: root.menu-ready;
-                activated => { root.rotate-clockwise-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Two-page spread";
-                checkable: true;
-                checked <=> root.dual-mode;
-                enabled: root.menu-ready;
-                activated => { root.spread-toggle-requested(); }
-            }
-            MenuItem {
-                // Plain items, not `checkable`: activating one assigns its
-                // `checked`, which drops a one-way binding and leaves the
-                // mark stale. The toolbar shows which mode/tool is active.
-                title: "Organize pages (O)";
-                shortcut: @keys(F8);
-                enabled: root.menu-ready;
-                activated => { root.organizer-toggle-requested(); }
-            }
-            MenuItem {
-                // Returns to where a link was followed from.
-                title: "Back";
-                shortcut: @keys(Alt + LeftArrow);
-                enabled: root.menu-ready && root.can-go-back;
-                activated => { root.go-back-requested(); }
-            }
-            MenuItem {
-                title: "Forward";
-                shortcut: @keys(Alt + RightArrow);
-                enabled: root.menu-ready && root.can-go-forward;
-                activated => { root.go-forward-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Presentation";
-                shortcut: @keys(F5);
-                enabled: root.menu-ready;
-                activated => { root.presentation-toggle-requested(); }
-            }
-            MenuSeparator {}
-            Menu {
+            if menu.submenu > 0: Menu {
                 title: "Theme";
-                MenuItem {
-                    title: "Same as the system";
-                    checkable: true;
-                    checked <=> root.theme-system;
-                    activated => { root.theme-selected(0); }
-                }
-                MenuItem {
-                    title: "Light";
-                    checkable: true;
-                    checked <=> root.theme-light;
-                    activated => { root.theme-selected(1); }
-                }
-                MenuItem {
-                    title: "Dark";
-                    checkable: true;
-                    checked <=> root.theme-dark;
-                    activated => { root.theme-selected(2); }
+                for row in root.submenus[menu.submenu - 1]: MenuItem {
+                    title: row.title;
+                    icon: row.checked ? Icons.check : @image-url("");
+                    activated => { root.run(row.id); }
                 }
             }
         }
-
-        Menu {
-            title: "Tools";
+        if !root.native-menu: Menu {
+            title: "Keyboard";
             MenuItem {
-                title: "Select text";
-                shortcut: root.tool-keys ? @keys("v") : @keys();
-                enabled: root.menu-ready;
-                activated => { root.tool-selected(0); }
+                title: "Open the menu";
+                shortcut: @keys(F10);
+                enabled: !root.modal-open && !root.presentation;
+                activated => { app-menu.toggle(); }
             }
-            MenuSeparator {}
-            MenuItem {
-                title: "Highlight";
-                shortcut: root.tool-keys ? @keys("h") : @keys();
-                enabled: root.menu-ready;
-                activated => { root.markup-kind-selected(0); root.tool-selected(1); }
-            }
-            MenuItem {
-                title: "Underline";
-                shortcut: root.tool-keys ? @keys("u") : @keys();
-                enabled: root.menu-ready;
-                activated => { root.markup-kind-selected(1); root.tool-selected(1); }
-            }
-            MenuItem {
-                title: "Strike through";
-                shortcut: root.tool-keys ? @keys("k") : @keys();
-                enabled: root.menu-ready;
-                activated => { root.markup-kind-selected(2); root.tool-selected(1); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Add text box";
-                shortcut: root.tool-keys ? @keys("t") : @keys();
-                enabled: root.menu-ready;
-                activated => { root.tool-selected(3); }
-            }
-            MenuItem {
-                title: "Pick image";
-                shortcut: root.tool-keys ? @keys("i") : @keys();
-                enabled: root.menu-ready;
-                activated => { root.tool-selected(2); }
-            }
-            MenuItem {
-                title: "Place a signature stamp";
-                shortcut: root.tool-keys ? @keys("s") : @keys();
-                enabled: root.menu-ready;
-                activated => { root.tool-selected(4); }
-            }
-            MenuItem {
-                title: "Signature stamps…";
-                enabled: !root.modal-open;
-                activated => { root.stamps-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: root.current-bookmarked ? "Remove bookmark" : "Bookmark this page";
-                shortcut: @keys(Control + "d");
-                enabled: root.menu-ready;
-                activated => { root.bookmark-toggle-requested(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: "Recognize text on this page (OCR)";
-                enabled: root.menu-ready && root.current-image-only
-                    && !root.current-ocr-done && !root.ocr-batch-running;
-                activated => { root.ocr-requested(); }
-            }
-            MenuItem {
-                title: "Recognize text on all pages (OCR)";
-                enabled: root.menu-ready && root.has-ocr-candidates
-                    && !root.ocr-batch-running;
-                activated => { root.ocr-batch-requested(); }
+            for menu[index] in root.menus: MenuItem {
+                title: menu.title;
+                shortcut: menu.letter;
+                enabled: !root.modal-open && !root.presentation;
+                activated => { app-menu.open-menu(index); }
             }
         }
     }
@@ -887,6 +750,7 @@ export component AppWindow inherits Window {
     key-handler := FocusScope {
         changed has-focus => {
             if (self.has-focus) {
+                root.search-had-focus = false;
                 root.leave-text();
             }
         }
@@ -1075,6 +939,7 @@ export component AppWindow inherits Window {
         }
 
         VerticalLayout {
+            padding-top: app-menu.bar-height;
             toolbar := ToolBar {
                 current-page: root.current-page;
                 page-count: root.page-count;
@@ -1305,6 +1170,23 @@ export component AppWindow inherits Window {
             StatusBar {
                 text: root.status-text;
             }
+        }
+
+        app-menu := MenuLayer {
+            width: 100%;
+            height: 100%;
+            bar-shown: !root.native-menu;
+            menus: root.menus;
+            submenus: root.submenus;
+            // Back to whatever had the keyboard.
+            closed => {
+                if (root.search-had-focus) {
+                    toolbar.focus-search();
+                } else {
+                    key-handler.focus();
+                }
+            }
+            activated(id) => { root.run(id); }
         }
 
         // Presentation overlay: drawn above the regular UI (which keeps its

@@ -35,7 +35,7 @@ use crate::resize_handles::{handle_at, handles, resized_stamp, resized_text_box,
 use crate::stamp_geometry::{default_stamp_size, stamp_view_rect};
 use crate::render_worker::{RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
 use crate::{
-    AppWindow, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PageSlot, RecentEntry,
+    AppWindow, MenuKeys, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PageSlot, RecentEntry,
     SearchHighlight, SelectionRect, SignatureRow, StampRow, TextEditRect,
     PaletteColor, ResizeHandle,
 };
@@ -444,6 +444,10 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         }
     });
 
+    window.global::<MenuKeys>().on_next_with_letter(|rows, from, letter| {
+        let titles: Vec<String> = rows.iter().map(|row| row.title.into()).collect();
+        next_with_letter(&titles, from, &letter)
+    });
     wire_open_dialog(window, state.clone(), cache.clone());
     wire_navigation(window, state.clone(), cache.clone());
     wire_zoom(window, state.clone(), cache.clone());
@@ -488,6 +492,21 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     if let Some(path) = initial_document {
         open_document_at(window, &state, &cache, &path);
     }
+}
+
+/// The next menu row after `from` (-1: none yet), going round, whose title
+/// starts with `letter`; -1 when there is none.
+fn next_with_letter(titles: &[String], from: i32, letter: &str) -> i32 {
+    let letter = letter.to_lowercase();
+    if letter.trim().is_empty() {
+        return -1;
+    }
+    let start = usize::try_from(from + 1).unwrap_or(0);
+    (0..titles.len())
+        .map(|step| (start + step) % titles.len())
+        .find(|&index| titles[index].to_lowercase().starts_with(&letter))
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(-1)
 }
 
 fn wire_recent_files(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
@@ -3291,14 +3310,13 @@ pub fn wire_theme(window: &AppWindow, mut settings: InterfaceSettings) {
 }
 
 fn show_theme(window: &AppWindow, theme: ThemeChoice) {
-    window.invoke_apply_theme(match theme {
+    let index = match theme {
         ThemeChoice::System => 0,
         ThemeChoice::Light => 1,
         ThemeChoice::Dark => 2,
-    });
-    window.set_theme_system(theme == ThemeChoice::System);
-    window.set_theme_light(theme == ThemeChoice::Light);
-    window.set_theme_dark(theme == ThemeChoice::Dark);
+    };
+    window.invoke_apply_theme(index);
+    window.set_theme(index);
 }
 
 /// Wires the text-box tool's own callbacks: the typing box losing the
@@ -7058,6 +7076,18 @@ mod tests {
         assert!(tracker.stale.is_empty());
         assert!(!tracker.accept(generation, 3));
         assert!(tracker.accept(generation, 6), "still wanted: it stayed in range");
+    }
+
+    #[test]
+    fn a_letter_goes_to_the_next_menu_row_that_starts_with_it() {
+        let titles = ["Save", "", "Export", "Print…", "Save As…"].map(str::to_owned);
+        assert_eq!(next_with_letter(&titles, -1, "s"), 0);
+        assert_eq!(next_with_letter(&titles, 0, "S"), 4);
+        assert_eq!(next_with_letter(&titles, 4, "s"), 0, "round to the start");
+        assert_eq!(next_with_letter(&titles, 3, "p"), 3, "the only one");
+        assert_eq!(next_with_letter(&titles, 0, "z"), -1);
+        assert_eq!(next_with_letter(&titles, 0, " "), -1);
+        assert_eq!(next_with_letter(&[], -1, "s"), -1);
     }
 
     #[test]

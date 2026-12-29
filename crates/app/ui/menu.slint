@@ -1,0 +1,599 @@
+// A menu bar that the keyboard can open (the toolkit's own cannot, on
+// Linux). It covers the window, to place its panels anywhere in it, but takes
+// no click while it is closed. The same panel also shows the lists that open
+// from a button or from a right click.
+//
+// Entries come as tables, so that the same ones can feed the native menu of
+// macOS and Windows. No separator may be first, last or next to another.
+//
+// Slint 1.17 has no menu roles: a screen reader hears "button".
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+
+export struct MenuRow {
+    // What `activated` reports. Empty for a separator.
+    id: string,
+    title: string,
+    shortcut: keys,
+    // How to write the shortcut when Slint's own way will not do.
+    shortcut-text: string,
+    // The shortcut does nothing now, although the entry can be chosen: a
+    // text field is using the key.
+    quiet: bool,
+    disabled: bool,
+    // 0 an action, 1 on or off, 2 one of several.
+    kind: int,
+    checked: bool,
+    // Position in `submenus` plus one; 0 for none.
+    submenu: int,
+}
+
+export struct MenuTitle {
+    title: string,
+    // Opens it from anywhere.
+    letter: keys,
+    rows: [MenuRow],
+    // The submenu that its last row opens, for the native menu, which needs
+    // to know it apart. 0 for none.
+    submenu: int,
+}
+
+// Answered by Rust: Slint has no loops.
+export global MenuKeys {
+    // The next row after `from`, going round, whose title starts with the
+    // letter; -1 for none.
+    pure callback next-with-letter([MenuRow], int, string) -> int;
+}
+
+component Glyph inherits Image {
+    width: 16px;
+    height: 16px;
+    colorize: Theme.text;
+    accessible-role: none;
+}
+
+component RowFace inherits Rectangle {
+    in property <MenuRow> entry;
+    in property <bool> current;
+    // The row the keys act on. One whose submenu has them is only marked.
+    in property <bool> focused;
+    in property <string> shortcut;
+    // The pointer is here, at this place of the window.
+    callback pointed(length, length);
+    callback chosen();
+
+    height: 30px;
+    border-radius: Theme.radius;
+    background: root.current ? Theme.selected : transparent;
+    border-width: root.current && root.focused ? 1px : 0px;
+    border-color: Theme.accent;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        opacity: root.entry.disabled ? 0.5 : 1;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                if root.entry.checked && root.entry.kind == 1: Glyph { source: Icons.check; }
+                if root.entry.checked && root.entry.kind == 2: Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.text;
+                }
+            }
+        }
+        Text {
+            text: root.entry.title;
+            color: Theme.text;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        Rectangle { width: 16px; }
+        Text {
+            text: root.shortcut;
+            color: root.current ? Theme.text : Theme.text-secondary;
+            font-size: Theme.tab-text-size;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                if root.entry.submenu > 0: Glyph {
+                    source: Icons.chevron-right;
+                }
+            }
+        }
+    }
+    TouchArea {
+        changed mouse-x => { self.report(); }
+        changed mouse-y => { self.report(); }
+        function report() {
+            if (self.has-hover) {
+                root.pointed(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        clicked => { root.chosen(); }
+    }
+}
+
+// One row that the arrows can reach. Whoever uses it says what it is to a
+// screen reader.
+component FocusRow inherits FocusScope {
+    in property <MenuRow> entry;
+    in property <bool> current;
+    // False while its submenu has the keyboard; it stays marked.
+    in property <bool> keyboard-here: true;
+    callback pointed(length, length);
+    callback chosen();
+    property <string> shortcut: root.entry.shortcut-text != "" ? root.entry.shortcut-text : root.entry.shortcut.to-string();
+
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    accessible-role: button;
+    accessible-label: root.entry.title;
+    // Read after the name.
+    accessible-description: root.shortcut;
+    accessible-enabled: !root.entry.disabled;
+    accessible-action-default => { root.chosen(); }
+
+    changed current => { root.follow(); }
+    changed keyboard-here => { root.follow(); }
+    init => { root.follow(); }
+    function follow() {
+        if (root.current && root.keyboard-here) {
+            root.focus();
+        }
+    }
+
+    VerticalLayout {
+        RowFace {
+            entry: root.entry;
+            shortcut: root.shortcut;
+            current: root.current;
+            focused: root.keyboard-here;
+            pointed(x, y) => { root.pointed(x, y); }
+            chosen => { root.chosen(); }
+        }
+    }
+}
+
+// Says that a panel has more rows on that side; a click brings them.
+component MoreRows inherits Rectangle {
+    in property <image> icon;
+    callback clicked();
+    height: 20px;
+    background: touch.has-hover ? Theme.hover : Theme.panel;
+    Glyph { source: root.icon; }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Panel inherits Rectangle {
+    in property <string> name;
+    in property <[MenuRow]> rows;
+    in property <length> height-limit;
+    // Row with the keyboard; -1 for none.
+    in property <int> current: -1;
+    // Whether the keyboard is here, and not in the submenu.
+    in property <bool> active;
+    in property <bool> submenu-open;
+    callback entered(int);
+    callback chosen(int);
+    // Where the row with the keyboard is, for its submenu.
+    callback row-placed(length);
+
+    // Where the pointer was last seen. A row that opens or scrolls under a
+    // pointer at rest must not take the keyboard's place.
+    property <length> pointer-x: -1px;
+    property <length> pointer-y: -1px;
+    function point(index: int, x: length, y: length) {
+        if (root.pointer-x >= 0px && (abs(x - root.pointer-x) > 0.5px || abs(y - root.pointer-y) > 0.5px)) {
+            root.entered(index);
+        }
+        root.pointer-x = x;
+        root.pointer-y = y;
+    }
+
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.control-border;
+    border-radius: Theme.popup-radius;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: Theme.shadow;
+    width: max(220px, column.preferred-width);
+    height: min(root.height-limit, column.preferred-height);
+
+    accessible-role: groupbox;
+    accessible-label: root.name;
+
+    flick := Flickable {
+        width: 100%;
+        height: 100%;
+        viewport-height: column.preferred-height;
+        interactive: false;
+
+        function scroll(position: length) {
+            self.viewport-y = min(0px, max(self.height - self.viewport-height, position));
+        }
+
+        column := VerticalLayout {
+            width: root.width;
+            padding: 5px;
+
+            for row[index] in root.rows: slot := Rectangle {
+                property <bool> current: root.current == index;
+                height: row.id == "" ? 9px : 30px;
+
+                // Keeps it in sight in a window too low for the whole menu.
+                changed current => {
+                    if (self.current) {
+                        if (slot.y + slot.height + 24px > flick.height - flick.viewport-y) {
+                            flick.scroll(flick.height - slot.y - slot.height - 24px);
+                        } else if (slot.y - 24px < -flick.viewport-y) {
+                            flick.scroll(24px - slot.y);
+                        }
+                        root.row-placed(slot.y + flick.viewport-y);
+                    }
+                }
+
+                if row.id == "": Rectangle {
+                    y: 4px;
+                    height: 1px;
+                    background: Theme.divider;
+                }
+                VerticalLayout {
+                    if row.id != "" && row.kind == 0 && row.submenu == 0: FocusRow {
+                        entry: row;
+                        current: slot.current;
+                        pointed(x, y) => { root.point(index, x, y); }
+                        chosen => { root.chosen(index); }
+                    }
+                    if row.id != "" && row.submenu > 0: FocusRow {
+                        accessible-expandable: true;
+                        accessible-expanded: root.current == index && root.submenu-open;
+                        accessible-action-expand => { root.chosen(index); }
+                        entry: row;
+                        current: slot.current;
+                        keyboard-here: root.active;
+                        pointed(x, y) => { root.point(index, x, y); }
+                        chosen => { root.chosen(index); }
+                    }
+                    if row.id != "" && row.kind == 1: FocusRow {
+                        accessible-role: checkbox;
+                        accessible-checkable: true;
+                        accessible-checked: row.checked;
+                        entry: row;
+                        current: slot.current;
+                        pointed(x, y) => { root.point(index, x, y); }
+                        chosen => { root.chosen(index); }
+                    }
+                    if row.id != "" && row.kind == 2: FocusRow {
+                        accessible-role: radio-button;
+                        accessible-checkable: true;
+                        accessible-checked: row.checked;
+                        entry: row;
+                        current: slot.current;
+                        pointed(x, y) => { root.point(index, x, y); }
+                        chosen => { root.chosen(index); }
+                    }
+                }
+            }
+        }
+    }
+    if flick.viewport-y < -1px: MoreRows {
+        y: 1px;
+        x: 1px;
+        width: parent.width - 2px;
+        icon: Icons.chevron-up;
+        clicked => { flick.scroll(flick.viewport-y + 90px); }
+    }
+    if flick.viewport-y > flick.height - flick.viewport-height + 1px: MoreRows {
+        y: parent.height - self.height - 1px;
+        x: 1px;
+        width: parent.width - 2px;
+        icon: Icons.chevron-down;
+        clicked => { flick.scroll(flick.viewport-y - 90px); }
+    }
+}
+
+component Title inherits Rectangle {
+    in property <string> text;
+    in property <bool> open;
+    callback chosen();
+    callback entered();
+
+    border-radius: Theme.radius;
+    background: root.open ? Theme.selected : (touch.has-hover ? Theme.hover : transparent);
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-default => { root.chosen(); }
+    accessible-action-expand => { root.chosen(); }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.text-size;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    touch := TouchArea {
+        // On the press, so that one gesture can open it and choose.
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.chosen();
+            }
+        }
+        changed has-hover => { if (self.has-hover) { root.entered(); } }
+    }
+}
+
+export component MenuLayer inherits Rectangle {
+    in property <[MenuTitle]> menus;
+    in property <[[MenuRow]]> submenus;
+    // What `show-list` shows.
+    in property <[MenuRow]> list-rows;
+    out property <int> open: -1;
+    // Not on the systems that show their own.
+    in property <bool> bar-shown: true;
+    out property <length> bar-height: root.bar-shown ? 32px : 0px;
+    // An entry was chosen; the menu is closed by then.
+    callback activated(id: string);
+    // Gives the keyboard back to whatever had it.
+    callback closed();
+
+    property <int> current: -1;
+    property <int> submenu: 0;
+    property <int> submenu-current: -1;
+    property <length> anchor;
+    property <length> submenu-top;
+    // Stands for the list in `open`.
+    property <int> list: 100;
+    property <length> list-x;
+    property <length> list-y;
+    property <string> list-name;
+    property <[MenuRow]> rows: root.open == root.list ? root.list-rows
+        : (root.open >= 0 ? root.menus[root.open].rows : []);
+    property <[MenuRow]> submenu-rows: root.submenu > 0 ? root.submenus[root.submenu - 1] : [];
+
+    // F10: opens the first menu, or closes the one that is open.
+    public function toggle() {
+        if (root.open >= 0) {
+            root.close();
+        } else {
+            root.show(0, 0);
+        }
+    }
+    // Opens a menu of the bar on its first entry.
+    public function open-menu(menu: int) {
+        root.show(menu, 0);
+    }
+    // Opens `list-rows` at a place of the window; `row` gets the keyboard,
+    // -1 for none yet.
+    public function show-list(name: string, x: length, y: length, row: int) {
+        root.list-name = name;
+        root.list-x = x;
+        root.list-y = y;
+        root.show(root.list, row);
+    }
+    function show(menu: int, row: int) {
+        root.submenu = 0;
+        root.submenu-current = -1;
+        root.current = -1;
+        root.open = menu;
+        root.current = row;
+        if (row < 0) {
+            keyboard.focus();
+        }
+    }
+    function close() {
+        root.open = -1;
+        root.current = -1;
+        root.submenu = 0;
+        root.submenu-current = -1;
+        root.closed();
+    }
+    function open-submenu(row: int) {
+        root.submenu = root.rows[root.current].submenu;
+        root.submenu-current = row;
+        if (row < 0) {
+            keyboard.focus();
+        }
+    }
+    function close-submenu() {
+        root.submenu = 0;
+        root.submenu-current = -1;
+    }
+    function choose(row: MenuRow) {
+        if (!row.disabled) {
+            root.close();
+            root.activated(row.id);
+        }
+    }
+    // The next row in a direction, going round and over a separator.
+    pure function next(rows: [MenuRow], from: int, by: int) -> int {
+        return root.over(rows, root.wrapped(from < 0 && by < 0 ? rows.length - 1 : from + by, rows.length), by);
+    }
+    pure function wrapped(index: int, count: int) -> int {
+        return index < 0 ? count - 1 : (index >= count ? 0 : index);
+    }
+    pure function over(rows: [MenuRow], index: int, by: int) -> int {
+        return rows[index].id == "" ? index + by : index;
+    }
+
+    function go-to-letter(letter: string) {
+        if (root.submenu > 0) {
+            if (MenuKeys.next-with-letter(root.submenu-rows, root.submenu-current, letter) >= 0) {
+                root.submenu-current = MenuKeys.next-with-letter(root.submenu-rows, root.submenu-current, letter);
+            }
+        } else if (MenuKeys.next-with-letter(root.rows, root.current, letter) >= 0) {
+            root.current = MenuKeys.next-with-letter(root.rows, root.current, letter);
+        }
+    }
+
+    // A click anywhere else closes the menu and does nothing more.
+    if root.open >= 0: TouchArea {
+        clicked => { root.close(); }
+        scroll-event(event) => { return accept; }
+    }
+
+    if root.bar-shown: Rectangle {
+        y: 0px;
+        height: root.bar-height;
+        background: Theme.chrome;
+        accessible-role: groupbox;
+        accessible-label: "Menu bar";
+
+        HorizontalLayout {
+            alignment: start;
+            padding: 2px;
+            padding-left: 4px;
+            for menu[index] in root.menus: title := Title {
+                text: menu.title;
+                open: root.open == index;
+                changed open => { if (self.open) { root.anchor = self.x; } }
+                chosen => {
+                    if (root.open == index) {
+                        root.close();
+                    } else {
+                        root.show(index, -1);
+                    }
+                }
+                entered => {
+                    if (root.open >= 0 && root.open != index) {
+                        root.show(index, -1);
+                    }
+                }
+            }
+        }
+    }
+
+    keyboard := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        enabled: root.open >= 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.submenu > 0) {
+                    root.close-submenu();
+                } else {
+                    root.close();
+                }
+            } else if (event.text == Key.F10 || event.text == Key.Tab || event.text == Key.Backtab) {
+                root.close();
+            } else if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                if (root.submenu > 0) {
+                    root.submenu-current = root.next(root.submenu-rows, root.submenu-current, event.text == Key.DownArrow ? 1 : -1);
+                } else {
+                    root.current = root.next(root.rows, root.current, event.text == Key.DownArrow ? 1 : -1);
+                }
+            } else if (event.text == Key.Home || event.text == Key.End) {
+                if (root.submenu > 0) {
+                    root.submenu-current = event.text == Key.Home ? 0 : root.submenu-rows.length - 1;
+                } else {
+                    root.current = event.text == Key.Home ? 0 : root.rows.length - 1;
+                }
+            } else if (event.text == Key.LeftArrow) {
+                if (root.submenu > 0) {
+                    root.close-submenu();
+                } else if (root.open != root.list) {
+                    root.show(root.wrapped(root.open - 1, root.menus.length), 0);
+                }
+            } else if (event.text == Key.RightArrow) {
+                if (root.submenu == 0 && root.current >= 0 && root.rows[root.current].submenu > 0) {
+                    root.open-submenu(0);
+                } else if (root.open != root.list) {
+                    root.show(root.wrapped(root.open + 1, root.menus.length), 0);
+                }
+            } else if (event.text == Key.Return || event.text == " ") {
+                if (root.submenu > 0) {
+                    if (root.submenu-current >= 0) {
+                        root.choose(root.submenu-rows[root.submenu-current]);
+                    }
+                } else if (root.current >= 0) {
+                    if (root.rows[root.current].submenu > 0) {
+                        root.open-submenu(0);
+                    } else {
+                        root.choose(root.rows[root.current]);
+                    }
+                }
+            } else if (!event.modifiers.control && !event.modifiers.meta) {
+                root.go-to-letter(event.text);
+            }
+            // Nothing typed here may reach the document.
+            return accept;
+        }
+
+        if root.open >= 0: panel := Panel {
+            x: clamp(root.open == root.list ? root.list-x : root.anchor,
+                4px, max(4px, root.width - self.width - 4px));
+            y: root.open == root.list
+                ? clamp(root.list-y, 4px, max(4px, root.height - self.height - 6px)) : root.bar-height;
+            height-limit: root.height - (root.open == root.list ? 10px : root.bar-height + 6px);
+            name: root.open == root.list ? root.list-name : root.menus[root.open].title;
+            rows: root.rows;
+            current: root.current;
+            active: root.submenu == 0;
+            submenu-open: root.submenu > 0;
+            entered(index) => {
+                if (root.current != index) {
+                    root.close-submenu();
+                    root.current = index;
+                    if (root.rows[index].submenu > 0) {
+                        root.open-submenu(-1);
+                    }
+                }
+            }
+            chosen(index) => {
+                root.current = index;
+                if (root.rows[index].submenu > 0) {
+                    if (root.submenu == 0) {
+                        root.open-submenu(-1);
+                    }
+                } else {
+                    root.choose(root.rows[index]);
+                }
+            }
+            row-placed(top) => { root.submenu-top = self.y + top; }
+            changed width => { root.panel-width = self.width; }
+            changed x => { root.panel-x = self.x; }
+            init => { root.panel-x = self.x; root.panel-width = self.width; }
+        }
+
+        if root.submenu > 0: Panel {
+            // To the right, or to the left when it does not fit there.
+            x: root.panel-x + root.panel-width + self.width - 3px <= root.width - 4px
+                ? root.panel-x + root.panel-width - 3px
+                : max(4px, root.panel-x - self.width + 3px);
+            y: clamp(root.submenu-top - 5px, root.bar-height, max(root.bar-height, root.height - self.height - 6px));
+            height-limit: root.height - root.bar-height - 6px;
+            name: root.rows[root.current].title;
+            rows: root.submenu-rows;
+            current: root.submenu-current;
+            active: true;
+            entered(index) => { root.submenu-current = index; }
+            chosen(index) => { root.choose(root.submenu-rows[index]); }
+        }
+    }
+    property <length> panel-x;
+    property <length> panel-width;
+}
