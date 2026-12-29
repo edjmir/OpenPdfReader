@@ -697,20 +697,20 @@ msgid "Protect document"
 msgstr "Proteger documento"
 
 #: ui/app.slint
-msgid "Password to open (leave empty to allow opening without one):"
-msgstr "Contraseña para abrir (déjala vacía para abrir sin contraseña):"
+msgid "Password to open (optional)"
+msgstr "Contraseña para abrir (opcional)"
 
 #: ui/app.slint
-msgid "Open password"
-msgstr "Contraseña para abrir"
-
-#: ui/app.slint
-msgid "Confirm open password"
+msgid "Repeat the password to open"
 msgstr "Repite la contraseña para abrir"
 
 #: ui/app.slint
 msgid "Permissions"
 msgstr "Permisos"
+
+#: ui/app.slint
+msgid "Only the permissions password lifts these limits. It must be different from the one to open."
+msgstr "Solo la contraseña de permisos quita estos límites. Debe ser distinta de la contraseña para abrir."
 
 #: ui/app.slint
 msgid "Allow printing"
@@ -729,15 +729,11 @@ msgid "Allow commenting and forms"
 msgstr "Permitir comentarios y formularios"
 
 #: ui/app.slint
-msgid "Permissions password (required, and different from the open password):"
-msgstr "Contraseña de permisos (necesaria y distinta de la contraseña para abrir):"
-
-#: ui/app.slint
 msgid "Permissions password"
 msgstr "Contraseña de permisos"
 
 #: ui/app.slint
-msgid "Confirm permissions password"
+msgid "Repeat the permissions password"
 msgstr "Repite la contraseña de permisos"
 
 #: ui/app.slint

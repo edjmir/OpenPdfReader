@@ -5121,6 +5121,42 @@ fn wire_extract(window: &AppWindow, state: SharedAppState) {
     });
 }
 
+/// What the dialog asks for, as a PDF understands it, or what is wrong with it.
+///
+/// The permissions password is the owner's: whoever has it is above the
+/// limits, so it is needed, and different, as soon as there is one. Without
+/// limits it has nothing to do, and the password to open is both.
+fn asked_encryption(window: &AppWindow) -> Result<pdf_write::Encryption, slint::SharedString> {
+    let words = texts(window);
+    let open = window.get_encrypt_open_password().to_string();
+    let permissions = pdf_write::Permissions {
+        print: window.get_encrypt_allow_print(),
+        copy: window.get_encrypt_allow_copy(),
+        modify: window.get_encrypt_allow_modify(),
+        annotate: window.get_encrypt_allow_annotate(),
+    };
+    if open != window.get_encrypt_open_confirm().as_str() {
+        return Err(words.invoke_open_passwords_differ());
+    }
+    if !permissions.any_restricted() {
+        if open.is_empty() {
+            return Err(words.invoke_nothing_to_protect());
+        }
+        return Ok(pdf_write::Encryption { user_password: open.clone(), owner_password: open, permissions });
+    }
+    let owner = window.get_encrypt_owner_password().to_string();
+    if owner.is_empty() {
+        return Err(words.invoke_owner_password_missing());
+    }
+    if owner != window.get_encrypt_owner_confirm().as_str() {
+        return Err(words.invoke_owner_passwords_differ());
+    }
+    if owner == open {
+        return Err(words.invoke_owner_password_repeated());
+    }
+    Ok(pdf_write::Encryption { user_password: open, owner_password: owner, permissions })
+}
+
 fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
     // Toolbar "Protect…": choose an open password and/or permission
     // restrictions (modal), then save an AES-256 protected copy with the
@@ -5157,39 +5193,13 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
     let weak = window.as_weak();
     window.on_encrypt_submitted(move || {
         let Some(window) = weak.upgrade() else { return };
-        // Validation lives in Rust; the modal only collects the fields.
-        let open = window.get_encrypt_open_password().to_string();
-        let owner = window.get_encrypt_owner_password().to_string();
-        let permissions = pdf_write::Permissions {
-            print: window.get_encrypt_allow_print(),
-            copy: window.get_encrypt_allow_copy(),
-            modify: window.get_encrypt_allow_modify(),
-            annotate: window.get_encrypt_allow_annotate(),
+        let encryption = match asked_encryption(&window) {
+            Ok(encryption) => encryption,
+            Err(problem) => {
+                window.set_encrypt_error(problem);
+                return;
+            }
         };
-        let restricting = permissions.any_restricted();
-
-        if open != window.get_encrypt_open_confirm().as_str() {
-            window.set_encrypt_error(texts(&window).invoke_open_passwords_differ());
-            return;
-        }
-        if !restricting && open.is_empty() {
-            window.set_encrypt_error(texts(&window).invoke_nothing_to_protect());
-            return;
-        }
-        if restricting {
-            if owner.is_empty() {
-                window.set_encrypt_error(texts(&window).invoke_owner_password_missing());
-                return;
-            }
-            if owner != window.get_encrypt_owner_confirm().as_str() {
-                window.set_encrypt_error(texts(&window).invoke_owner_passwords_differ());
-                return;
-            }
-            if !open.is_empty() && owner == open {
-                window.set_encrypt_error(texts(&window).invoke_owner_password_repeated());
-                return;
-            }
-        }
         window.set_encrypt_prompt(false);
         window.set_encrypt_error("".into());
 
@@ -5222,14 +5232,6 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
                 edits,
                 format!("{}.pdf", texts(&window).invoke_copy_name(CopyKind::Protected, stem)),
             )
-        };
-        // Restrictions need a distinct owner password; plain protection uses
-        // the open password for both (qpdf's --allow-insecure path).
-        let owner_password = if restricting { owner } else { open.clone() };
-        let encryption = pdf_write::Encryption {
-            user_password: open,
-            owner_password,
-            permissions,
         };
 
         let weak = window.as_weak();
@@ -8035,5 +8037,144 @@ mod tests {
         window.invoke_edit_text_submitted();
         assert_eq!(state.borrow().text_edits().len(), 1);
         assert!(!window.get_edit_text_prompt());
+    }
+
+    /// Fills in the protection dialog, saves a copy as it says, and returns
+    /// what qpdf tells of that copy when given `password`.
+    fn protected_copy(window: &AppWindow, name: &str, password: &str) -> String {
+        let encryption = super::asked_encryption(window).unwrap();
+        let target = std::env::temp_dir().join(format!("openpdfreader-protect-{}-{name}.pdf", std::process::id()));
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/text.pdf");
+        pdf_write::save_encrypted(&source, &target, &Default::default(), &encryption).unwrap();
+        let output = std::process::Command::new("qpdf")
+            .arg("--show-encryption")
+            .arg(format!("--password={password}"))
+            .arg(&target)
+            .output()
+            .unwrap();
+        std::fs::remove_file(target).unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
+    }
+
+    #[test]
+    fn with_any_limit_the_permissions_password_is_the_owner_of_the_file() {
+        let (window, _state) = open_headless("text.pdf");
+        type Allow = fn(&AppWindow, bool);
+        let limits: [(&str, Allow, &str); 4] = [
+            ("print", |window, on| window.set_encrypt_allow_print(on), "print low resolution: not allowed"),
+            ("copy", |window, on| window.set_encrypt_allow_copy(on), "extract for any purpose: not allowed"),
+            ("modify", |window, on| window.set_encrypt_allow_modify(on), "modify other: not allowed"),
+            ("annotate", |window, on| window.set_encrypt_allow_annotate(on), "modify annotations: not allowed"),
+        ];
+        // With a password to open, and without.
+        for open in ["abrir", ""] {
+            for (name, allow, limit) in limits {
+                window.invoke_encrypt_requested();
+                window.set_encrypt_open_password(open.into());
+                window.set_encrypt_open_confirm(open.into());
+                allow(&window, false);
+
+                // Not without it, nor with the one that everybody has.
+                assert!(super::asked_encryption(&window).is_err(), "{name}: no password");
+                window.set_encrypt_owner_password("permisos".into());
+                assert!(super::asked_encryption(&window).is_err(), "{name}: not repeated");
+                window.set_encrypt_owner_password(open.into());
+                window.set_encrypt_owner_confirm(open.into());
+                assert!(super::asked_encryption(&window).is_err(), "{name}: the same one");
+
+                window.set_encrypt_owner_password("permisos".into());
+                window.set_encrypt_owner_confirm("permisos".into());
+                let owner = protected_copy(&window, name, "permisos");
+                assert!(owner.contains("Supplied password is owner password"), "{name}: {owner}");
+                assert!(!owner.contains("Supplied password is user password"), "{name}: {owner}");
+                assert!(owner.contains(limit), "{name}: {owner}");
+                let user = protected_copy(&window, name, open);
+                assert!(user.contains("Supplied password is user password"), "{name}: {user}");
+                assert!(!user.contains("Supplied password is owner password"), "{name}: {user}");
+                assert!(user.contains(limit), "{name}: {user}");
+                let nobody = protected_copy(&window, name, "otra");
+                assert!(!nobody.contains("Supplied password is"), "{name}: {nobody}");
+            }
+        }
+    }
+
+    /// A signature the engines have looked at.
+    fn signature(
+        signature_status: pdf_core::SignatureStatus,
+        certificate_status: pdf_core::CertificateStatus,
+        coverage: pdf_core::SignatureCoverage,
+    ) -> pdf_core::SignatureField {
+        pdf_core::SignatureField {
+            field_name: None,
+            signer_name: None,
+            signed_at: None,
+            signature_status,
+            coverage,
+            certificate_status,
+            certificate: None,
+        }
+    }
+
+    #[test]
+    fn the_warning_about_a_signature_comes_first() {
+        use pdf_core::{CertificateStatus as Cert, SignatureCoverage as Covers, SignatureStatus as Sig};
+        let (window, _state) = open_headless("text.pdf");
+        let says = |status, certificate, coverage| {
+            crate::texts::signature_status(&super::texts(&window), &signature(status, certificate, coverage))
+        };
+        let whole = "The document has not changed since it was signed.";
+        for (certificate, warning) in [
+            (Cert::UntrustedIssuer, "Certificate not trusted."),
+            (Cert::UnknownIssuer, "Certificate not trusted."),
+            (Cert::Expired, "Certificate expired."),
+            (Cert::NotVerified, "Certificate not checked."),
+            (Cert::GenericError, "Certificate not checked."),
+            (Cert::Unknown, "Certificate not checked."),
+            (Cert::Trusted, "Certificate trusted, but not checked for revocation."),
+        ] {
+            assert_eq!(says(Sig::Valid, certificate, Covers::WholeFile), (format!("{warning} {whole}").into(), 1));
+            for coverage in [Covers::Part, Covers::Unknown] {
+                let (text, kind) = says(Sig::Valid, certificate, coverage);
+                assert!(text.starts_with(warning) && !text.contains(whole) && kind == 1, "{text}");
+            }
+        }
+        for coverage in [Covers::WholeFile, Covers::Part, Covers::Unknown] {
+            let (text, kind) = says(Sig::Valid, Cert::Revoked, coverage);
+            assert_eq!(text, "Certificate revoked. Don't rely on this signature without confirming it.");
+            assert_eq!(kind, 2);
+        }
+        // Whatever the certificate, a signature that does not match says
+        // nothing good of the document.
+        for status in [
+            Sig::Invalid, Sig::DigestMismatch, Sig::DecodingError, Sig::GenericError, Sig::NotFound,
+            Sig::NotVerified, Sig::Unknown,
+        ] {
+            let (text, kind) = says(status, Cert::Trusted, Covers::WholeFile);
+            assert!(!text.contains("has not changed") && kind != 0, "{text}");
+        }
+    }
+
+    #[test]
+    fn signed_files_say_what_was_really_checked() {
+        // One window for each thread.
+        let rows = |name: &'static str| -> Vec<(String, i32)> {
+            let read = move || {
+                let (window, _state) = open_headless(name);
+                window.get_signatures().iter().map(|row| (row.status.into(), row.kind)).collect()
+            };
+            std::thread::spawn(read).join().unwrap()
+        };
+        let untrusted = "Certificate not trusted.";
+        let same = format!("{untrusted} The document has not changed since it was signed.");
+        let part = format!(
+            "{untrusted} The signature does not cover the whole document: the rest may have been added or changed later."
+        );
+        assert_eq!(rows("signed.pdf"), [(same.clone(), 1)]);
+        assert_eq!(rows("signed_added.pdf"), [(part.clone(), 1)]);
+        assert_eq!(rows("signed_gap.pdf"), [(part.clone(), 1)]);
+        let mut twice = rows("signed_twice.pdf");
+        twice.sort();
+        assert_eq!(twice, [(same, 1), (part, 1)]);
+        assert_eq!(rows("signed_broken.pdf"), [("The document was changed after it was signed".into(), 2)]);
     }
 }

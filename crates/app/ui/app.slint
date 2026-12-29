@@ -6,7 +6,7 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CheckBox, Dialog, DialogText, Field, Icon, PaletteColor, PushButton } from "controls.slint";
+import { CheckBox, Dialog, DialogText, Field, Icon, LabeledField, PaletteColor, PushButton } from "controls.slint";
 import { MainBar } from "main_bar.slint";
 import { ToolRail } from "tool_rail.slint";
 import { OptionsBar } from "options_bar.slint";
@@ -2484,24 +2484,20 @@ export component AppWindow inherits Window {
                 // One of a pair.
                 property <length> half: (self.width - 12px) / 2;
                 spacing: 12px;
-                DialogText {
-                    text: @tr("Password to open (leave empty to allow opening without one):");
-                    tone: 1;
-                }
                 HorizontalLayout {
                     spacing: 12px;
-                    Field {
+                    LabeledField {
                         width: protect.half;
                         password: true;
-                        placeholder: @tr("Open password");
+                        label: @tr("Password to open (optional)");
                         text <=> root.encrypt-open-password;
                         init => { self.take-focus(); }
                         accepted => { root.encrypt-submitted(); }
                     }
-                    Field {
+                    LabeledField {
                         width: protect.half;
                         password: true;
-                        placeholder: @tr("Confirm open password");
+                        label: @tr("Repeat the password to open");
                         text <=> root.encrypt-open-confirm;
                         accepted => { root.encrypt-submitted(); }
                     }
@@ -2537,22 +2533,22 @@ export component AppWindow inherits Window {
                     }
                 }
                 if protect.restricting: DialogText {
-                    text: @tr("Permissions password (required, and different from the open password):");
+                    text: @tr("Only the permissions password lifts these limits. It must be different from the one to open.");
                     tone: 1;
                 }
                 if protect.restricting: HorizontalLayout {
                     spacing: 12px;
-                    Field {
+                    LabeledField {
                         width: protect.half;
                         password: true;
-                        placeholder: @tr("Permissions password");
+                        label: @tr("Permissions password");
                         text <=> root.encrypt-owner-password;
                         accepted => { root.encrypt-submitted(); }
                     }
-                    Field {
+                    LabeledField {
                         width: protect.half;
                         password: true;
-                        placeholder: @tr("Confirm permissions password");
+                        label: @tr("Repeat the permissions password");
                         text <=> root.encrypt-owner-confirm;
                         accepted => { root.encrypt-submitted(); }
                     }

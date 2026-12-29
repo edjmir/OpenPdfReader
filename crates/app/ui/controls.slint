@@ -844,6 +844,30 @@ export component Field inherits Rectangle {
     if input.has-focus: FocusRing { control-width: root.width; control-height: root.height; }
 }
 
+// A field with its name above, which stays there while something is typed.
+export component LabeledField inherits VerticalLayout {
+    in property <string> label;
+    in property <bool> password;
+    in-out property <string> text <=> field.text;
+    callback accepted(string);
+    public function take-focus() { field.take-focus(); }
+
+    spacing: 4px;
+    Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: Theme.text-size;
+        overflow: elide;
+        // The field has this name already.
+        accessible-role: none;
+    }
+    field := Field {
+        label: root.label;
+        password: root.password;
+        accepted(text) => { root.accepted(text); }
+    }
+}
+
 // A dialog over the dimmed window. Its children are stacked below the title;
 // give it a height only to make them scroll.
 export component Dialog inherits Rectangle {
