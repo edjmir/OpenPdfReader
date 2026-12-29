@@ -6,7 +6,7 @@ import { ScrollView } from "std-widgets.slint";
 import { PageSlot } from "canvas.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { BadgeButton, ScrollBar, Tab, ToolButton } from "controls.slint";
+import { BadgeButton, FocusRing, ScrollBar, Tab, ToolButton } from "controls.slint";
 
 // One row of the contents panel, precomputed by Rust from the PDF outline
 // (flat pre-order list; nesting expressed as depth).
@@ -51,6 +51,11 @@ export component Sidebar inherits Rectangle {
     callback page-deleted(int);
     // A right click on a thumbnail (window coordinates).
     callback page-menu(int, length, length);
+    // The same, from the keyboard.
+    callback page-menu-by-key(int, length, length);
+    // The arrows, on the list of pages: -1 up, 1 down.
+    callback page-step(int);
+    public function focus-pages() { pages-keys.focus(); }
     // Thumbnail reorder drag: slot picked up / pointer at column y / drop.
     callback reorder-started(int);
     callback reorder-moved(length);
@@ -61,6 +66,8 @@ export component Sidebar inherits Rectangle {
     callback bookmark-removed(int);
     callback scrolled();
 
+    // Where the current page is in the column.
+    property <length> current-top: root.thumbnails[root.current-page - 1].y;
     property <length> tabs-height: 40px;
     // The three names, or three icons: never a mixture.
     property <bool> as-icons: root.width < 228px;
@@ -106,6 +113,27 @@ export component Sidebar inherits Rectangle {
         height: parent.height - self.y;
         clip: true;
 
+        // The list of pages is one stop for Tab: the arrows go from page to
+        // page, and what opens a menu elsewhere opens it here.
+        pages-keys := FocusScope {
+            enabled: root.active-tab == 0 && root.thumbnails.length > 0;
+            focus-on-click: false;
+            accessible-role: AccessibleRole.list;
+            accessible-label: @tr("Pages");
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                    root.page-step(event.text == Key.UpArrow ? -1 : 1);
+                    return accept;
+                }
+                if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) {
+                    root.page-menu-by-key(root.current-page - 1, self.absolute-position.x + root.width / 2,
+                        self.absolute-position.y + max(8px, root.current-top + thumbs-flick.viewport-y + 24px));
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
         thumbs-flick := Flickable {
             width: parent.width;
             height: parent.height;
@@ -149,6 +177,11 @@ export component Sidebar inherits Rectangle {
                     border-width: row.current ? 2px : 1px;
                     border-radius: row.current ? 4px : 0px;
                     border-color: row.current ? Theme.accent : Theme.divider;
+                    if row.current && pages-keys.has-focus: FocusRing {
+                        radius: 5px;
+                        control-width: parent.width;
+                        control-height: parent.height;
+                    }
                 }
 
                 Text {

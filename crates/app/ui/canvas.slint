@@ -222,6 +222,14 @@ export component PageCanvas inherits Rectangle {
     callback command(string);
     // A right click (page coordinates, then window coordinates).
     callback context-requested(length, length, length, length);
+    // Where the keyboard opens that menu: under what is selected, or near the
+    // top of the page.
+    out property <length> context-x: root.absolute-position.x + (root.marked.width > 0px
+        ? clamp(flick.viewport-x + flick.content-offset + root.marked.x, 8px, root.width - 40px)
+        : root.width / 3);
+    out property <length> context-y: root.absolute-position.y + root.inset + (root.marked.width > 0px
+        ? clamp(flick.viewport-y + root.lowered + root.marked.y + root.marked.height + 6px, 8px, root.visible-height - 40px)
+        : 40px);
     // Search-match overlays, drawn above the page column.
     in property <[SearchHighlight]> highlights: [];
     // Pointer feedback. What the pointer is over with the Select tool
