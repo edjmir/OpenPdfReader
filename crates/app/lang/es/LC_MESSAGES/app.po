@@ -485,6 +485,14 @@ msgid "Delete the annotation"
 msgstr "Eliminar la anotación"
 
 #: ui/app.slint
+msgid "Resize the text box or the stamp"
+msgstr "Cambiar el tamaño del cuadro de texto o del sello"
+
+#: ui/app.slint
+msgid "Alt+Shift+arrows"
+msgstr "Alt+Mayús+flechas"
+
+#: ui/app.slint
 msgid "Place a text box or a stamp, with its tool"
 msgstr "Colocar un cuadro de texto o un sello, con su herramienta"
 
@@ -1975,8 +1983,8 @@ msgid "Move the text box with the arrows, or with Shift+arrows to go further. En
 msgstr "Mueve el cuadro de texto con las flechas, o con Mayús+flechas para avanzar más. Enter para escribir, Esc para cancelar."
 
 #: ui/texts.slint
-msgid "Move it with the arrows, or with Shift+arrows to go further. Esc to finish."
-msgstr "Usa las flechas para moverlo, o Mayús+flechas para avanzar más. Esc para terminar."
+msgid "Move it with the arrows, or with Shift+arrows to go further. Alt+Shift+arrows resize it. Esc to finish."
+msgstr "Usa las flechas para moverlo, o Mayús+flechas para avanzar más. Alt+Mayús+flechas cambia su tamaño. Esc para terminar."
 
 #: ui/texts.slint
 msgid "Annotation deleted. Ctrl+Z brings it back."

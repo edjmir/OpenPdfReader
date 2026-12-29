@@ -4,6 +4,8 @@
 
 use super::*;
 
+/// How much one press of Alt+Shift+arrow changes a size, in points.
+const SIZE_STEP: f64 = 8.0;
 /// How far one press of an arrow moves something, in points; and with Shift.
 const ARROW_STEP: f64 = 4.0;
 const LONG_ARROW_STEP: f64 = 40.0;
@@ -50,6 +52,13 @@ pub(super) fn wire_page_items(window: &AppWindow, state: SharedAppState, cache: 
             let step = if far { LONG_ARROW_STEP } else { ARROW_STEP };
             let by = (f64::from(right) * step, f64::from(down) * step);
             arrange_step(&window, &state_move, &cache_move, by);
+        }
+    });
+    let weak = window.as_weak();
+    let (state_size, cache_size) = (state.clone(), cache.clone());
+    window.on_arrange_resize(move |right, down| {
+        if let Some(window) = weak.upgrade() {
+            resize_selected(&window, &state_size, &cache_size, (right, down));
         }
     });
     let weak = window.as_weak();
@@ -266,6 +275,27 @@ fn arrange_step(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
 
 /// Moves the selected text box or stamp, inside its page and as it is seen.
 fn move_selected(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, by: (f64, f64)) {
+    let moved = {
+        let state_ref = state.borrow();
+        let place = state_ref.selected_annotation().and_then(|target| state_ref.annotation_rects(target));
+        place.and_then(|(page, rects)| {
+            let page_size = state_ref.document()?.page_size(page).ok()?;
+            let rotation = state_ref.page_rotation(page);
+            let seen = rotation.apply_to_rect(*rects.first()?, page_size);
+            let seen = pdf_core::PageRect { x: seen.x + by.0, y: seen.y + by.1, ..seen };
+            let seen = fit_in_view(seen, rotation.apply_to_size(page_size));
+            Some(view_rect_to_page(seen, page_size, rotation))
+        })
+    };
+    match moved {
+        Some(rect) => put_selected(window, state, cache, rect),
+        None => stop_arranging(window, cache),
+    }
+}
+
+/// Gives the selected text box or stamp its new place, `rect`. The first time
+/// since it was selected, that is an undo step.
+fn put_selected(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, rect: pdf_core::PageRect) {
     let started = matches!(cache.borrow().arranging, Some(Arranging::Selected { started: true }));
     let target = if started {
         state.borrow().selected_annotation()
@@ -277,21 +307,6 @@ fn move_selected(window: &AppWindow, state: &SharedAppState, cache: &SharedViewC
         return;
     };
     cache.borrow_mut().arranging = Some(Arranging::Selected { started: true });
-    let moved = {
-        let state_ref = state.borrow();
-        state_ref.annotation_rects(target).and_then(|(page, rects)| {
-            let page_size = state_ref.document()?.page_size(page).ok()?;
-            let rotation = state_ref.page_rotation(page);
-            let seen = rotation.apply_to_rect(*rects.first()?, page_size);
-            let seen = pdf_core::PageRect { x: seen.x + by.0, y: seen.y + by.1, ..seen };
-            let seen = fit_in_view(seen, rotation.apply_to_size(page_size));
-            Some(view_rect_to_page(seen, page_size, rotation))
-        })
-    };
-    let Some(rect) = moved else {
-        stop_arranging(window, cache);
-        return;
-    };
     state.borrow_mut().move_pending(target, rect);
     if started {
         rebuild_free_text_overlay(window, state, cache);
@@ -303,6 +318,53 @@ fn move_selected(window: &AppWindow, state: &SharedAppState, cache: &SharedViewC
     }
     refresh_edit_state(window, state);
     bring_into_sight(window, state, cache, &window.get_annotation_selection());
+}
+
+/// Pulls the right or the bottom edge, as they are seen, of the selected text
+/// box or stamp. A series of presses is one undo step, moves included.
+fn resize_selected(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, (right, down): (i32, i32)) {
+    let resized = {
+        let state_ref = state.borrow();
+        state_ref.selected_annotation().and_then(|target| {
+            let (page, rects) = state_ref.annotation_rects(target)?;
+            let rect = *rects.first()?;
+            let page_size = state_ref.document()?.page_size(page).ok()?;
+            let view = state_ref.page_rotation(page);
+            let text = state_ref.free_text_of(target);
+            // The lines of a box run along its own direction, wherever the
+            // page has been turned since.
+            let frame = text.as_ref().map_or(view, |text| text.rotation);
+            let size = frame.apply_to_size(page_size);
+            let origin = frame.apply_to_rect(rect, page_size);
+            let grows = right + down > 0;
+            let resized = match text {
+                Some(text) => {
+                    let handle = Handle { x: i8::from(right != 0), y: i8::from(down != 0) }
+                        .seen_after_turning(view.degrees() - frame.degrees());
+                    let step = if grows { SIZE_STEP } else { -SIZE_STEP };
+                    let pull = (f64::from(handle.x) * step, f64::from(handle.y) * step);
+                    let fonts = state_ref.text_fonts();
+                    resized_text_box(origin, handle, pull, size, |width| {
+                        fonts.layout(&text.text, &text.runs, text.font_size, width).height()
+                    })?
+                }
+                // It keeps its proportions, so both edges move.
+                None => {
+                    let step = if grows { SIZE_STEP } else { -SIZE_STEP };
+                    let pull = (step, step * origin.height / origin.width);
+                    resized_stamp(origin, Handle { x: 1, y: 1 }, pull, size)
+                }
+            };
+            Some(view_rect_to_page(resized, page_size, frame)).filter(|&resized| resized != rect)
+        })
+    };
+    // As large or as small as it can be.
+    let Some(rect) = resized else { return };
+    let started = matches!(cache.borrow().arranging, Some(Arranging::Selected { started: true }));
+    if !started {
+        start(window, cache, Arranging::Selected { started: false });
+    }
+    put_selected(window, state, cache, rect);
 }
 
 /// Enter (`go_on`) or Escape. A place for a text box becomes the box to type

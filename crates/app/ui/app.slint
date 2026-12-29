@@ -538,6 +538,9 @@ export component AppWindow inherits Window {
     callback arrange-selected();
     // How many steps right and down, and whether they are long ones.
     callback arrange-step(int, int, bool);
+    // Alt+Shift+arrows: pull the right or the bottom edge of what is
+    // selected, one step right and down.
+    callback arrange-resize(int, int);
     // True to go on (Enter), false to stop (Escape).
     callback arrange-end(bool);
     // The keyboard went elsewhere.
@@ -1031,6 +1034,7 @@ export component AppWindow inherits Window {
             { title: @tr("Delete the annotation"), shortcut-text: @tr("key" => "Delete") },
             { title: @tr("Place a text box or a stamp, with its tool"), shortcut-text: "Enter" },
             { title: @tr("Move it / move it further"), shortcut-text: @tr("Arrows / Shift+arrows") },
+            { title: @tr("Resize the text box or the stamp"), shortcut-text: @tr("Alt+Shift+arrows") },
         ] },
         { title: @tr("Typing a text box"), rows: [
             { title: @tr("Bold / italic / underline"), shortcut-text: "Ctrl+B / Ctrl+I / Ctrl+U" },
@@ -1170,6 +1174,18 @@ export component AppWindow inherits Window {
     function item-key(event: KeyEvent) -> EventResult {
         if (event.modifiers.control || event.modifiers.meta || root.organizer || root.presentation) {
             return reject;
+        }
+        if (event.modifiers.alt && event.modifiers.shift) {
+            if (event.text != Key.LeftArrow && event.text != Key.RightArrow
+                    && event.text != Key.UpArrow && event.text != Key.DownArrow) {
+                return reject;
+            }
+            if (page-keys.has-focus && root.annotation-movable) {
+                Keyboard.in-use = true;
+                root.arrange-resize(event.text == Key.LeftArrow ? -1 : event.text == Key.RightArrow ? 1 : 0,
+                    event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1 : 0);
+            }
+            return accept;
         }
         if (event.modifiers.alt) {
             if (event.text != Key.DownArrow && event.text != Key.UpArrow) {
