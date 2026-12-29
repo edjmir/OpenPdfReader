@@ -125,7 +125,7 @@ Seleccionar, Marcar, Texto, Imagen, Sello. Icono de 20 px con etiqueta de 12 px 
 
 | Herramienta | Contenido |
 |---|---|
-| Seleccionar | No hay barra. Al seleccionar texto aparece junto a la selección: Copiar, Resaltar, Subrayar, Tachar, Editar texto… |
+| Seleccionar | No hay barra, salvo con una anotación seleccionada (D3). Al seleccionar texto aparece junto a la selección: Copiar, Resaltar, Subrayar, Tachar, Editar texto… |
 | Marcar | Resaltar / Subrayar / Tachar (exclusivos), color y nombre del color activo |
 | Texto | Fuente, negrita, cursiva, tamaño, color, ayuda completa |
 | Imagen | Sin imagen: "Haz clic en una imagen de la página". Con imagen: Reemplazar…, Guardar… |
@@ -152,7 +152,7 @@ Seleccionar, Marcar, Texto, Imagen, Sello. Icono de 20 px con etiqueta de 12 px 
 - Con selección: contador, Quitar selección, Girar izquierda, Girar derecha, Mover a…, Extraer…, Eliminar.
 - Página seleccionada: borde de acento **y** marca de verificación, para no depender solo del color (WCAG 1.4.1).
 - "Mover a…" es la alternativa a arrastrar (WCAG 2.5.7).
-- "Restablecer páginas…" va separada, al extremo derecho, con confirmación que diga qué se pierde. Botones: Cancelar / Restablecer.
+- "Restablecer orden y páginas…" va separada, al extremo derecho, con confirmación: "Se recuperarán el orden original y las páginas eliminadas. Los giros no cambiarán." Botones: Cancelar / Restablecer.
 - Eliminar no pide confirmación si se puede deshacer; muestra "2 páginas eliminadas · Deshacer". Si no se puede deshacer, pide confirmación.
 
 ### 4.7 Menús
@@ -298,16 +298,18 @@ En todas: `cargo build`, `cargo clippy -- -D warnings` y las pruebas pasan sin a
 - [ ] Sin caracteres Unicode usados como iconos.
 - [ ] Claro y oscuro funcionan y siguen al sistema.
 
+**Entre las fases 1 y 2. Prototipo de menú (D5).** Se enseña el resultado antes de empezar la fase 2.
+
 **Fase 2. Disposición.** Barra principal, riel, barra de opciones, panel; se elimina la barra de estado.
 - [ ] Ningún control de la barra principal o del riel cambia de posición al cambiar entre las cinco herramientas.
-- [ ] Con Seleccionar, menú y barra suman como máximo 76 px lógicos.
+- [ ] Con Seleccionar, menú y barra suman como máximo 84 px lógicos (76 si D5 acaba en un menú propio de 32 px).
 - [ ] La página no salta al mostrar u ocultar la barra de opciones.
 - [ ] Sin recortes a 900, 1280 y 1920 px lógicos de ancho.
 
 **Fase 3. Búsqueda, Organizar y prevención de errores.**
 - [ ] El contador y los controles de búsqueda solo aparecen al buscar.
 - [ ] Se puede reordenar páginas sin arrastrar.
-- [ ] Restablecer páginas confirma e indica qué se pierde.
+- [ ] Restablecer orden y páginas confirma con el texto de la sección 4.6.
 
 **Fase 4. Teclado y accesibilidad.**
 - [ ] Abrir, navegar, buscar, marcar, reordenar y guardar sin ratón.
@@ -337,3 +339,19 @@ Funciones nuevas de PDF, cambios en los motores de lectura o escritura, pestaña
 - Heurísticas de Nielsen: https://www.nngroup.com/articles/ten-usability-heuristics/
 - Atajos de Acrobat: https://helpx.adobe.com/acrobat/using/keyboard-shortcuts.html
 - Cambios de Slint: https://github.com/slint-ui/slint/blob/master/CHANGELOG.md
+
+## 12. Decisiones tras la auditoría (aprobadas el 28 de diciembre de 2026)
+
+La auditoría está en `AUDITORIA.md`. Si otra sección contradice esta, manda esta.
+
+| # | Decisión |
+|---|---|
+| D1 | La barra principal mide 44 px. Menú y barra suman como máximo 84 px. Si D5 acaba en un menú propio, este mide 32 px y el límite vuelve a 76 |
+| D2 | Avisos flotantes abajo. No roban el foco, se anuncian con `accessible-live-region` y no tapan la selección. Los normales se van solos; los errores se quedan hasta cerrarlos y dicen qué hacer. El progreso de las tareas largas va en su franja inferior, no en el aviso |
+| D3 | Con una anotación seleccionada, Seleccionar muestra las mismas opciones que la herramienta que la creó. La página no salta al aparecer la barra |
+| D4 | El cuadro de texto sigue abierto mientras el foco está en la barra de opciones. Se cierra con Esc, al hacer clic fuera o al cambiar de herramienta. Al cerrarse conserva el texto, y se puede deshacer |
+| D5 | Entre las fases 1 y 2: confirmar **ejecutando la app** que el menú no se abre con el teclado, y hacer un prototipo mínimo. Debe abrirse con `F10`; recorrerse con flechas, Enter y Esc; mostrar los atajos; no recortarse en los bordes, y exponer nombre, función y estado a Orca. Comprobar si el menú actual es nativo en macOS y Windows; si lo es, conservarlo allí. Enseñar el resultado antes de la fase 2 |
+| D6 | Herramientas > Reconocer texto: Esta página, Todas las páginas, Idiomas… El aviso de OCR sale una vez por documento, se puede cerrar y no aparece en páginas en blanco. El OCR nunca empieza solo |
+| D7 | Edición > Preferencias, también con `Ctrl+,`. Los atajos configurables van después del rediseño; la opción de desactivar los de una sola tecla sigue en la fase 4 |
+| D8 | Miniaturas de Organizar en tres tamaños, mediano por defecto; se recuerda la elección. Entra en la fase 3 |
+| Restablecer | Se llama "Restablecer orden y páginas…". Confirmación: "Se recuperarán el orden original y las páginas eliminadas. Los giros no cambiarán." |

@@ -439,29 +439,27 @@ in Spanish; its text wins over the mockups beside it, which are git-ignored
 because they show a private document). Its rules bind: one step at a time, each
 ending with its acceptance criteria, screenshots and a stop; no function may be
 lost; never claim that the app "complies" with WCAG or ISO.
-- [ ] **Step 0. Audit, no code** — the user must approve it before any
-      interface code is written.
+- [x] **Step 0. Audit, no code** — `docs/redesign/AUDITORIA.md` (inventory,
+      checked hypotheses, risks), approved 2026-12-28. **The decisions D1–D8 are
+      in section 12 of the specification and win over the rest of it.** In short:
+      main bar 44 px, menu + bar at most 84; floating notices instead of the
+      status bar; a selected annotation shows its tool's options; the typing box
+      stays open while the focus is in the options bar; OCR moves to the Tools
+      menu plus a one-time notice; Preferences (Ctrl+,); three thumbnail sizes;
+      "Reset pages" becomes "Restablecer orden y páginas…", with a confirmation.
+      Work happens on the branch `rediseno-ui`.
 - [ ] **Step 1. Visual base** — `theme.slint`, SVG icons, reusable controls,
       light and dark, automatic contrast test.
+- [ ] **Between 1 and 2: menu prototype (D5)** — confirm by *running* the app
+      that the menu cannot be opened from the keyboard, build a minimal one that
+      can (F10, arrows, Enter, Esc, shortcuts shown, not clipped, exposed to
+      Orca), check whether the current one is native on macOS and Windows, and
+      show the result before step 2.
 - [ ] **Step 2. Layout** — one main bar, tool rail, options bar, side panel.
 - [ ] **Step 3. Search bar, Organize, error prevention.**
 - [ ] **Step 4. Keyboard and accessibility** — covers Phase 16's tooltips,
       shortcut list, keyboard pass and single-key switch.
 - [ ] **Step 5. Texts and sharpness** — `@tr()`, Spanish and English, HiDPI.
-
-*Already checked in the code, for the audit* (2026-12-28): Slint is 1.17.1, so
-everything in the document's section 8 is available. A4 true: single keys cannot
-be turned off. A5: "Reset pages" asks nothing, but can be undone. "Aa ▾" is the
-search options. "Rotate" is a pending edit written on save, so it belongs in
-the Page menu. B4 true: only presentation mode uses the window's scale factor.
-The document's contrast table was recomputed and is right.
-*Open questions the audit must put to the user:* (1) some 50 status messages
-live in the status bar the document removes; it gives a place only to long
-tasks. (2) It gives the Select tool no options bar, but selected annotations
-have actions there (recolour, font and size, edit, stamp size, delete).
-(3) Everything must work from the keyboard, but the text controls must not take
-the focus, or the box being typed closes. (4) How this joins Phase 16's
-Settings with configurable shortcuts.
 
 ### Phase 14 — Advanced search
 Asked for by the user on 2026-12-28; the scope below is a proposal, to be
