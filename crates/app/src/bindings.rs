@@ -4303,6 +4303,14 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         window.set_edit_text_prompt(true);
     });
 
+    // The warning and the error were about the text as it was.
+    let weak = window.as_weak();
+    window.on_edit_text_changed(move || {
+        let Some(window) = weak.upgrade() else { return };
+        window.set_edit_text_error("".into());
+        window.set_edit_text_fallback_warning(false);
+    });
+
     let weak = window.as_weak();
     window.on_edit_text_cancelled(move || {
         let Some(window) = weak.upgrade() else { return };
@@ -7159,5 +7167,46 @@ mod tests {
         slint::platform::update_timers_and_animations();
         assert!(off_pixel(&window, 1.0));
         assert!(!off_pixel(&window, 1.23));
+    }
+
+    fn type_text(window: &AppWindow, text: &str) {
+        for character in text.chars() {
+            let text = slint::SharedString::from(character);
+            window.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+            window.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+        }
+        slint::platform::update_timers_and_animations();
+    }
+
+    #[test]
+    fn changing_the_replacement_takes_back_the_font_warning() {
+        let (window, state) = open_headless("ligature.pdf");
+        window.show().unwrap();
+        window.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        let (from, to) = ((0.0, 0.0), (1000.0, 1000.0));
+        state.borrow_mut().update_selection(0, from, to).unwrap();
+        window.invoke_edit_text_requested();
+        slint::platform::update_timers_and_animations();
+        assert!(window.get_edit_text_prompt());
+
+        // The font lacks these letters: a warning first.
+        window.set_edit_text_replacement("ver".into());
+        slint::platform::update_timers_and_animations();
+        window.invoke_edit_text_submitted();
+        assert!(window.get_edit_text_fallback_warning());
+        assert_eq!(state.borrow().text_edits().len(), 0);
+
+        // Another text is another question, which nobody has answered yet.
+        type_text(&window, "s");
+        assert_eq!(window.get_edit_text_replacement(), "sver");
+        assert!(!window.get_edit_text_fallback_warning());
+        window.invoke_edit_text_submitted();
+        assert!(window.get_edit_text_fallback_warning());
+        assert_eq!(state.borrow().text_edits().len(), 0);
+
+        // The same text, submitted twice, is a yes.
+        window.invoke_edit_text_submitted();
+        assert_eq!(state.borrow().text_edits().len(), 1);
+        assert!(!window.get_edit_text_prompt());
     }
 }

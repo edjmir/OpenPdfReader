@@ -52,6 +52,7 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   100 % and soft pages at the others are gone. The same goes for thumbnails,
   Organize, link previews and presentation. Very large pages at high zoom keep
   the resolution they had, to spare memory.
+- "Replace text": changing the text after the font warning asks again.
 - After deleting pages, the page counter kept the old total, a search listed
   some matches twice, and "next page" could go past the last one.
 - Menu entries did nothing when the menu was opened with the cursor in the

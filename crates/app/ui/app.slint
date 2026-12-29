@@ -151,6 +151,7 @@ export component AppWindow inherits Window {
     in-out property <string> edit-text-replacement;
     callback edit-text-requested();
     callback edit-text-submitted();
+    callback edit-text-changed();
     callback edit-text-cancelled();
     // Reorder-drag feedback for the sidebar, computed in Rust.
     in property <int> dragged-thumb: -1;
@@ -1422,6 +1423,7 @@ export component AppWindow inherits Window {
                     label: "Replacement";
                     text <=> root.edit-text-replacement;
                     init => { self.take-focus(); }
+                    edited => { root.edit-text-changed(); }
                     accepted => { root.edit-text-submitted(); }
                 }
                 if root.edit-text-error != "": DialogText {
