@@ -3,7 +3,7 @@
 //! keeps the *view cache*: which pages are rendered at which scale.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -33,9 +33,10 @@ use crate::text_fonts::{TextFonts, BUILT_IN_FONT_NAME};
 use crate::text_looks::{cleaned, font_name, restyled, CommonLook, LookChange};
 use crate::resize_handles::{handle_at, handles, resized_stamp, resized_text_box, Handle};
 use crate::stamp_geometry::{default_stamp_size, stamp_view_rect};
+use crate::multiply::Ink;
 use crate::render_worker::{Picture, RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
 use crate::{
-    AppWindow, MenuKeys, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PageSlot, RecentEntry,
+    AppWindow, MenuKeys, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PagePatch, PageSlot, RecentEntry,
     SearchHighlight, SelectionRect, SignatureRow, StampRow, TextEditRect,
     PaletteColor, ResizeHandle,
 };
@@ -504,10 +505,11 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     }));
 
     let weak = window.as_weak();
+    let state_ready = state.clone();
     let cache_ready = cache.clone();
     window.on_render_ready(move || {
         if let Some(window) = weak.upgrade() {
-            deliver_renders(&window, &cache_ready);
+            deliver_renders(&window, &state_ready, &cache_ready);
         }
     });
 
@@ -5567,25 +5569,11 @@ fn wire_export(window: &AppWindow, state: SharedAppState) {
     });
 }
 
-/// Opacity of a pending highlight on the canvas: translucent enough that
-/// the text underneath stays readable, like the saved annotation.
-const PENDING_HIGHLIGHT_ALPHA: u8 = 0x55;
-
 /// Thickness of a pending underline / strike-through, as a fraction of the
 /// line's height, and its floor in points (tiny text still gets a visible
 /// line). Close to what viewers draw for the saved annotation.
 const MARKUP_LINE_THICKNESS: f64 = 0.07;
 const MARKUP_LINE_MIN_THICKNESS: f64 = 0.75;
-
-/// The colour a pending markup is previewed in: a translucent band for a
-/// highlight, the solid colour for a line.
-fn overlay_color(kind: pdf_core::MarkupKind, color: pdf_core::Rgb) -> slint::Color {
-    let alpha = match kind {
-        pdf_core::MarkupKind::Highlight => PENDING_HIGHLIGHT_ALPHA,
-        pdf_core::MarkupKind::Underline | pdf_core::MarkupKind::StrikeOut => u8::MAX,
-    };
-    slint::Color::from_argb_u8(alpha, color.r, color.g, color.b)
-}
 
 /// The part of `rect` (one line fragment, in page space) a pending markup
 /// of `kind` paints: all of it for a highlight, a thin strip along the
@@ -5627,40 +5615,69 @@ fn rebuild_pending_highlights(window: &AppWindow, state: &SharedAppState, cache:
     let state_ref = state.borrow();
     let cache_ref = cache.borrow();
 
-    let rects: Vec<MarkupRect> = match state_ref.document() {
-        Some(document) => {
-            let scale = cache_ref.scale;
-            state_ref
-                .pending_markups()
-                .iter()
-                .filter_map(|highlight| {
-                    // Stored in unrotated page space; drawn in the page's
-                    // own rotated view, on its slot in the display order.
-                    let page_size = document.page_size(highlight.page).ok()?;
-                    let position = state_ref.order_position(highlight.page)?;
-                    let placement = cache_ref.layout.placement(position);
-                    let rotation = state_ref.page_rotation(highlight.page);
-                    let kind = highlight.kind;
-                    let color = overlay_color(kind, highlight.color);
-                    Some(highlight.rects.iter().map(move |&rect| {
-                        // Cut the line out in page space, where "bottom"
-                        // still means under the text, then rotate.
-                        let rect = rotation.apply_to_rect(markup_overlay_rect(kind, rect), page_size);
-                        MarkupRect {
-                            x: (placement.x + rect.x * scale) as f32,
-                            y: (placement.y + rect.y * scale) as f32,
-                            width: (rect.width * scale) as f32,
-                            height: (rect.height * scale) as f32,
-                            color,
-                        }
-                    }))
-                })
-                .flatten()
-                .collect()
-        }
-        None => Vec::new(),
+    let Some(document) = state_ref.document() else {
+        window.set_pending_line_rects(Default::default());
+        window.set_pending_highlight_patches(Default::default());
+        return;
     };
-    window.set_pending_highlight_rects(ModelRc::from(Rc::new(VecModel::from(rects))));
+    let scale = cache_ref.scale;
+    let mut lines = Vec::new();
+    // By page: a page's highlights multiply with each other too.
+    let mut inks: BTreeMap<usize, Vec<Ink>> = BTreeMap::new();
+    for markup in state_ref.pending_markups() {
+        let (Some(position), Ok(page_size)) =
+            (state_ref.order_position(markup.page), document.page_size(markup.page))
+        else {
+            continue;
+        };
+        // Stored in unrotated page space, and a line is cut out there, where
+        // "bottom" still means under the text; drawn as the page is turned.
+        let rotation = state_ref.page_rotation(markup.page);
+        let rects = markup
+            .rects
+            .iter()
+            .map(|&rect| rotation.apply_to_rect(markup_overlay_rect(markup.kind, rect), page_size));
+        if markup.kind == pdf_core::MarkupKind::Highlight {
+            let (across, down) = rotation.apply_to_size(page_size);
+            let rects = rects
+                .map(|rect| pdf_core::PageRect {
+                    x: rect.x / across,
+                    y: rect.y / down,
+                    width: rect.width / across,
+                    height: rect.height / down,
+                })
+                .collect();
+            inks.entry(position).or_default().push(Ink { rects, color: markup.color });
+        } else {
+            let placement = cache_ref.layout.placement(position);
+            let color = slint::Color::from_rgb_u8(markup.color.r, markup.color.g, markup.color.b);
+            lines.extend(rects.map(|rect| MarkupRect {
+                x: (placement.x + rect.x * scale) as f32,
+                y: (placement.y + rect.y * scale) as f32,
+                width: (rect.width * scale) as f32,
+                height: (rect.height * scale) as f32,
+                color,
+            }));
+        }
+    }
+
+    let mut patches = Vec::new();
+    for (position, inks) in inks {
+        // Without a picture the page is not near the screen, or about to get
+        // one, and then this runs again.
+        let picture = cache_ref.slots.row_data(position).and_then(|slot| slot.image.to_rgba8());
+        let Some(picture) = picture.filter(|picture| picture.width() > 0) else { continue };
+        let placement = cache_ref.layout.placement(position);
+        patches.extend(crate::multiply::patches(&picture, &inks).into_iter().map(|patch| PagePatch {
+            x: (placement.x + patch.place.x * placement.width) as f32,
+            y: (placement.y + patch.place.y * placement.height) as f32,
+            width: (patch.place.width * placement.width) as f32,
+            height: (patch.place.height * placement.height) as f32,
+            image: Image::from_rgba8(patch.picture),
+        }));
+    }
+    window.set_pending_line_rects(ModelRc::from(Rc::new(VecModel::from(lines))));
+    window.set_pending_highlight_patches(ModelRc::from(Rc::new(VecModel::from(patches))));
 }
 
 /// Recomputes the pending text-edit preview overlay at the current scale and
@@ -6269,10 +6286,11 @@ fn carried_image(
 /// slots. Runs on the UI thread, woken by the worker (`render-ready`).
 /// Outcomes nobody waits for any more — a superseded layout, a page that
 /// scrolled away — are dropped.
-fn deliver_renders(window: &AppWindow, cache: &SharedViewCache) {
+fn deliver_renders(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let mut page_changed = false;
     loop {
         let Some(RenderOutcome { request, result }) = cache.borrow().worker.try_recv() else {
-            return;
+            break;
         };
         let mut cache_ref = cache.borrow_mut();
         let cache_ref = &mut *cache_ref;
@@ -6313,6 +6331,7 @@ fn deliver_renders(window: &AppWindow, cache: &SharedViewCache) {
                     slot.image = image;
                     model.set_row_data(request.slot, slot);
                 }
+                page_changed |= request.target == RenderTarget::Canvas;
             }
             RenderTarget::Grid => {
                 if let Some(mut cell) = cache_ref.grid.row_data(request.slot) {
@@ -6321,6 +6340,10 @@ fn deliver_renders(window: &AppWindow, cache: &SharedViewCache) {
                 }
             }
         }
+    }
+    // Highlights are drawn from the picture of their page.
+    if page_changed && !state.borrow().pending_markups().is_empty() {
+        rebuild_pending_highlights(window, state, cache);
     }
 }
 

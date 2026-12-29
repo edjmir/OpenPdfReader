@@ -12,6 +12,7 @@ mod export;
 mod interface_settings;
 mod links;
 mod markup_settings;
+mod multiply;
 mod ocr_languages;
 mod print;
 mod recent;

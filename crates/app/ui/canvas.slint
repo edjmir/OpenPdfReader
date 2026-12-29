@@ -64,8 +64,18 @@ export struct SelectionRect {
     height: length,
 }
 
-// One rectangle of a pending (unsaved) text markup, in its own colour
-// (same content coordinates). `color` already carries the overlay's alpha.
+// A part of a page drawn again with its pending highlights on, which lies on
+// the page pixel for pixel (same content coordinates).
+export struct PagePatch {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    image: image,
+}
+
+// One line of a pending (unsaved) underline or strikethrough, in its own
+// colour (same content coordinates).
 export struct MarkupRect {
     x: length,
     y: length,
@@ -285,8 +295,9 @@ export component PageCanvas inherits Rectangle {
     in-out property <bool> form-text-focused: false;
     // Text-selection overlay rectangles.
     in property <[SelectionRect]> selection: [];
-    // Pending (unsaved) highlight rectangles, same viewport-relative terms.
-    in property <[MarkupRect]> pending-highlights: [];
+    // Pending (unsaved) highlights, underlines and strikethroughs.
+    in property <[PagePatch]> pending-highlights: [];
+    in property <[MarkupRect]> pending-lines: [];
     // Pending text-run replacements, previewed over their run.
     in property <[TextEditRect]> text-edits: [];
     // Outline of the image the user picked (at most one).
@@ -487,6 +498,16 @@ export component PageCanvas inherits Rectangle {
                 }
             }
 
+            // Pending highlights: parts of the page itself, so below everything.
+            for patch in root.pending-highlights: Image {
+                x: flick.content-offset + patch.x;
+                y: patch.y + flick.scroll-correction;
+                width: patch.width;
+                height: patch.height;
+                source: patch.image;
+                image-fit: fill;
+            }
+
             // Staged image replacements, at the bottom of the overlay stack:
             // they are page *content*, so highlights and search hits must stay
             // readable on top of them.
@@ -519,14 +540,14 @@ export component PageCanvas inherits Rectangle {
                 }
             }
 
-            // Pending highlights (lowest overlay: selection and search hits
-            // must stay readable on top of them).
-            for h in root.pending-highlights: Rectangle {
-                x: flick.content-offset + h.x;
-                y: h.y;
-                width: h.width;
-                height: h.height;
-                background: h.color;
+            // Pending underlines and strikethroughs, below the selection and the
+            // search hits.
+            for line in root.pending-lines: Rectangle {
+                x: flick.content-offset + line.x;
+                y: line.y;
+                width: line.width;
+                height: line.height;
+                background: line.color;
             }
 
             // Selection overlay (below search highlights so the current search

@@ -13,7 +13,7 @@ import { OptionsBar } from "options_bar.slint";
 import { SearchBar } from "search_bar.slint";
 import { Notice, TaskStrip } from "notices.slint";
 import { AboutDialog, OcrLanguage, PreferencesDialog, PropertiesDialog, ShortcutsDialog } from "dialogs.slint";
-import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, FormWidget } from "canvas.slint";
+import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, PagePatch, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, FormWidget } from "canvas.slint";
 import { Sidebar, OutlineRow } from "sidebar.slint";
 import { OrganizerGrid, GridCell } from "organizer.slint";
 import { StampLibrary, StampRow } from "stamp_library.slint";
@@ -99,7 +99,8 @@ export component AppWindow inherits Window {
     in property <float> ocr-batch-fraction;
     // Pending (unsaved) highlight overlays, and whether a text selection
     // exists (enables the selection-driven actions).
-    in property <[MarkupRect]> pending-highlight-rects: [];
+    in property <[PagePatch]> pending-highlight-patches: [];
+    in property <[MarkupRect]> pending-line-rects: [];
     // The markup tool's settings (Rust owns all three): the kind it makes
     // (0 highlight, 1 underline, 2 strike-through), that kind's palette and
     // which entry new markups use — see `markup_settings.rs`.
@@ -1345,7 +1346,8 @@ export component AppWindow inherits Window {
                     textbox-offset-at(x, y) => { return root.textbox-offset-at(x, y); }
                     textbox-word-at(x, y) => { return root.textbox-word-at(x, y); }
                     selection: root.selection-rects;
-                    pending-highlights: root.pending-highlight-rects;
+                    pending-highlights: root.pending-highlight-patches;
+                    pending-lines: root.pending-line-rects;
                     text-edits: root.text-edit-rects;
                     image-selection: root.image-selection-rects;
                     image-previews: root.image-previews;
