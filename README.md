@@ -8,11 +8,14 @@ printing.
 **Free software, forever.** OpenPdfReader is licensed under the
 [GNU GPL v3](LICENSE): the source is open, and any fork must stay open too.
 
-> **Status — v0.1.0, first release.** OpenPdfReader is developed and tested on
-> **Linux**. It is not a finished product: it is a capable reader/editor whose
-> engine is well ahead of its polish. See
-> [Platform support](#platform-support) for the honest state of macOS and
-> Windows before you expect them to work.
+> **Status.** The last release is v0.1.0; what is described here is the current
+> state of the code, which has a new interface (see the
+> [changelog](CHANGELOG.md)). It is developed and tested on **Linux**. Windows and
+> macOS have not been tested: see [Platform support](#platform-support).
+
+![Reading a document and searching in it, in the light theme](docs/screenshots/reading.png)
+
+![Organizing the pages of a document, in the dark theme](docs/screenshots/organize.png)
 
 ---
 
@@ -28,8 +31,8 @@ printing.
 - **Signature stamps**: keep pictures of your signature and place them on any
   page (a picture, not a digital signature).
 - **Annotate**: highlight, underline and strike through text in your choice of
-  colours; type text boxes straight onto a page, in any
-  installed TrueType font; select, recolour, move,
+  colors; type text boxes straight onto a page, in any
+  installed TrueType font; select, recolor, move, resize,
   re-edit and delete annotations — all saved into the file.
 - **Organize pages**: reorder, delete, extract, rotate, and merge PDFs — with a
   PDF-Arranger-style multi-select grid.
@@ -37,8 +40,10 @@ printing.
   searchable text layer; per-page or whole-document batch, with language
   selection.
 - **Security**: open password-protected files; save AES-256 protected copies
-  with per-permission restrictions (qpdf); read and validate existing digital
-  signatures.
+  with per-permission restrictions (qpdf); check existing digital signatures,
+  offline: whether the signature matches, whether it covers the whole file, and
+  whether its certificate is trusted or expired. Whether a certificate was
+  revoked is not checked, and the program says so.
 - **Edit**: fill AcroForm fields (text, checkbox, choice, radio); replace a
   text run in place, keeping its position and font (embedding the matching
   system font when needed); swap an image for another, or save a picture out
@@ -47,7 +52,13 @@ printing.
 - **Undo / redo** (Ctrl+Z / Ctrl+Y) across every edit kind.
 - **Single-key tools**: V select, H highlight, U underline, K strike through,
   T text box, I image, S signature stamp, O organize pages, F then P / F then W
-  fit page / width.
+  fit page / width. They can be turned off in Preferences.
+- **Interface** in English and Spanish, light and dark. It follows the system,
+  or choose in Preferences.
+- **Without a mouse**: everything but selecting text in the document (only a
+  search match can be marked) works from the keyboard; Ctrl+? lists the keys.
+  Controls tell screen readers their name, role and state, tried with Orca. The
+  text of the document cannot be read by them yet.
 
 The full roadmap and the architecture notes live in [CLAUDE.md](CLAUDE.md).
 
@@ -61,11 +72,11 @@ for OCR) and two command-line tools at runtime (qpdf, fontconfig's
 
 | Platform | State | Notes |
 |----------|-------|-------|
-| **Linux** | ✅ Supported | Developed and tested here. All features work. |
-| **macOS** | ⚠️ Experimental | The libraries exist via Homebrew and it should build, but it is **unverified**. Printing is disabled (no XDG portal — see below). |
-| **Windows** | 🔴 Not supported yet | Poppler/Tesseract on Windows need MSYS2/vcpkg and are untested. `fc-match` and the print portal do not exist there. |
+| **Linux** | Tested | Developed and used here, on Fedora. |
+| **Windows** | Not tested | Never built, as far as we know. Poppler and Tesseract need MSYS2 or vcpkg there. |
+| **macOS** | Not tested | Never built, as far as we know. The libraries exist in Homebrew. |
 
-Two features degrade off Linux by design, rather than crashing:
+Two features are written to do less off Linux, rather than fail:
 
 - **Printing** uses the freedesktop **XDG desktop portal**
   (`org.freedesktop.portal.Print`), which is Linux/BSD-only. On other
@@ -75,8 +86,7 @@ Two features degrade off Linux by design, rather than crashing:
   editor falls back to the standard base-14 fonts instead of embedding your
   installed typeface — everything still works, the look may differ slightly.
 
-Cross-platform CI (macOS, Windows) is on the roadmap; until it is green, treat
-those platforms as unproven.
+Trying Windows and macOS is on the roadmap.
 
 ---
 
