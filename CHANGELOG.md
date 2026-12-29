@@ -48,8 +48,10 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   previous query, so typing replaces it.
 
 ### Fixed
-- Uneven letter strokes in the pages at 100 % screen scale: pages are drawn
-  pixel for pixel now. At other screen scales they still look soft.
+- Pages are drawn pixel for pixel at any screen scale: uneven letter strokes at
+  100 % and soft pages at the others are gone. The same goes for thumbnails,
+  Organize, link previews and presentation. Very large pages at high zoom keep
+  the resolution they had, to spare memory.
 - After deleting pages, the page counter kept the old total, a search listed
   some matches twice, and "next page" could go past the last one.
 - Menu entries did nothing when the menu was opened with the cursor in the

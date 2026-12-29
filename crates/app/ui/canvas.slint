@@ -850,10 +850,13 @@ export component PageCanvas inherits Rectangle {
                 : 44px;
             width: self.box-width;
             height: self.box-height;
-            x: max(6px, min(root.link-preview-x + 16px, flick.viewport-width - self.box-width - 6px));
-            y: (root.link-preview-y + 22px + self.box-height > -flick.viewport-y + flick.height - 6px)
+            // On whole pixels, like the pages.
+            property <length> left: root.absolute-position.x + flick.viewport-x;
+            property <length> top: root.absolute-position.y + flick.viewport-y;
+            x: root.on-pixel(self.left + max(6px, min(root.link-preview-x + 16px, flick.viewport-width - self.box-width - 6px))) - self.left;
+            y: root.on-pixel(self.top + ((root.link-preview-y + 22px + self.box-height > -flick.viewport-y + flick.height - 6px)
                 ? max(-flick.viewport-y + 6px, root.link-preview-y - self.box-height - 12px)
-                : root.link-preview-y + 22px;
+                : root.link-preview-y + 22px)) - self.top;
             background: Theme.panel;
             border-width: 1px;
             border-color: Theme.control-border;
@@ -864,8 +867,8 @@ export component PageCanvas inherits Rectangle {
             clip: true;
 
             if root.link-preview-has-image: Image {
-                x: 1px;
-                y: 1px;
+                x: 1phx;
+                y: 1phx;
                 width: root.link-preview-width;
                 height: root.link-preview-height;
                 source: root.link-preview-image;

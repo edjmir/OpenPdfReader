@@ -40,6 +40,9 @@ export component OrganizerGrid inherits Rectangle {
     callback reorder-moved(length, length);
     callback reorder-dropped();
     callback scrolled();
+    pure function on-pixel(position: length) -> length {
+        return round(position / 1phx) * 1phx;
+    }
 
     background: Theme.canvas;
 
@@ -54,11 +57,17 @@ export component OrganizerGrid inherits Rectangle {
         viewport-height: max(self.height, root.content-height);
 
         // Horizontal centering of the grid block (single shared offset).
-        property <length> content-offset: (self.viewport-width - root.content-width) / 2;
+        property <length> content-offset:
+            root.on-pixel(root.absolute-position.x + (self.viewport-width - root.content-width) / 2)
+            - root.absolute-position.x;
+        // See the reading canvas.
+        property <length> scroll-correction:
+            root.on-pixel(root.absolute-position.y + self.viewport-y)
+            - root.absolute-position.y - self.viewport-y;
 
         for cell[index] in root.cells: Rectangle {
             x: flick.content-offset + cell.x;
-            y: cell.y;
+            y: cell.y + flick.scroll-correction;
             width: cell.width;
             height: cell.height;
             background: Theme.page;

@@ -21,7 +21,7 @@ use pdf_core::{Rotation, TextLook, TextRun};
 use crate::app::{
     fit_in_view, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout,
     PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, MAX_SEARCH_HITS,
-    ORGANIZER_CELL_WIDTH, PAGE_SPACING,
+    ORGANIZER_CELL_WIDTH, PAGE_SPACING, raster_scale, scale_for_width,
 };
 use crate::error::AppError;
 use crate::export;
@@ -5509,14 +5509,10 @@ fn update_presentation_page(window: &AppWindow, state: &SharedAppState) {
     let Ok((page_width, page_height)) = state_ref.rotated_page_size(original) else {
         return;
     };
-    // Logical pixels, consistent with the rest of the app (no hidpi yet).
+    // Pixels of the screen: the overlay shows the picture one to one.
     let size = window.window().size();
-    let factor = f64::from(window.window().scale_factor());
-    let (screen_width, screen_height) = (
-        f64::from(size.width) / factor,
-        f64::from(size.height) / factor,
-    );
-    let scale = (screen_width / page_width).min(screen_height / page_height);
+    let scale = (f64::from(size.width) / page_width).min(f64::from(size.height) / page_height)
+        * (1.0 - 1e-9);
     match document.render_page(original, scale, state_ref.page_rotation(original)) {
         Ok(rendered) => {
             let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
@@ -5820,10 +5816,11 @@ fn refresh_organizer(window: &AppWindow, state: &SharedAppState, cache: &SharedV
             return;
         }
         // Fixed cell width: a page that stays in its cell keeps its picture.
+        let pixel_ratio = f64::from(window.window().scale_factor());
         let keep_image =
-            cache_ref.grid_jobs.relayout(slot_keys(&state_ref), 0.0, &mut cache_ref.grid_rendered);
+            cache_ref.grid_jobs.relayout(slot_keys(&state_ref), pixel_ratio, &mut cache_ref.grid_rendered);
         let available_width = f64::from(window.get_organizer_width());
-        let layout = GridLayout::compute(&state_ref.display_page_sizes(), available_width);
+        let layout = GridLayout::compute(&state_ref.display_page_sizes(), available_width, pixel_ratio);
         let selection = state_ref.organizer_selection();
         let cells: Vec<GridCell> = layout
             .cells()
@@ -5898,7 +5895,7 @@ fn render_visible_grid(window: &AppWindow, state: &SharedAppState, cache: &Share
             generation: cache_ref.grid_jobs.generation,
             slot: index,
             page: original,
-            scale: ORGANIZER_CELL_WIDTH / page_width,
+            scale: scale_for_width(ORGANIZER_CELL_WIDTH, page_width) * cache_ref.grid_jobs.scale,
             rotation: state_ref.page_rotation(original),
             region: None,
         });
@@ -6076,10 +6073,14 @@ fn wire_scrolling(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
                 }
             }
         };
+        let new_screen = cache.borrow().pixel_ratio != f64::from(window.window().scale_factor());
         if needs_refresh {
             refresh_view(&window, &state, &cache);
         } else {
             render_visible(&window, &state, &cache);
+        }
+        if new_screen {
+            refresh_thumbnails(&window, &state, &cache);
         }
         // The sidebar height follows the window height, so a resize can
         // expose new thumbnails too.
@@ -6149,7 +6150,7 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
         // must not re-rasterize anything), stretched until re-rendered
         // otherwise (zooming).
         let keep_image =
-            cache_ref.canvas_jobs.relayout(slot_keys(&state_ref), scale, &mut cache_ref.rendered);
+            cache_ref.canvas_jobs.relayout(slot_keys(&state_ref), scale * pixel_ratio, &mut cache_ref.rendered);
         let slots: Vec<PageSlot> = layout
             .placements()
             .iter()
@@ -6322,12 +6323,16 @@ fn render_visible(window: &AppWindow, state: &SharedAppState, cache: &SharedView
             // Slot `index` is a display position; render the page the
             // pending order puts there.
             let original = state_ref.original_page(index);
+            let Ok(size) = state_ref.rotated_page_size(original) else {
+                cache_ref.canvas_jobs.pending.remove(&index);
+                continue;
+            };
             cache_ref.worker.request(RenderRequest {
                 target: RenderTarget::Canvas,
                 generation: cache_ref.canvas_jobs.generation,
                 slot: index,
                 page: original,
-                scale: cache_ref.scale,
+                scale: raster_scale(size, cache_ref.scale, cache_ref.pixel_ratio),
                 rotation: state_ref.page_rotation(original),
                 region: None,
             });
@@ -6390,9 +6395,10 @@ fn refresh_thumbnails(window: &AppWindow, state: &SharedAppState, cache: &Shared
             return;
         }
         // Zoom-independent, so a page that stays in its slot keeps its
-        // thumbnail as is (the scale never differs).
+        // thumbnail as is, on the same screen.
+        let pixel_ratio = f64::from(window.window().scale_factor());
         let keep_image =
-            cache_ref.thumb_jobs.relayout(slot_keys(&state_ref), 0.0, &mut cache_ref.thumb_rendered);
+            cache_ref.thumb_jobs.relayout(slot_keys(&state_ref), pixel_ratio, &mut cache_ref.thumb_rendered);
 
         // Display order (like the canvas) with rotated sizes — sideways
         // rotations change the aspect ratio, so the column is rebuilt on
@@ -6406,7 +6412,7 @@ fn refresh_thumbnails(window: &AppWindow, state: &SharedAppState, cache: &Shared
                 x: 0.0,
                 y: 0.0,
                 width: THUMBNAIL_WIDTH as f32,
-                height: (height * THUMBNAIL_WIDTH / width) as f32,
+                height: ((height * scale_for_width(THUMBNAIL_WIDTH, width) * pixel_ratio).ceil() / pixel_ratio) as f32,
                 image: carried_image(&keep_image, index, |old| cache_ref.thumbs.row_data(old).map(|slot| slot.image)),
             })
             .collect();
@@ -6459,7 +6465,7 @@ fn render_visible_thumbnails(window: &AppWindow, state: &SharedAppState, cache: 
             generation: cache_ref.thumb_jobs.generation,
             slot: index,
             page: original,
-            scale: THUMBNAIL_WIDTH / page_width,
+            scale: scale_for_width(THUMBNAIL_WIDTH, page_width) * cache_ref.thumb_jobs.scale,
             rotation: state_ref.page_rotation(original),
             region: None,
         });
@@ -6697,17 +6703,17 @@ fn show_link_preview(window: &AppWindow, state: &SharedAppState, cache: &SharedV
     let mut cache_ref = cache.borrow_mut();
     let geometry = crate::links::preview_geometry(page_size, rotation, view, cache_ref.scale);
     let caption = format!("Page {}", position + 1);
+    let pixel_ratio = f64::from(window.window().scale_factor());
     let key: PreviewKey = (
         page,
         (geometry.region.x * 10.0).round() as i32,
         (geometry.region.y * 10.0).round() as i32,
-        (geometry.scale * 100.0).round() as i32,
+        (geometry.scale * pixel_ratio * 100.0).round() as i32,
         rotation,
     );
 
     if let Some(image) = cache_ref.link_previews.get(&key).cloned() {
-        let size = image.size();
-        display_link_preview(window, image, size.width as f32, size.height as f32, &caption);
+        display_link_preview(window, image, &caption);
         return;
     }
     cache_ref.link_preview_pending = Some((key, caption));
@@ -6717,16 +6723,18 @@ fn show_link_preview(window: &AppWindow, state: &SharedAppState, cache: &SharedV
         generation,
         slot: 0,
         page,
-        scale: geometry.scale,
+        scale: geometry.scale * pixel_ratio,
         rotation,
         region: Some(geometry.region),
     });
 }
 
-fn display_link_preview(window: &AppWindow, image: Image, width: f32, height: f32, caption: &str) {
+fn display_link_preview(window: &AppWindow, image: Image, caption: &str) {
+    // Rasterized for this screen: one pixel each.
+    let (size, pixel_ratio) = (image.size(), window.window().scale_factor());
     window.set_link_preview_image(image);
-    window.set_link_preview_width(width);
-    window.set_link_preview_height(height);
+    window.set_link_preview_width(size.width as f32 / pixel_ratio);
+    window.set_link_preview_height(size.height as f32 / pixel_ratio);
     window.set_link_preview_caption(caption.into());
     window.set_link_preview_has_image(true);
     window.set_link_preview_visible(true);
@@ -6757,7 +6765,7 @@ fn deliver_link_preview(
         cache.link_previews.clear();
     }
     cache.link_previews.insert(key, image.clone());
-    display_link_preview(window, image, page.width as f32, page.height as f32, &caption);
+    display_link_preview(window, image, &caption);
 }
 
 /// A click at viewport point `(x, y)`: follows the link there, if any.
@@ -7130,5 +7138,26 @@ mod tests {
         assert_eq!(shown(&window), (1, 1), "deleted in the organizer");
         window.invoke_undo_requested();
         assert_eq!(window.get_page_count(), 3, "undone in the organizer");
+    }
+
+    #[test]
+    fn a_screen_of_another_scale_lays_the_pages_out_again() {
+        let (window, _state) = open_headless("text.pdf");
+        window.show().unwrap();
+        window.invoke_zoom_in_requested();
+        let off_pixel = |window: &AppWindow, pixel_ratio: f32| {
+            window.get_page_slots().iter().any(|slot| {
+                let side = slot.height * pixel_ratio;
+                (side - side.round()).abs() > 0.01
+            })
+        };
+        slint::platform::update_timers_and_animations();
+        assert!(!off_pixel(&window, 1.0));
+        window
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 1.23 });
+        slint::platform::update_timers_and_animations();
+        assert!(off_pixel(&window, 1.0));
+        assert!(!off_pixel(&window, 1.23));
     }
 }

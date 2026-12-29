@@ -413,6 +413,28 @@ impl PageLayout {
 /// Fixed thumbnail width of an organizer grid cell, in logical pixels.
 pub const ORGANIZER_CELL_WIDTH: f64 = 180.0;
 
+/// The most pixels a page is rasterized to for the sake of a dense screen:
+/// 32 million, some 128 MB. Every page near the viewport takes that much.
+pub const MAX_PAGE_PIXELS: f64 = 32.0e6;
+
+/// The scale (pixels per point) to rasterize a page of `size` points at when
+/// it is shown at `scale` on a screen with `pixel_ratio` pixels per logical
+/// one: one pixel of the picture for each of the screen, unless that takes
+/// more than [`MAX_PAGE_PIXELS`]. Then less, but never less than one per
+/// logical pixel.
+pub fn raster_scale(size: (f64, f64), scale: f64, pixel_ratio: f64) -> f64 {
+    let sharp = scale * pixel_ratio;
+    let capped = (MAX_PAGE_PIXELS / (size.0 * size.1).max(1.0)).sqrt();
+    sharp.min(capped.max(scale))
+}
+
+/// The scale at which a page `page_width` points wide is exactly `width`
+/// logical pixels wide, on whole pixels of the screen. Just under the exact
+/// quotient, or rounding could make the rasterizer add a pixel.
+pub fn scale_for_width(width: f64, page_width: f64) -> f64 {
+    width / page_width * (1.0 - 1e-9)
+}
+
 /// Gap between organizer cells (both axes) and around the grid block.
 pub const ORGANIZER_SPACING: f64 = 16.0;
 
@@ -429,15 +451,18 @@ pub struct GridLayout {
 
 impl GridLayout {
     /// Lays `sizes` (display-order page sizes in points) out in rows of
-    /// as many fixed-width cells as fit `available_width`.
-    pub fn compute(sizes: &[(f64, f64)], available_width: f64) -> Self {
+    /// as many fixed-width cells as fit `available_width`, each on whole
+    /// pixels of the screen (see [`PageLayout::compute`]).
+    pub fn compute(sizes: &[(f64, f64)], available_width: f64, pixel_ratio: f64) -> Self {
+        let snapped = |position: f64| (position * pixel_ratio).round() / pixel_ratio;
         let slot = ORGANIZER_CELL_WIDTH + ORGANIZER_SPACING;
         let columns = (((available_width - ORGANIZER_SPACING) / slot) as usize).max(1);
         let heights: Vec<f64> = sizes
             .iter()
             .map(|&(width, height)| {
                 if width > 0.0 {
-                    height * ORGANIZER_CELL_WIDTH / width
+                    let scale = scale_for_width(ORGANIZER_CELL_WIDTH, width) * pixel_ratio;
+                    (height * scale).ceil() / pixel_ratio
                 } else {
                     ORGANIZER_CELL_WIDTH
                 }
@@ -449,8 +474,8 @@ impl GridLayout {
             let row_height = row.iter().copied().fold(0.0, f64::max);
             for (column, &height) in row.iter().enumerate() {
                 cells.push(PagePlacement {
-                    x: ORGANIZER_SPACING + column as f64 * slot,
-                    y: y + (row_height - height) / 2.0,
+                    x: snapped(ORGANIZER_SPACING + column as f64 * slot),
+                    y: snapped(y + (row_height - height) / 2.0),
                     width: ORGANIZER_CELL_WIDTH,
                     height,
                 });
@@ -2978,7 +3003,7 @@ mod tests {
         // Four equal pages, width for exactly two columns per row.
         let sizes = vec![(100.0, 100.0); 4];
         let slot = ORGANIZER_CELL_WIDTH + ORGANIZER_SPACING;
-        let layout = GridLayout::compute(&sizes, ORGANIZER_SPACING + 2.0 * slot);
+        let layout = GridLayout::compute(&sizes, ORGANIZER_SPACING + 2.0 * slot, 1.0);
         assert_eq!(layout.len(), 4);
         let cells = layout.cells();
         // Row-major: cells 0,1 on the first row; 2,3 on the second.
@@ -2990,7 +3015,7 @@ mod tests {
         assert!(layout.total_height() > cells[2].y);
 
         // A too-narrow area still yields at least one column.
-        let single = GridLayout::compute(&sizes, 10.0);
+        let single = GridLayout::compute(&sizes, 10.0, 1.0);
         assert_eq!(single.cells()[1].x, single.cells()[0].x);
         assert!(single.cells()[1].y > single.cells()[0].y);
     }
@@ -2999,7 +3024,7 @@ mod tests {
     fn grid_layout_insert_position_and_indicator() {
         let sizes = vec![(100.0, 100.0); 4];
         let slot = ORGANIZER_CELL_WIDTH + ORGANIZER_SPACING;
-        let layout = GridLayout::compute(&sizes, ORGANIZER_SPACING + 2.0 * slot);
+        let layout = GridLayout::compute(&sizes, ORGANIZER_SPACING + 2.0 * slot, 1.0);
         let cells = layout.cells();
 
         // Pointer over the left half of cell 0 → insert before it (0).
@@ -4748,6 +4773,33 @@ mod tests {
                     let raster = (size.0 * (scale * pixel_ratio)).ceil();
                     assert!((placement.width * pixel_ratio - raster).abs() < 1e-6);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn pages_are_rasterized_for_the_screen_up_to_a_limit() {
+        let letter = (612.0, 792.0);
+        assert_eq!(raster_scale(letter, 1.0, 1.25), 1.25);
+        assert_eq!(raster_scale(letter, 3.0, 2.0), 6.0);
+        // 612x792 at 8 x 2 would take 124 million pixels.
+        let limited = raster_scale(letter, 8.0, 2.0);
+        assert!((limited * limited * 612.0 * 792.0 - MAX_PAGE_PIXELS).abs() < 1.0);
+        // A large plan is past the limit without any help from the screen:
+        // it keeps the resolution it had.
+        let a0 = (2384.0, 3370.0);
+        assert_eq!(raster_scale(a0, 4.0, 1.25), 4.0);
+        assert_eq!(raster_scale(a0, 4.0, 1.0), 4.0);
+        // A screen with fewer pixels than logical ones asks for fewer.
+        assert_eq!(raster_scale(a0, 4.0, 0.5), 2.0);
+    }
+
+    #[test]
+    fn a_page_scaled_to_a_width_takes_exactly_that_many_pixels() {
+        for page_width in [612.0, 595.28, 841.89, 453.543, 362.835] {
+            for pixel_ratio in [1.0, 1.25, 1.5, 2.0] {
+                let scale = scale_for_width(120.0, page_width) * pixel_ratio;
+                assert_eq!((page_width * scale).ceil(), 120.0 * pixel_ratio);
             }
         }
     }

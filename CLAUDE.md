@@ -520,6 +520,10 @@ when the phase starts.
       keys by accident or use voice input (WCAG 2.1.4).
 
 ### Later / deferred
+- [ ] **Rasterize only the visible part of a page at high zoom** (noted
+      2026-12-28). Today the whole page is rasterized, and so are its
+      neighbours: an A0 plan at 400 % takes about 500 MB per page (three pages
+      measured: 1.6 GB, peaks of 2.4 GB). `render_region` already exists.
 - [ ] *(Maybe never)* Text editing **with reflow** — essentially half a word
       processor. Will only be scoped if the project matures far enough.
       Even Acrobat does this imperfectly. Do not attempt early.
@@ -932,7 +936,7 @@ fabricated words): find_text/select_text hit the layer at its boxes,
 specials escape, out-of-bounds fails clean.
 Known simplifications to revisit: rendering is synchronous on the UI thread
 (scrolling fast through heavy pages will hitch; candidate for async render
-jobs); no hidpi handling (multiply render scale by the window scale factor);
+jobs); (screen scale: handled since 2026-12-28, see `app::raster_scale`);
 fit scales derive from the *current* page, so mixed-size documents shift
 slightly when the anchor page changes.
 Git: `main` is pushed to a self-hosted **Forgejo** remote
@@ -2266,7 +2270,7 @@ clicked (it vanishes when the pointer leaves the link, unlike Evince's
 popover); named actions (NextPage/PrevPage…), Launch and remote links are
 listed but not followed; a link lying on one of *our* annotations still wins a
 click (so such an annotation can't be picked by clicking where it overlaps the
-link); no HiDPI scaling of the preview; destinations on a `/Rotate 180` page
+link); destinations on a `/Rotate 180` page
 are mirrored. **The hover/click interaction was not exercised on screen by
 Claude** (no virtual display here): engine and logic are tested, the app was
 launched on the fixture and on the real deck, and the preview *content* for a

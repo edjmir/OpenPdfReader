@@ -227,8 +227,11 @@ export component AppWindow inherits Window {
     callback zoom-wheel-requested(int, length, length);
     callback fit-page-requested();
     callback fit-width-requested();
-    // Fired on canvas resize so fit modes can re-render at the new size.
+    // Fired on canvas resize so fit modes can re-render at the new size, and
+    // when the window goes to a screen of another scale.
     callback canvas-resized();
+    property <float> pixel-ratio: 1px / 1phx;
+    changed pixel-ratio => { root.canvas-resized(); }
     // Fired on scroll so newly visible pages/thumbnails get rendered.
     callback scrolled();
     callback thumbnails-scrolled();
@@ -1311,10 +1314,12 @@ export component AppWindow inherits Window {
             background: Theme.presentation;
 
             Image {
-                width: 100%;
-                height: 100%;
                 source: root.presentation-image;
-                image-fit: contain;
+                // Made for this screen: one pixel for each of its own.
+                width: self.source.width * 1phx;
+                height: self.source.height * 1phx;
+                x: round((parent.width - self.width) / 2 / 1phx) * 1phx;
+                y: round((parent.height - self.height) / 2 / 1phx) * 1phx;
             }
         }
 
