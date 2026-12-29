@@ -425,7 +425,7 @@ export component PageCanvas inherits Rectangle {
 
             // Pages at their PageLayout placements: white placeholders of the
             // exact page size; the rendered image covers each once available.
-            for slot in root.slots: Rectangle {
+            for slot in root.slots: page-slot := Rectangle {
                 x: flick.content-offset + slot.x;
                 y: slot.y + flick.scroll-correction;
                 width: slot.width;

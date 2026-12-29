@@ -83,6 +83,17 @@ impl Screen {
         if backwards { self.press_with(&[Key::Shift], Key::Backtab) } else { self.press(Key::Tab) }
     }
 
+    /// Selects an annotation, the way Alt+arrow does.
+    fn select(&self, wanted: Option<crate::app::AnnotationTarget>) {
+        for _ in 0..10 {
+            self.press_with(&[Key::Alt], Key::DownArrow);
+            if self.state.borrow().selected_annotation() == wanted {
+                return;
+            }
+        }
+        panic!("{wanted:?} cannot be reached");
+    }
+
     fn all(&self) -> Vec<ElementHandle> {
         ElementQuery::from_root(&self.window).match_descendants().find_all()
     }
@@ -728,4 +739,167 @@ fn the_interface_changes_language_at_once() {
         ("f", "Merge with other PDFs…"), ("e", "Highlight selection"), ("v", "Two-page spread"),
         ("p", "Extract as PDF…"), ("t", "Recognize text (OCR)"), ("h", "About OpenPdfReader"),
     ]);
+}
+
+#[test]
+fn redo_is_there_only_when_something_was_undone() {
+    let screen = Screen::open(Some("text.pdf"));
+    // The buttons as they are seen: whether they can be pressed.
+    let can = |name: &str| screen.control(name).accessible_enabled().unwrap();
+    let ends = |undo, redo| assert_eq!((can("Undo"), can("Redo")), (undo, redo));
+    ends(false, false);
+    // Something undone in the document, before anything is typed.
+    screen.window.invoke_rotate_clockwise_requested();
+    screen.press_with(&[Key::Control], "z");
+    ends(false, true);
+
+    screen.press("t");
+    screen.press(Key::Return);
+    screen.press(Key::Return);
+    assert!(screen.window.get_textbox_editing());
+    // Now they are about the words.
+    ends(false, false);
+    screen.press("a");
+    ends(true, false);
+    screen.press_with(&[Key::Control], "z");
+    ends(false, true);
+    screen.press("b");
+    ends(true, false);
+    screen.press_with(&[Key::Control], "z");
+    ends(false, true);
+    // The size is a change as well.
+    screen.window.invoke_textbox_size_step(1);
+    screen.settle();
+    ends(false, false);
+    screen.press("c");
+    screen.press(Key::Escape);
+    // The new box is a new edit: the rotation cannot come back.
+    assert_eq!(screen.state.borrow().pending_free_texts().len(), 1);
+    ends(true, false);
+}
+
+#[test]
+fn the_page_does_not_move_when_the_options_come_and_go() {
+    let screen = Screen::open(Some("three-pages.pdf"));
+    {
+        let mut state = screen.state.borrow_mut();
+        for page in 0..3 {
+            state.add_free_text(pdf_core::FreeText {
+                page,
+                rect: pdf_core::PageRect { x: 20.0, y: 40.0, width: 100.0, height: 20.0 },
+                text: "x".into(),
+                runs: vec![pdf_core::TextRun { len: 1, look: Default::default() }],
+                font_size: 12.0,
+                rotation: pdf_core::Rotation::R0,
+            });
+        }
+    }
+    screen.window.invoke_fit_width_requested();
+    screen.settle();
+    // Where the pages are in the window, as drawn, and what is scrolled.
+    let pages = || {
+        let mut places: Vec<_> = ElementHandle::find_by_element_id(&screen.window, "PageCanvas::page-slot")
+            .map(|page| (page.absolute_position().x, page.absolute_position().y, page.size().height))
+            .collect();
+        places.sort_by(|one, other| one.1.total_cmp(&other.1));
+        assert!(!places.is_empty());
+        (places, screen.window.get_scroll_y())
+    };
+    let options = || {
+        ElementHandle::find_by_element_type_name(&screen.window, "OptionsBar")
+            .any(|bar| bar.size().height > 0.0 && bar.absolute_position().y >= 0.0)
+    };
+    let heights = |pages: &[(f32, f32, f32)]| pages.iter().map(|page| (page.1, page.2)).collect::<Vec<_>>();
+    let height = screen.window.get_content_height() - screen.window.get_canvas_height();
+    assert!(height > 200.0, "there is something to scroll");
+    for (place, scroll) in [("start", 0.0), ("middle", -height / 2.0), ("end", -height)] {
+        screen.press(Key::Escape);
+        screen.window.set_scroll_y(scroll);
+        screen.settle();
+        assert!(!options(), "{place}: nothing to choose yet");
+        let still = pages();
+        assert_eq!(still.1, scroll, "{place}");
+        for tool in ["h", "u", "t", "i"] {
+            screen.press(tool);
+            assert!(options(), "{place}, {tool}: the options show");
+            assert_eq!(pages(), still, "{place}, {tool}: with the options");
+            screen.press("v");
+            assert!(!options());
+            assert_eq!(pages(), still, "{place}, {tool}: without them");
+        }
+        // An annotation shows them too.
+        let page = screen.window.get_current_page() as usize - 1;
+        let picked = Some(crate::app::AnnotationTarget::PendingFreeText(page));
+        screen.press("h");
+        screen.press("v");
+        screen.select(picked);
+        assert!(options(), "{place}: the options of the annotation");
+        // Going to it may have scrolled: back to where it was.
+        screen.window.set_scroll_y(scroll);
+        screen.settle();
+        let selected = pages();
+        assert_eq!(heights(&selected.0), heights(&still.0), "{place}: with an annotation selected");
+        screen.press("h");
+        assert_eq!(pages(), selected, "{place}: from the annotation to a tool");
+        screen.press("v");
+        assert!(!options(), "{place}: nothing selected");
+        assert_eq!(pages(), selected, "{place}: the annotation let go");
+        screen.select(picked);
+        screen.window.set_scroll_y(scroll);
+        screen.settle();
+        let selected = pages();
+        screen.press(Key::Escape);
+        assert!(!options(), "{place}: Escape lets go of it");
+        assert_eq!(pages(), selected, "{place}: after Escape");
+    }
+}
+
+#[test]
+fn a_text_box_is_resized_without_a_mouse() {
+    let screen = Screen::open(Some("text.pdf"));
+    screen.state.borrow_mut().add_free_text(pdf_core::FreeText {
+        page: 0,
+        rect: pdf_core::PageRect { x: 20.0, y: 20.0, width: 100.0, height: 20.0 },
+        text: "some words".into(),
+        runs: vec![pdf_core::TextRun { len: 10, look: Default::default() }],
+        font_size: 12.0,
+        rotation: pdf_core::Rotation::R0,
+    });
+    let place = || {
+        let rect = screen.state.borrow().pending_free_texts()[0].rect;
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    let pull = |key: Key| screen.press_with(&[Key::Alt, Key::Shift], key);
+    pull(Key::RightArrow);
+    assert_eq!(place(), (20.0, 20.0, 100.0, 20.0), "nothing is selected");
+    screen.press_with(&[Key::Alt], Key::DownArrow);
+    pull(Key::RightArrow);
+    pull(Key::DownArrow);
+    assert_eq!(place(), (20.0, 20.0, 108.0, 28.0));
+    pull(Key::LeftArrow);
+    pull(Key::UpArrow);
+    assert_eq!(place(), (20.0, 20.0, 100.0, 20.0));
+    // Never too low for its words, however hard it is pushed.
+    for _ in 0..10 {
+        pull(Key::UpArrow);
+    }
+    let lowest = place().3;
+    assert!(lowest > 12.0 && lowest <= 20.0, "{lowest}");
+    for _ in 0..10 {
+        pull(Key::LeftArrow);
+    }
+    assert!(place().2 >= 24.0 && place().3 > lowest, "narrow, in more lines: {:?}", place());
+    assert_eq!(screen.window.get_current_page(), 1, "the arrows are not for the pages");
+    // The arrows move it now; all of it was one step.
+    screen.press(Key::RightArrow);
+    assert_eq!(place().0, 24.0);
+    screen.press(Key::Escape);
+    screen.press_with(&[Key::Control], "z");
+    assert_eq!(place(), (20.0, 20.0, 100.0, 20.0));
+
+    // On a page turned since, the edges are those that are seen.
+    screen.press_with(&[Key::Control], Key::RightArrow);
+    screen.press_with(&[Key::Alt], Key::DownArrow);
+    pull(Key::DownArrow);
+    assert_eq!(place(), (20.0, 20.0, 108.0, 20.0), "down is where the lines run");
 }
