@@ -54,7 +54,7 @@ use crate::annotations::page_box_top_left;
 use crate::pages::materialize_inherited;
 use crate::substitute_font::SubstituteFonts;
 use crate::text_layer::{add_font_resource, encode_win_ansi_checked};
-use crate::WriteError;
+use crate::{Change, WriteError};
 
 /// How deep `Do` chains are followed (page → XObject → nested XObject …).
 const MAX_XOBJECT_DEPTH: usize = 4;
@@ -155,8 +155,14 @@ pub(crate) fn apply_text_edits(
     let pages = document.get_pages(); // 1-based page number → object id
     for edit in edits {
         if let Some(&page_id) = pages.get(&(edit.page as u32 + 1)) {
-            replace_on_page(document, page_id, edit, &mut fonts)?;
+            if replace_on_page(document, page_id, edit, &mut fonts)? {
+                continue;
+            }
         }
+        return Err(WriteError::NotIncluded(Change::Text {
+            original: edit.original.clone(),
+            replacement: edit.replacement.clone(),
+        }));
     }
     // Must run here, not later in `save_with_edits`: `merge::append_documents`
     // renumbers objects and would trip over the placeholder dictionaries.
@@ -237,7 +243,7 @@ fn replace_on_page(
         prepare_replacement(&streams, &edit.original, &edit.replacement, anchor)
     };
     let Prepared::Ready { mut edits } = prepared else {
-        return Ok(false); // not found or unrepresentable: quiet no-op
+        return Ok(false); // not found or unrepresentable
     };
     if edits_touch_shared_xobject(document, &edits) {
         return Ok(false); // the app rejected this up front; never write it

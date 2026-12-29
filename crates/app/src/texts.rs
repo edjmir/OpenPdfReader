@@ -39,6 +39,8 @@ pub fn reason(texts: &Texts, error: &AppError) -> SharedString {
         AppError::Pdf(PdfError::PageOutOfBounds(_)) => Why::Page,
         AppError::Pdf(PdfError::Render { .. }) => Why::Drawing,
         AppError::Export { .. } => Why::Picture,
+        AppError::SameFile { .. } => Why::SameFile,
+        AppError::Write(WriteError::NotIncluded(change)) => return not_included(texts, change),
         AppError::Write(error) => match error {
             WriteError::Load(_) => Why::Unreadable,
             WriteError::PageOutOfBounds(_) => Why::Page,
@@ -46,6 +48,7 @@ pub fn reason(texts: &Texts, error: &AppError) -> SharedString {
             WriteError::Save(_) => Why::NotWritten,
             WriteError::Verify(_) => Why::NotVerified,
             WriteError::Encrypt(_) => Why::NotEncrypted,
+            WriteError::NotIncluded(_) => Why::Structure,
         },
         AppError::Picture { .. } => Why::NotAPicture,
         AppError::NoSettingsFolder => Why::NoSettingsFolder,
@@ -55,6 +58,34 @@ pub fn reason(texts: &Texts, error: &AppError) -> SharedString {
         AppError::Stopped => Why::Stopped,
     };
     texts.invoke_why(why)
+}
+
+/// Which change cannot be in the file, and what to do about it.
+fn not_included(texts: &Texts, change: &pdf_write::Change) -> SharedString {
+    use pdf_write::Change;
+
+    match change {
+        Change::Text { original, replacement } => {
+            texts.invoke_text_not_included(shortened(original).into(), shortened(replacement).into())
+        }
+        Change::Image(path) => {
+            let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+            texts.invoke_image_not_included(name.as_ref().into())
+        }
+        Change::Field(name) => texts.invoke_field_not_included(name.into()),
+        Change::TextBox(text) => texts.invoke_text_box_not_included(shortened(text).into()),
+        Change::DeletedAnnotation => texts.invoke_deletion_not_included(),
+    }
+}
+
+/// Enough of a text to know which one it is, in one line.
+fn shortened(text: &str) -> String {
+    const LONGEST: usize = 40;
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= LONGEST {
+        return line;
+    }
+    line.chars().take(LONGEST).chain(['…']).collect()
 }
 
 /// As [`reason`], for the recognition of text.

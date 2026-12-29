@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use pdf_core::{FormFieldKind, FormFill, FormValue, PdfDocument};
+use pdf_core::{FormFieldKind, FormFill, FormValue, PdfDocument, Rotation};
 use pdf_render::PopplerDocument;
-use pdf_write::{list_fields, save_with_edits, Edits};
+use pdf_write::{list_fields, save_with_edits, Change, Edits, WriteError};
 
 fn corpus(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -157,10 +157,9 @@ fn selecting_a_radio_option_moves_the_group_value() {
 }
 
 #[test]
-fn an_unknown_field_name_is_ignored() {
+fn a_field_that_is_not_there_writes_no_file() {
     let target = temp_target("unknown");
     let _ = std::fs::remove_file(&target);
-
     let edits = Edits {
         form_values: vec![FormFill {
             name: "does-not-exist".to_owned(),
@@ -168,15 +167,71 @@ fn an_unknown_field_name_is_ignored() {
         }],
         ..Edits::default()
     };
-    // No panic, no error; the real field keeps its value.
-    save_with_edits(&corpus("form.pdf"), &target, &edits).unwrap();
-    assert_eq!(
-        field_kind(&target, "fullname"),
-        FormFieldKind::Text {
-            value: "World".to_owned(),
-            multiline: false,
-        }
+    let result = save_with_edits(&corpus("form.pdf"), &target, &edits);
+    assert!(
+        matches!(&result, Err(WriteError::NotIncluded(Change::Field(name))) if name == "does-not-exist"),
+        "{result:?}"
     );
+    assert!(!target.exists());
+}
 
+/// Dark pixels of the first page inside `[x0, y0, x1, y1]`, in points.
+fn ink(path: &Path, [x0, y0, x1, y1]: [u32; 4]) -> usize {
+    let page = PopplerDocument::open(path).unwrap().render_page(0, 2.0, Rotation::R0).unwrap();
+    (y0 * 2..y1 * 2)
+        .flat_map(|y| (x0 * 2..x1 * 2).map(move |x| (x, y)))
+        .filter(|(x, y)| page.pixels[((y * page.width + x) * 4) as usize] < 128)
+        .count()
+}
+
+/// The printing filters of the system draw the looks of the fields, not their
+/// values. qpdf does the same when it flattens a document.
+#[test]
+fn what_is_filled_in_is_there_when_only_the_looks_are_drawn() {
+    let field = [20, 20, 180, 40];
+    // Greek is not in Helvetica: an installed font draws it.
+    for (name, text) in [("latin", "Año nuevo"), ("greek", "Ωμέγα")] {
+        let target = temp_target(name);
+        let flat = temp_target(&format!("{name}-flat"));
+        let edits = Edits {
+            form_values: vec![
+                FormFill { name: "fullname".to_owned(), value: FormValue::Text(text.to_owned()) },
+                FormFill { name: "subscribe".to_owned(), value: FormValue::Checkbox(true) },
+            ],
+            ..Edits::default()
+        };
+        save_with_edits(&corpus("form.pdf"), &target, &edits).unwrap();
+        assert!(ink(&target, field) > 50, "{name}: a reader draws it");
+
+        let flattened = std::process::Command::new("qpdf")
+            .args(["--generate-appearances", "--flatten-annotations=print"])
+            .args([&target, &flat])
+            .status();
+        if flattened.is_err() {
+            eprintln!("skipping: qpdf is not installed");
+            continue;
+        }
+        assert!(ink(&flat, field) > 50, "{name}: a printing filter draws it");
+        assert!(ink(&flat, [20, 60, 40, 80]) > 50, "{name}: and the ticked box");
+        std::fs::remove_file(target).unwrap();
+        std::fs::remove_file(flat).unwrap();
+    }
+}
+
+#[test]
+fn a_field_left_as_it_was_keeps_its_look() {
+    let target = temp_target("untouched");
+    let filled = |text: &str| Edits {
+        form_values: vec![FormFill {
+            name: "fullname".to_owned(),
+            value: FormValue::Text(text.to_owned()),
+        }],
+        ..Edits::default()
+    };
+    save_with_edits(&corpus("form.pdf"), &target, &filled("World")).unwrap();
+    let page = |path: &Path| {
+        PopplerDocument::open(path).unwrap().render_page(0, 1.0, Rotation::R0).unwrap().pixels
+    };
+    assert_eq!(page(&target), page(&corpus("form.pdf")));
     std::fs::remove_file(target).unwrap();
 }

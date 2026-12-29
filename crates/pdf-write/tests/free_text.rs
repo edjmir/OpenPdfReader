@@ -9,7 +9,7 @@ use pdf_core::{
     FontStyle, FreeText, PageRect, PageRotation, PdfDocument, RenderedPage, Rgb, Rotation, TextLook, TextRun,
 };
 use pdf_render::PopplerDocument;
-use pdf_write::{installed_fonts, list_annotations, save_with_edits, Edits, TextFace, TextLayout, WriteError};
+use pdf_write::{installed_fonts, list_annotations, save_with_edits, Change, Edits, TextFace, TextLayout, WriteError};
 
 fn corpus(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -255,7 +255,7 @@ fn text_the_box_cannot_draw_fails_and_leaves_no_target_behind() {
     let target = temp_target("unsupported");
     let _ = std::fs::remove_file(&target);
     let result = save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![sample("Ωmega")], ..Edits::default() });
-    assert!(matches!(result, Err(WriteError::Malformed(_))));
+    assert!(matches!(result, Err(WriteError::NotIncluded(Change::TextBox(_)))));
     assert!(!target.exists());
 
     let mut out_of_bounds = sample("x");
@@ -368,7 +368,7 @@ fn a_font_that_is_not_installed_fails_the_save_instead_of_changing_the_text() {
     let _ = std::fs::remove_file(&target);
     let free_text = sample_in("hello", TextLook { font: Some("No Such Family 42".to_owned()), ..red() });
     let result = save_with_edits(&corpus("text.pdf"), &target, &Edits { free_texts: vec![free_text], ..Edits::default() });
-    assert!(matches!(result, Err(WriteError::Malformed(_))));
+    assert!(matches!(result, Err(WriteError::NotIncluded(Change::TextBox(_)))));
     assert!(!target.exists());
 }
 
@@ -534,7 +534,7 @@ fn looks_that_do_not_cover_the_text_fail_the_save() {
         let free_text = FreeText { runs, ..sample("hello") };
         let edits = Edits { free_texts: vec![free_text], ..Edits::default() };
         let result = save_with_edits(&corpus("text.pdf"), &target, &edits);
-        assert!(matches!(result, Err(WriteError::Malformed(_))));
+        assert!(matches!(result, Err(WriteError::NotIncluded(Change::TextBox(_)))));
     }
     assert!(!target.exists());
 }

@@ -50,6 +50,9 @@ pub enum AppError {
     #[error("Printing needs the XDG desktop portal, which this platform does not have")]
     PrintUnsupported,
 
+    #[error("{} is the open document", path.display())]
+    SameFile { path: PathBuf },
+
     /// The thread doing the work ended without a result.
     #[error("The work stopped before it was done")]
     Stopped,

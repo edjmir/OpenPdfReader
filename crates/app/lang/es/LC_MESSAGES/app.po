@@ -1865,6 +1865,34 @@ msgid "{} Nothing was saved: try another name or folder."
 msgstr "{} No se guardó nada: prueba con otro nombre u otra carpeta."
 
 #: ui/texts.slint
+msgid "That is the open document, and a copy can't replace it."
+msgstr "Ese es el documento abierto y una copia no puede reemplazarlo."
+
+#: ui/texts.slint
+msgid "Nothing was saved. {}"
+msgstr "No se guardó nada. {}"
+
+#: ui/texts.slint
+msgid "The change of “{}” to “{}” can't be included. Undo it with Ctrl+Z, or replace a shorter piece of text, and try again."
+msgstr "No se puede incluir el cambio de «{}» a «{}». Deshazlo con Ctrl+Z, o reemplaza un fragmento más corto, e inténtalo de nuevo."
+
+#: ui/texts.slint
+msgid "The new image “{}” can't be read. Put the file back where it was, or replace the image with another one, and try again."
+msgstr "No se puede leer la imagen nueva «{}». Devuelve el archivo a su lugar, o reemplaza la imagen por otra, e inténtalo de nuevo."
+
+#: ui/texts.slint
+msgid "The form field “{}” can't be filled in. Undo that change with Ctrl+Z and try again."
+msgstr "No se puede rellenar el campo «{}» del formulario. Deshaz ese cambio con Ctrl+Z e inténtalo de nuevo."
+
+#: ui/texts.slint
+msgid "The text box “{}” can't be drawn. Choose another font for it and try again."
+msgstr "No se puede dibujar el cuadro de texto «{}». Elige otra fuente para él e inténtalo de nuevo."
+
+#: ui/texts.slint
+msgid "An annotation can't be deleted. Undo that change with Ctrl+Z and try again."
+msgstr "No se puede eliminar una anotación. Deshaz ese cambio con Ctrl+Z e inténtalo de nuevo."
+
+#: ui/texts.slint
 msgid "Page {} was not exported. {}"
 msgstr "No se exportó la página {}. {}"
 

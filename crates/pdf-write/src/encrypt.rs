@@ -95,6 +95,28 @@ pub fn save_encrypted(
     result
 }
 
+/// Makes annotations and filled fields part of the pages of the file at
+/// `path`, those meant to be printed; the others go away.
+///
+/// For a copy on its way to the printer. The printing filters of the system
+/// would do it themselves, and some versions leave part of it out (seen with
+/// libcupsfilters 2.2.1).
+pub fn flatten_for_printing(path: &Path) -> Result<(), WriteError> {
+    let flat = temp_path(path);
+    let arguments = [
+        "--generate-appearances".to_owned(),
+        "--flatten-annotations=print".to_owned(),
+        path.to_string_lossy().into_owned(),
+        flat.to_string_lossy().into_owned(),
+    ];
+    let done = run_qpdf(&arguments)
+        .and_then(|()| std::fs::rename(&flat, path).map_err(|error| WriteError::Save(error.to_string())));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&flat);
+    }
+    done
+}
+
 /// A sibling of `target` for the plain (pre-encryption) intermediate. Kept
 /// distinct from [`temp_path`], which names the encrypted temp.
 fn staging_path(target: &Path) -> PathBuf {
@@ -237,7 +259,7 @@ fn build_encrypt_args(input: &Path, output: &Path, encryption: &Encryption) -> V
 }
 
 /// Runs `qpdf @-`, feeding the arguments (one per line) through stdin so
-/// passwords never appear in the process list. Fails on a non-zero exit.
+/// passwords never appear in the process list. Fails if qpdf does.
 fn run_qpdf(arg_lines: &[String]) -> Result<(), WriteError> {
     let mut child = Command::new("qpdf")
         .arg("@-") // read the arguments (below) from stdin
@@ -260,7 +282,8 @@ fn run_qpdf(arg_lines: &[String]) -> Result<(), WriteError> {
     let output = child
         .wait_with_output()
         .map_err(|error| WriteError::Encrypt(error.to_string()))?;
-    if !output.status.success() {
+    // 3: done, with warnings about flaws of the document.
+    if !output.status.success() && output.status.code() != Some(3) {
         return Err(WriteError::Encrypt(qpdf_error(&String::from_utf8_lossy(
             &output.stderr,
         ))));

@@ -14,7 +14,7 @@ export enum Why {
     page, drawing, picture, not-a-picture,
     ocr, ocr-language,
     print-dialog, printing, print-unsupported,
-    no-settings-folder,
+    no-settings-folder, same-file,
 }
 
 // What is wrong with a stamp or with its new name.
@@ -60,6 +60,7 @@ export global Texts {
             : reason == Why.printing ? @tr("The system did not accept the document.")
             : reason == Why.print-unsupported ? @tr("Printing is not available on this system yet.")
             : reason == Why.no-settings-folder ? @tr("There is no folder for the settings of the program.")
+            : reason == Why.same-file ? @tr("That is the open document, and a copy can't replace it.")
             : @tr("Something unexpected happened.");
     }
     public pure function out-of-memory(megabytes: int) -> string {
@@ -70,6 +71,25 @@ export global Texts {
     }
     public pure function nothing-written(why: string) -> string {
         return @tr("{} Nothing was saved: try another name or folder.", why);
+    }
+    // A change that can't be in the file: which one, and what to do.
+    public pure function nothing-saved(why: string) -> string {
+        return @tr("Nothing was saved. {}", why);
+    }
+    public pure function text-not-included(original: string, replacement: string) -> string {
+        return @tr("The change of “{}” to “{}” can't be included. Undo it with Ctrl+Z, or replace a shorter piece of text, and try again.", original, replacement);
+    }
+    public pure function image-not-included(name: string) -> string {
+        return @tr("The new image “{}” can't be read. Put the file back where it was, or replace the image with another one, and try again.", name);
+    }
+    public pure function field-not-included(name: string) -> string {
+        return @tr("The form field “{}” can't be filled in. Undo that change with Ctrl+Z and try again.", name);
+    }
+    public pure function text-box-not-included(text: string) -> string {
+        return @tr("The text box “{}” can't be drawn. Choose another font for it and try again.", text);
+    }
+    public pure function deletion-not-included() -> string {
+        return @tr("An annotation can't be deleted. Undo that change with Ctrl+Z and try again.");
     }
     public pure function not-exported(page: int, why: string) -> string {
         return @tr("Page {} was not exported. {}", page, why);

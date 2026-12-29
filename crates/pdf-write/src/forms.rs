@@ -12,7 +12,9 @@ use std::collections::HashSet;
 use lopdf::{Dictionary, Document, Object, ObjectId, StringFormat};
 use pdf_core::{FormField, FormFieldKind, FormFill, FormValue, PageRect};
 
-use crate::WriteError;
+use crate::field_look::{draw_value, ensure_appearance_string, shown_choice};
+use crate::free_text::BoxFonts;
+use crate::{Change, WriteError};
 
 /// Field-flag bits (PDF 32000 tables 226–228).
 const FF_MULTILINE: i64 = 1 << 12; // text fields
@@ -42,21 +44,94 @@ pub fn list_fields(
 }
 
 /// Applies `fills` (keyed by fully-qualified name) to an already-loaded
-/// document, then sets `/NeedAppearances` so viewers regenerate the shown
-/// value. Unknown names are ignored (the field may have been removed).
+/// document, and draws what the fields say now. A field that keeps its value
+/// keeps its look; one that is not there fails.
 pub(crate) fn fill_fields(document: &mut Document, fills: &[FormFill]) -> Result<(), WriteError> {
     if fills.is_empty() {
         return Ok(());
     }
+    // Asked by the document already: what its fields look like is not known.
+    let redraw = needs_appearances(document);
+    let mut undrawn = false;
+    let mut fonts = BoxFonts::default();
     let index = index_fields(document);
     for fill in fills {
-        let Some(entry) = index.iter().find(|entry| entry.name == fill.name) else {
+        let entry = index
+            .iter()
+            .find(|entry| entry.name == fill.name)
+            .ok_or_else(|| WriteError::NotIncluded(Change::Field(fill.name.clone())))?;
+        let changed = value_of(document, entry.id).as_ref() != Some(&fill.value);
+        if changed {
+            apply_fill(document, entry, &fill.value)?;
+        }
+        if !changed && !redraw {
             continue;
-        };
-        apply_fill(document, entry, &fill.value)?;
+        }
+        let own = [entry.id];
+        let widgets = if entry.widgets.is_empty() { &own[..] } else { &entry.widgets };
+        for &widget in widgets {
+            let drawn = match &fill.value {
+                FormValue::Text(text) => draw_value(document, &mut fonts, entry.id, widget, text)?,
+                FormValue::Choice(text) => {
+                    let shown = shown_choice(document, entry.id, text);
+                    draw_value(document, &mut fonts, entry.id, widget, &shown)?
+                }
+                // Their looks, one per state, come with the document.
+                FormValue::Checkbox(_) | FormValue::Radio(_) => {
+                    document.get_dictionary(widget).is_ok_and(|widget| widget.has(b"AP"))
+                }
+            };
+            if !drawn {
+                ensure_appearance_string(document, entry.id, widget);
+                undrawn = true;
+            }
+        }
     }
-    set_need_appearances(document)?;
+    fonts.finish(document)?;
+    // Readers draw every field anew when asked to, and the printing filters
+    // then print none: only when there is something this could not draw.
+    if redraw || undrawn {
+        set_need_appearances(document, undrawn)?;
+    }
     Ok(())
+}
+
+/// What the field holds, as it would be filled in.
+fn value_of(document: &Document, id: ObjectId) -> Option<FormValue> {
+    let dict = document.get_dictionary(id).ok()?;
+    let ft = inherited(document, id, b"FT").and_then(|o| deref(document, o)).and_then(as_name_bytes)?;
+    Some(match build_kind(document, dict, ft)? {
+        FormFieldKind::Text { value, .. } => FormValue::Text(value),
+        FormFieldKind::Choice { value, .. } => FormValue::Choice(value),
+        FormFieldKind::Checkbox { checked, .. } => FormValue::Checkbox(checked),
+        FormFieldKind::Radio { .. } => return None,
+    })
+}
+
+/// `key` of a field, its own or from an ancestor or the whole form.
+pub(crate) fn inherited<'a>(document: &'a Document, field: ObjectId, key: &[u8]) -> Option<&'a Object> {
+    let mut node = field;
+    for _ in 0..MAX_FIELD_DEPTH {
+        let dict = document.get_dictionary(node).ok()?;
+        if let Ok(value) = dict.get(key) {
+            return Some(value);
+        }
+        match dict.get(b"Parent").ok().and_then(as_reference) {
+            Some(parent) => node = parent,
+            None => break,
+        }
+    }
+    acroform(document)?.get(key).ok()
+}
+
+fn acroform(document: &Document) -> Option<&Dictionary> {
+    deref_dict_at(document, document.catalog().ok()?, b"AcroForm")
+}
+
+fn needs_appearances(document: &Document) -> bool {
+    acroform(document)
+        .and_then(|form| deref(document, form.get(b"NeedAppearances").ok()?))
+        .is_some_and(|needed| matches!(needed, Object::Boolean(true)))
 }
 
 /// A terminal field located in the tree: its name, dictionary id, and the
@@ -428,7 +503,9 @@ fn apply_fill(
         FormValue::Text(text) | FormValue::Choice(text) => {
             let field = field_mut(document, entry.id)?;
             field.set("V", encode_text(text));
-            // Drop stale appearances so /NeedAppearances regenerates them.
+            // Which of the options it was, no longer true.
+            field.remove(b"I");
+            // The looks it had say the old value.
             field.remove(b"AP");
             for &widget in &entry.widgets {
                 if let Ok(widget) = document.get_dictionary_mut(widget) {
@@ -485,9 +562,9 @@ fn field_mut(document: &mut Document, id: ObjectId) -> Result<&mut Dictionary, W
         .map_err(|error| WriteError::Malformed(error.to_string()))
 }
 
-/// Sets `/AcroForm /NeedAppearances true` so viewers rebuild field
-/// appearances from the values we wrote.
-fn set_need_appearances(document: &mut Document) -> Result<(), WriteError> {
+/// Sets `/AcroForm /NeedAppearances`: whether readers have to draw the fields
+/// from their values.
+fn set_need_appearances(document: &mut Document, needed: bool) -> Result<(), WriteError> {
     let acroform_id = document
         .catalog()
         .ok()
@@ -496,7 +573,7 @@ fn set_need_appearances(document: &mut Document) -> Result<(), WriteError> {
     match acroform_id {
         Some(id) => {
             let acroform = field_mut(document, id)?;
-            acroform.set("NeedAppearances", Object::Boolean(true));
+            acroform.set("NeedAppearances", Object::Boolean(needed));
         }
         None => {
             // Inline AcroForm dictionary in the catalog.
@@ -504,7 +581,7 @@ fn set_need_appearances(document: &mut Document) -> Result<(), WriteError> {
                 .catalog_mut()
                 .map_err(|error| WriteError::Malformed(error.to_string()))?;
             if let Ok(Object::Dictionary(acroform)) = catalog.get_mut(b"AcroForm") {
-                acroform.set("NeedAppearances", Object::Boolean(true));
+                acroform.set("NeedAppearances", Object::Boolean(needed));
             }
         }
     }
@@ -547,7 +624,7 @@ fn deref_string(document: &Document, object: &Object) -> Option<String> {
 }
 
 /// A displayable string from a string or name object.
-fn string_of(document: &Document, object: &Object) -> Option<String> {
+pub(crate) fn string_of(document: &Document, object: &Object) -> Option<String> {
     match deref(document, object)? {
         Object::String(bytes, _) => Some(decode_pdf_string(bytes)),
         Object::Name(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),

@@ -19,6 +19,17 @@ fn temp_target(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("openpdfreader-textedit-test-{name}.pdf"))
 }
 
+/// The save failed naming the edit of `original`, and there is no file.
+fn assert_left_out(result: Result<(), pdf_write::WriteError>, original: &str, target: &Path) {
+    match result {
+        Err(pdf_write::WriteError::NotIncluded(pdf_write::Change::Text { original: named, .. })) => {
+            assert_eq!(named, original);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!target.exists());
+}
+
 #[test]
 fn replaces_a_run_and_leaves_neighbours_alone() {
     // text.pdf p0: "Hello world" then "hello again"; p1: "world peace".
@@ -199,7 +210,7 @@ fn can_replace_text_matches_substrings_and_trims() {
 }
 
 #[test]
-fn an_unmatched_edit_is_a_quiet_no_op() {
+fn an_edit_that_matches_nothing_writes_no_file() {
     let target = temp_target("nomatch");
     let _ = std::fs::remove_file(&target);
 
@@ -212,12 +223,7 @@ fn an_unmatched_edit_is_a_quiet_no_op() {
         }],
         ..Edits::default()
     };
-    // Saves fine; the original text stays.
-    save_with_edits(&corpus("text.pdf"), &target, &edits).unwrap();
-    let document = PopplerDocument::open(&target).unwrap();
-    assert_eq!(document.find_text(0, "Hello world").unwrap().len(), 1);
-
-    std::fs::remove_file(target).unwrap();
+    assert_left_out(save_with_edits(&corpus("text.pdf"), &target, &edits), "not on this page", &target);
 }
 
 #[test]
@@ -438,7 +444,7 @@ fn text_inside_a_private_form_xobject_is_editable() {
 fn text_in_a_shared_xobject_is_refused() {
     // "Shared header" lives in an XObject drawn by both pages: editing it
     // would silently change page 2, so the edit is refused up front and
-    // applying it is a quiet no-op.
+    // not written either.
     let verdict = pdf_write::check_text_edit(
         &corpus("xobject_text.pdf"),
         None,
@@ -462,14 +468,7 @@ fn text_in_a_shared_xobject_is_refused() {
         }],
         ..Edits::default()
     };
-    save_with_edits(&corpus("xobject_text.pdf"), &target, &edits).unwrap();
-
-    let document = PopplerDocument::open(&target).unwrap();
-    assert_eq!(document.find_text(0, "Shared header").unwrap().len(), 1);
-    assert_eq!(document.find_text(1, "Shared header").unwrap().len(), 1);
-    assert!(document.find_text(0, "My header").unwrap().is_empty());
-
-    std::fs::remove_file(target).unwrap();
+    assert_left_out(save_with_edits(&corpus("xobject_text.pdf"), &target, &edits), "Shared header", &target);
 }
 
 #[test]
@@ -558,7 +557,7 @@ fn an_unrepresentable_replacement_offers_the_fallback_font() {
 
 #[test]
 fn the_fallback_font_is_only_applied_when_confirmed() {
-    // Without the user's confirmation the edit is a quiet no-op.
+    // Without the user's confirmation nothing is written.
     let target = temp_target("fallback-unconfirmed");
     let _ = std::fs::remove_file(&target);
 
@@ -571,11 +570,7 @@ fn the_fallback_font_is_only_applied_when_confirmed() {
         }],
         ..Edits::default()
     };
-    save_with_edits(&corpus("ligature.pdf"), &target, &edits).unwrap();
-    let document = PopplerDocument::open(&target).unwrap();
-    assert!(document.find_text(0, "verse").unwrap().is_empty());
-    assert_eq!(document.find_text(0, "word").unwrap().len(), 1);
-    std::fs::remove_file(&target).unwrap();
+    assert_left_out(save_with_edits(&corpus("ligature.pdf"), &target, &edits), "word", &target);
 
     // Confirmed: the replacement is drawn with the substitute font, the
     // prefix stays in the original font, and the resources carry the new
