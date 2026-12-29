@@ -104,7 +104,7 @@ OpenPdfReader/
 │   ├── pdf-core/              ← Traits + shared types (no engine code here)
 │   │   └── src/{lib.rs, text_runs.rs}
 │   ├── pdf-render/            ← Poppler-backed reading/rendering
-│   │   └── src/{lib.rs, document.rs, renderer.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
+│   │   └── src/{lib.rs, document.rs, renderer.rs, memory.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
 │   ├── pdf-write/             ← lopdf/qpdf-backed manipulation
 │   │   └── src/{lib.rs, annotations.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
 │   ├── pdf-ocr/               ← Tesseract-backed recognition (leptess)
@@ -144,6 +144,7 @@ OpenPdfReader/
 │           ├── background.rs ← Writing files off the UI thread
 │           ├── multiply.rs   ← Highlights multiplied into the page picture
 │           ├── print.rs       ← System print dialog (XDG portal) + spooling
+│           ├── accessibility_tests.rs ← Names, states, Tab and F6 order, single keys
 │           └── error.rs       ← Unified error types (thiserror)
 └── tests/
     ├── corpus/                ← Hand-built reference PDFs (`generate.py`) only — see "Corpus licensing"
@@ -185,6 +186,7 @@ OpenPdfReader/
 ```toml
 # crates/app and engine crates — each dependency justified in its Cargo.toml
 slint = "1.17"               # UI toolkit
+i-slint-backend-testing = "=1.17.1"  # tests only: the controls as a screen reader gets them; keep at the version of slint
 slint-build = "1.17"         # build-dependency for .slint compilation
 rfd = "0.17"                 # native file dialogs (MIT; XDG portal + Wayland on Linux)
 dirs = "6"                   # app only: per-user config dir (recent files, bookmarks, OCR languages)
@@ -464,9 +466,9 @@ lost; never claim that the app "complies" with WCAG or ISO.
       the keyboard; ours can. Done 2026-12-28, see the snapshot.
 - [x] **Step 2. Layout** — done 2026-12-28 on `rediseno-ui`, see the snapshot.
 - [x] **Step 3. Search bar, Organize, error prevention** — done 2026-12-28 on
-      `rediseno-ui`, see the snapshot; the user has yet to approve it.
-- [ ] **Step 4. Keyboard and accessibility** — covers Phase 16's tooltips,
-      shortcut list, keyboard pass and single-key switch.
+      `rediseno-ui`, see the snapshot.
+- [x] **Step 4. Keyboard and accessibility** — done 2026-12-28 on `rediseno-ui`,
+      see the snapshot; the user has yet to approve it and to try it with Orca.
 - [ ] **Step 5. Texts and sharpness** — `@tr()`, Spanish and English, HiDPI.
 
 ### After the redesign — rasterize only what is visible
@@ -519,12 +521,12 @@ when the phase starts.
       the other settings. Needs one table of actions and keys in Rust as the
       source for the menu, the key handler, tooltips and the shortcut list;
       check first whether Slint can take a `keys` value built at run time.
-- [ ] **Tooltips** on the toolbar buttons, naming the action and its key.
-- [ ] **Shortcut list** — a panel with every shortcut, opened with "?" or F1.
-- [ ] **Keyboard and screen-reader pass** — reach every control without the
+- [x] **Tooltips** on the toolbar buttons, naming the action and its key.
+- [x] **Shortcut list** — a panel with every shortcut, opened with "?" or F1.
+- [x] **Keyboard and screen-reader pass** — reach every control without the
       mouse, visible focus, `accessible-label` on icon-only controls. Today only
       a few custom controls have labels.
-- [ ] *(Optional)* **Switch to turn single keys off**, for people who press
+- [x] **Switch to turn single keys off**, for people who press
       keys by accident or use voice input (WCAG 2.1.4).
 
 ### Later / deferred
@@ -554,7 +556,7 @@ Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
 **Phase 12 (signature stamps) was completed on 2026-12-28.**
 **Phase 13 (text box typography) was completed the same day.** Now in **Phase 17
-(interface redesign, urgent): steps 0–3 done, step 4 next, once the user approves step 3**, then Phase 14
+(interface redesign, urgent): steps 0–4 done, step 5 next, once the user approves step 4**, then Phase 14
 (advanced search), Phase 15 (custom markup colours) and Phase 16 (usability). None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
 registered; Phase 2 lacks only the Windows/macOS CI jobs.
@@ -2530,6 +2532,35 @@ would undo something other than what it names.
 *Menu key / Shift+F10*: `context-by-key`; the thumbnail list is one Tab stop.
 *Limits*: dragging does not scroll the grid at its edges ("Move to…" reaches any
 page); after a save, the file is still reopened on the UI thread; Orca not tried.
+**Keyboard and accessibility** (2026-12-28 — Phase 17, step 4; replaces what the
+snapshots above say about `key-handler` having the focus).
+*Focus*: `key-handler` only hears the keys nobody used. The focus of the document
+is `page-keys`, or the page `cursor` of the grid in Organize. **Tab follows the
+order of the elements in the file**, which is why `content-area` is written
+options, tools, panel, document; `z` would change it. A hidden part must be
+`visible: false`, or Tab reaches it.
+*Zones* (`Zone` in `controls.slint`): F6 goes through main bar, options, tools,
+panel, document, search and notices, skipping what is not there. `enter()` puts
+the focus on a disabled scope: Slint then hands it to the next that takes it.
+*Coming back*: every control numbers itself when it gets the focus
+(`Keyboard.last`); `focus-document()` returns to that one if it still exists, or to
+the document. Do not replace a model that did not change (`changed_palette`,
+`refresh_form_widgets`): it destroys the control with the focus.
+*Dialogs*: `Keyboard.modal` keeps Tab inside; a control outside a dialog that is a
+`PushButton`, `CheckBox` or `Field` needs `in-dialog: false`.
+*Lists* (pages, contents, bookmarks) are one Tab stop, gone through with the arrows.
+*Shortcuts*: the menu tables and `other-keys` in `app.slint` feed the shortcut list;
+`also` is a second key, answered by the key handler. `single-keys` turns off the
+letters, F P / F W and + / -.
+*Tests*: `accessibility_tests.rs` finds the focus by its ring. It needs Slint's debug
+information, which `build.rs` asks for in debug builds, and `opt-level = 2` for
+`i-slint-core`. New controls are covered by themselves; new dialogs must be added.
+*Not possible without a mouse yet*: selecting any text but a search match, placing or
+moving a text box or stamp, picking an annotation or a picture, resizing the panel.
+*Orca*: **it cannot read the text of the document** (pages are pictures, and Slint
+1.17 gives AccessKit no text runs). The user tests it; do not try to work around
+the permission that stopped Orca here.
+
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
 portability audit: **v0.1.0 is Linux-only and says so** rather than claiming

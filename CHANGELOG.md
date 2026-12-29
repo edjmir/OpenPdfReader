@@ -16,6 +16,12 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the right button opens a menu on the page and on the thumbnails.
 - A selected highlight, underline or strikethrough can become another of the three.
 - The side panel can be resized or hidden (F9), and stays as you left it.
+- Everything in the window can be reached with Tab, and F6 / Shift+F6 jump between
+  its parts. Closing a dialog or a menu brings the focus back to where it was.
+- Highlight, underline or strike a search match without the mouse (Shift+F10).
+- Preferences can turn off the single-key shortcuts.
+- Controls tell screen readers their name, role and state. The text of the
+  document is not readable by them yet.
 - Preferences (Ctrl+,), Properties, and a list of keyboard shortcuts (Ctrl+?).
 - Light and dark interface. It follows the system, or choose in View > Theme.
 - Every icon button shows its name and shortcut when the pointer rests on it,

@@ -312,10 +312,10 @@ En todas: `cargo build`, `cargo clippy -- -D warnings` y las pruebas pasan sin a
 - [ ] Restablecer orden y páginas confirma con el texto de la sección 4.6.
 
 **Fase 4. Teclado y accesibilidad.**
-- [ ] Abrir, navegar, buscar, marcar, reordenar y guardar sin ratón.
-- [ ] Foco siempre visible en ambos temas.
-- [ ] Preferencia para desactivar atajos de una tecla.
-- [ ] Orca (Linux) lee nombre, función y estado de cada control. Si no puedes probarlo, dilo y dame los pasos para hacerlo yo.
+- [x] Abrir, navegar, buscar, marcar, reordenar y guardar sin ratón.
+- [x] Foco siempre visible en ambos temas.
+- [x] Preferencia para desactivar atajos de una tecla.
+- [ ] Orca (Linux) lee nombre, función y estado de cada control. Los tres se declaran y se comprueban en pruebas automáticas; falta la prueba con Orca, que hará el usuario.
 
 **Fase 5. Textos y nitidez.**
 - [ ] Interfaz completa en español e inglés, sin cadenas fuera de `@tr()`.
@@ -377,3 +377,18 @@ La auditoría está en `AUDITORIA.md`. Si otra sección contradice esta, manda e
 | Guardar | Ocurre fuera del hilo de la interfaz, sin botón Cancelar. Mientras tanto se puede leer, pero no editar, y la ventana no se cierra hasta que termine |
 | Barra de opciones | Siempre a la derecha del panel. Si falta espacio se quitan, en este orden, la ayuda, el nombre del color y las seis muestras, que pasan a un botón con el color actual y una lista |
 | Resaltado | Se multiplica con la página, en pantalla y en el PDF: el texto sigue negro. Los resaltados que ya existen en los documentos no cambian |
+
+### Decisiones de la fase 4 (2026-12-28)
+
+| Tema | Decisión |
+|---|---|
+| Búsqueda | Las coincidencias se multiplican con la página, como el resaltado. La actual lleva además un borde. Sin resultados, el contador dice "No results" |
+| Barra flotante de selección | Nunca tapa el texto seleccionado y se oculta con el menú contextual |
+| Organizar | Número debajo de la miniatura. Al arrastrar cerca de un borde, la cuadrícula se desplaza; Esc cancela |
+| Restablecer | Se puede deshacer, y la confirmación lo dice |
+| Exportar y OCR | Pueden superar los 128 megapíxeles, que son solo para la pantalla. Una página cada vez; si falta memoria, un error claro |
+| Zonas de F6 | Barra principal, opciones, riel, panel, documento, búsqueda y avisos; se saltan las que no están |
+| Listas | Páginas, Índice y Marcadores son una sola parada de Tab; dentro, flechas |
+| Una tecla | "Use single-key shortcuts", activada por defecto. Incluye las letras, F P, F W, + y - |
+| Marcar sin ratón | Desde una coincidencia de búsqueda, con Mayús+F10. No hay cursor para seleccionar texto |
+| Texto del documento | Orca no puede leerlo; queda pendiente de decisión |
