@@ -3501,6 +3501,7 @@ pub fn wire_interface(window: &AppWindow, settings: InterfaceSettings) {
     window.set_sidebar_tab(panel.tab as i32);
     let size = PageSize::ALL.iter().position(|&size| size == settings.page_size());
     window.set_grid_page_size(size.unwrap_or(1) as i32);
+    window.set_single_keys(settings.single_keys());
 
     let settings = Rc::new(RefCell::new(settings));
     let weak = window.as_weak();
@@ -3522,6 +3523,15 @@ pub fn wire_interface(window: &AppWindow, settings: InterfaceSettings) {
     window.on_grid_page_size_chosen(move || {
         let Some(window) = weak.upgrade() else { return };
         if let Err(error) = settings_size.borrow_mut().set_page_size(grid_page_size(&window)) {
+            eprintln!("could not save the interface settings: {error}");
+        }
+    });
+
+    let weak = window.as_weak();
+    let settings_keys = settings.clone();
+    window.on_single_keys_changed(move || {
+        let Some(window) = weak.upgrade() else { return };
+        if let Err(error) = settings_keys.borrow_mut().set_single_keys(window.get_single_keys()) {
             eprintln!("could not save the interface settings: {error}");
         }
     });

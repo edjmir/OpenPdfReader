@@ -781,12 +781,15 @@ export component AppWindow inherits Window {
             root.save-ready = root.has-unsaved-edits || root.textbox-editing;
         }
     }
+    // Whether keys without Ctrl or Alt do anything but move (Preferences).
+    in-out property <bool> single-keys: true;
+    callback single-keys-changed();
     // A menu entry whose shortcut a text field would otherwise lose.
     property <bool> document-keys: root.menu-ready && !root.text-editing;
     // The tools have single-letter shortcuts, so those also switch off wherever
     // no tool can be used: presenting, organizing, or choosing a font. Only the
     // shortcut goes: the menu entry stays clickable while a field has the focus.
-    property <bool> tool-keys: root.document-keys && !root.presentation
+    property <bool> tool-keys: root.single-keys && root.document-keys && !root.presentation
         && !root.organizer && !root.font-picker-open;
     notice-timer := Timer {
         // Longer when there is something to press.
@@ -821,6 +824,9 @@ export component AppWindow inherits Window {
     // tools normally fire from the Tools menu: here they cover the first key
     // after leaving a text field, when its keys are still switched off.
     function letter-key(letter: string) -> bool {
+        if (!root.single-keys) {
+            return false;
+        }
         if (letter == "o" && !root.presentation && !root.font-picker-open) {
             root.organizer-toggle-requested();
             return true;
@@ -903,8 +909,8 @@ export component AppWindow inherits Window {
             { id: "zoom-out", title: "Zoom out", shortcut: @keys(Control + "-"), disabled: !root.menu-ready },
             // Acrobat's numbering.
             { id: "zoom-100", title: "Actual size", shortcut: @keys(Control + "1"), disabled: !root.menu-ready },
-            { id: "fit-page", title: "Fit page (F, P)", shortcut: @keys(Control + "0"), disabled: !root.menu-ready },
-            { id: "fit-width", title: "Fit width (F, W)", shortcut: @keys(Control + "2"), disabled: !root.menu-ready },
+            { id: "fit-page", title: root.single-keys ? "Fit page (F, P)" : "Fit page", shortcut: @keys(Control + "0"), disabled: !root.menu-ready },
+            { id: "fit-width", title: root.single-keys ? "Fit width (F, W)" : "Fit width", shortcut: @keys(Control + "2"), disabled: !root.menu-ready },
             { },
             { id: "panel", title: "Side panel", kind: 1, checked: root.panel-shown, shortcut: @keys(F9), disabled: !root.menu-ready || root.organizer },
             { id: "spread", title: "Two-page spread", kind: 1, checked: root.dual-mode, disabled: !root.menu-ready },
@@ -925,7 +931,7 @@ export component AppWindow inherits Window {
             { id: "rotate-right", title: "Rotate right", shortcut-text: "Ctrl+→", disabled: !root.menu-ready },
             { id: "bookmark", title: root.current-bookmarked ? "Remove bookmark" : "Bookmark this page", shortcut: @keys(Control + "d"), disabled: !root.menu-ready },
             { },
-            { id: "organize", title: "Organize pages (O)", kind: 1, checked: root.organizer, shortcut: @keys(F8), disabled: !root.menu-ready },
+            { id: "organize", title: root.single-keys ? "Organize pages (O)" : "Organize pages", kind: 1, checked: root.organizer, shortcut: @keys(F8), disabled: !root.menu-ready },
             { id: "extract", title: "Extract as PDF…", disabled: !root.menu-ready || !root.pages-at-hand },
             { id: "delete-page", title: root.organizer ? "Delete selected pages" : "Delete page", disabled: !root.menu-ready || !root.pages-at-hand },
             { },
@@ -933,15 +939,15 @@ export component AppWindow inherits Window {
         ] },
         { title: "Tools", letter: @keys(Alt + "t"), submenu: 2, rows: [
             // Single letters: they switch off wherever no tool can be used.
-            { id: "tool-select", title: "Select", kind: 2, checked: root.tool == 0, shortcut: @keys("v"), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-select", title: "Select", kind: 2, checked: root.tool == 0, shortcut: root.single-keys ? @keys("v") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
             { },
-            { id: "tool-highlight", title: "Highlight", kind: 2, checked: root.tool == 1 && root.markup-kind == 0, shortcut: @keys("h"), quiet: !root.tool-keys, disabled: !root.menu-ready },
-            { id: "tool-underline", title: "Underline", kind: 2, checked: root.tool == 1 && root.markup-kind == 1, shortcut: @keys("u"), quiet: !root.tool-keys, disabled: !root.menu-ready },
-            { id: "tool-strike", title: "Strikethrough", kind: 2, checked: root.tool == 1 && root.markup-kind == 2, shortcut: @keys("k"), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-highlight", title: "Highlight", kind: 2, checked: root.tool == 1 && root.markup-kind == 0, shortcut: root.single-keys ? @keys("h") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-underline", title: "Underline", kind: 2, checked: root.tool == 1 && root.markup-kind == 1, shortcut: root.single-keys ? @keys("u") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-strike", title: "Strikethrough", kind: 2, checked: root.tool == 1 && root.markup-kind == 2, shortcut: root.single-keys ? @keys("k") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
             { },
-            { id: "tool-text", title: "Text", kind: 2, checked: root.tool == 3, shortcut: @keys("t"), quiet: !root.tool-keys, disabled: !root.menu-ready },
-            { id: "tool-image", title: "Image", kind: 2, checked: root.tool == 2, shortcut: @keys("i"), quiet: !root.tool-keys, disabled: !root.menu-ready },
-            { id: "tool-stamp", title: "Stamp", kind: 2, checked: root.tool == 4, shortcut: @keys("s"), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-text", title: "Text", kind: 2, checked: root.tool == 3, shortcut: root.single-keys ? @keys("t") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-image", title: "Image", kind: 2, checked: root.tool == 2, shortcut: root.single-keys ? @keys("i") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
+            { id: "tool-stamp", title: "Stamp", kind: 2, checked: root.tool == 4, shortcut: root.single-keys ? @keys("s") : @keys(), quiet: !root.tool-keys, disabled: !root.menu-ready },
             { id: "stamps", title: "Manage stamps…", disabled: root.modal-open },
             { },
             { id: "ocr", title: "Recognize text (OCR)", submenu: 2 },
@@ -966,7 +972,7 @@ export component AppWindow inherits Window {
             { title: "Previous / next page", shortcut-text: "Page Up / Page Down, ← / →" },
             { title: "Scroll", shortcut-text: "↑ / ↓" },
             { title: "Zoom around the pointer", shortcut-text: "Ctrl+wheel" },
-            { title: "Zoom in / out, one key", shortcut-text: "+ / -" },
+            { title: "Zoom in / out, one key", shortcut-text: "+ / -", kind: 1 },
         ] },
         { title: "Searching", rows: [
             { title: "Next / previous match", shortcut-text: "Enter / Shift+Enter, ↓ / ↑" },
@@ -979,7 +985,7 @@ export component AppWindow inherits Window {
             { title: "Move, extract…", shortcut-text: "Shift+F10" },
             { title: "Delete the selected pages", shortcut-text: "Delete" },
             { title: "Open the page", shortcut-text: "Enter" },
-            { title: "Larger / smaller pages, one key", shortcut-text: "+ / -" },
+            { title: "Larger / smaller pages, one key", shortcut-text: "+ / -", kind: 1 },
         ] },
         { title: "Typing a text box", rows: [
             { title: "Bold / italic / underline", shortcut-text: "Ctrl+B / Ctrl+I / Ctrl+U" },
@@ -1123,8 +1129,8 @@ export component AppWindow inherits Window {
         if (event.text == Key.PageDown) { root.grid-step(7, event.modifiers.shift); return accept; }
         if (event.text == " ") { root.grid-toggle(); return accept; }
         if (event.text == Key.Return) { root.grid-open(); return accept; }
-        if ((event.text == "+" || event.text == "=")) { root.choose-page-size(root.grid-page-size + 1); return accept; }
-        if (event.text == "-") { root.choose-page-size(root.grid-page-size - 1); return accept; }
+        if (root.single-keys && (event.text == "+" || event.text == "=")) { root.choose-page-size(root.grid-page-size + 1); return accept; }
+        if (root.single-keys && event.text == "-") { root.choose-page-size(root.grid-page-size - 1); return accept; }
         return reject;
     }
     // Bold / italic / underline. Not menu entries: they belong to the text
@@ -1522,11 +1528,11 @@ export component AppWindow inherits Window {
                 root.last-page-requested();
                 return accept;
             }
-            if ((event.text == "+" || event.text == "=")) {
+            if (root.single-keys && (event.text == "+" || event.text == "=")) {
                 root.zoom-in-requested();
                 return accept;
             }
-            if (event.text == "-") {
+            if (root.single-keys && event.text == "-") {
                 root.zoom-out-requested();
                 return accept;
             }
@@ -1619,6 +1625,7 @@ export component AppWindow inherits Window {
                     leave => { root.focus-page(); }
                     zoom-list-requested(x, y, by-key) => { root.show-list(0, "Zoom", x, y, by-key); }
                     zoom-list-open: root.list-open(0);
+                    single-keys: root.single-keys;
                 }
             }
 
@@ -1671,6 +1678,7 @@ export component AppWindow inherits Window {
                         annotation-color-selected(index) => { root.annotation-color-selected(index); }
                         annotation-markup-kind-selected(kind) => { root.annotation-markup-kind-selected(kind); }
                         textbox-editing: root.textbox-editing;
+                        single-keys: root.single-keys;
                         font-list-open: root.font-picker-open;
                         color-list-open: root.list-open(5);
                         size-list-open: root.list-open(7);
@@ -1716,6 +1724,7 @@ export component AppWindow inherits Window {
 
                     ToolRail {
                         tool: root.tool;
+                        single-keys: root.single-keys;
                         tool-selected(which) => { root.tool-selected(which); }
                     }
                 }
@@ -2430,6 +2439,7 @@ export component AppWindow inherits Window {
         if root.info-dialog == 2: ShortcutsDialog {
             menus: root.menus;
             others: root.other-keys;
+            single-keys: root.single-keys;
             closed => { root.close-info(); }
         }
         if root.info-dialog == 3: AboutDialog {
@@ -2450,6 +2460,8 @@ export component AppWindow inherits Window {
         if root.info-dialog == 4: PreferencesDialog {
             theme: root.theme;
             languages: root.ocr-languages;
+            single-keys <=> root.single-keys;
+            single-keys-toggled => { root.single-keys-changed(); }
             theme-selected(index) => { root.theme-selected(index); }
             language-toggled(code) => { root.ocr-language-toggled(code); }
             closed => { root.close-info(); }

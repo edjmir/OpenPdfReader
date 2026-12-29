@@ -30,6 +30,8 @@ export component MainBar inherits Rectangle {
     callback zoom-list-requested(length, length, bool);
 
     in property <bool> zoom-list-open;
+    // Keys without Ctrl or Alt work.
+    in property <bool> single-keys: true;
 
     property <bool> reading: root.page-count > 0 && !root.organizer;
     // The texts that an icon can stand for go when they do not fit.
@@ -196,7 +198,7 @@ export component MainBar inherits Rectangle {
         ToolButton {
             icon: Icons.layout-grid;
             text: root.narrow ? "" : "Organize";
-            tip: "Organize pages (F8, O)";
+            tip: root.single-keys ? "Organize pages (F8, O)" : "Organize pages (F8)";
             toggle: true;
             active: root.organizer;
             enabled: root.page-count > 0;

@@ -43,6 +43,8 @@ component RailButton inherits Pressable {
 export component ToolRail inherits Rectangle {
     // `app::Tool`: 0 select, 1 markup, 2 image, 3 text box, 4 stamp.
     in property <int> tool;
+    // The letters of the tools work.
+    in property <bool> single-keys: true;
     callback tool-selected(int);
 
     width: 92px;
@@ -60,35 +62,35 @@ export component ToolRail inherits Rectangle {
         RailButton {
             icon: Icons.mouse-pointer-2;
             text: "Select";
-            tip: "Select (V)";
+            tip: root.single-keys ? "Select (V)" : "Select";
             active: root.tool == 0;
             clicked => { root.tool-selected(0); }
         }
         RailButton {
             icon: Icons.highlighter;
             text: "Markup";
-            tip: "Markup (H, U, K)";
+            tip: root.single-keys ? "Markup (H, U, K)" : "Markup";
             active: root.tool == 1;
             clicked => { root.tool-selected(1); }
         }
         RailButton {
             icon: Icons.type;
             text: "Text";
-            tip: "Text (T)";
+            tip: root.single-keys ? "Text (T)" : "Text";
             active: root.tool == 3;
             clicked => { root.tool-selected(3); }
         }
         RailButton {
             icon: Icons.image;
             text: "Image";
-            tip: "Image (I)";
+            tip: root.single-keys ? "Image (I)" : "Image";
             active: root.tool == 2;
             clicked => { root.tool-selected(2); }
         }
         RailButton {
             icon: Icons.stamp;
             text: "Stamp";
-            tip: "Stamp (S)";
+            tip: root.single-keys ? "Stamp (S)" : "Stamp";
             active: root.tool == 4;
             clicked => { root.tool-selected(4); }
         }

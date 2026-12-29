@@ -1,5 +1,5 @@
-//! Persisted look of the interface: the theme, the side panel and the size of
-//! the pages in the organizer.
+//! Persisted choices about the interface: the theme, the side panel, the size
+//! of the pages in the organizer and the single-key shortcuts.
 //!
 //! Same storage policies as `search_settings.rs`: `<key>\t<value>` lines in a
 //! plain text file, written atomically (temp + rename); a failed write never
@@ -14,6 +14,7 @@ const PANEL_KEY: &str = "side-panel";
 const PANEL_WIDTH_KEY: &str = "side-panel-width";
 const PANEL_TAB_KEY: &str = "side-panel-tab";
 const PAGE_SIZE_KEY: &str = "organizer-pages";
+const SINGLE_KEYS_KEY: &str = "single-key-shortcuts";
 
 /// Narrowest and widest side panel, in logical pixels.
 const PANEL_WIDTHS: std::ops::RangeInclusive<u32> = 180..=400;
@@ -88,13 +89,26 @@ impl ThemeChoice {
     }
 }
 
-#[derive(Default)]
 pub struct InterfaceSettings {
     theme: ThemeChoice,
     panel: SidePanel,
     page_size: PageSize,
+    /// Whether keys without Ctrl or Alt are shortcuts.
+    single_keys: bool,
     /// `None` (tests): in-memory only.
     storage: Option<PathBuf>,
+}
+
+impl Default for InterfaceSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::default(),
+            panel: SidePanel::default(),
+            page_size: PageSize::default(),
+            single_keys: true,
+            storage: None,
+        }
+    }
 }
 
 impl InterfaceSettings {
@@ -136,6 +150,7 @@ impl InterfaceSettings {
                         settings.page_size = size;
                     }
                 }
+                SINGLE_KEYS_KEY => settings.single_keys = value != "off",
                 _ => {}
             }
         }
@@ -181,6 +196,19 @@ impl InterfaceSettings {
         self.save()
     }
 
+    pub fn single_keys(&self) -> bool {
+        self.single_keys
+    }
+
+    /// Turns the single-key shortcuts on or off, and persists it.
+    pub fn set_single_keys(&mut self, on: bool) -> io::Result<()> {
+        if on == self.single_keys {
+            return Ok(());
+        }
+        self.single_keys = on;
+        self.save()
+    }
+
     fn save(&self) -> io::Result<()> {
         let Some(storage) = &self.storage else {
             return Ok(()); // in-memory only
@@ -195,10 +223,11 @@ impl InterfaceSettings {
         fs::write(
             &temp,
             format!(
-                "{THEME_KEY}\t{}\n{PANEL_KEY}\t{}\n{PANEL_WIDTH_KEY}\t{width}\n{PANEL_TAB_KEY}\t{tab}\n{PAGE_SIZE_KEY}\t{}\n",
+                "{THEME_KEY}\t{}\n{PANEL_KEY}\t{}\n{PANEL_WIDTH_KEY}\t{width}\n{PANEL_TAB_KEY}\t{tab}\n{PAGE_SIZE_KEY}\t{}\n{SINGLE_KEYS_KEY}\t{}\n",
                 self.theme.name(),
                 if shown { "shown" } else { "hidden" },
                 self.page_size.name(),
+                if self.single_keys { "on" } else { "off" },
             ),
         )?;
         fs::rename(&temp, storage)
@@ -223,6 +252,17 @@ mod tests {
         assert_eq!(InterfaceSettings::load_from(storage.clone()).page_size(), PageSize::Large);
         fs::write(&storage, "organizer-pages\thuge\n").unwrap();
         assert_eq!(InterfaceSettings::load_from(storage.clone()).page_size(), PageSize::Medium);
+        fs::remove_file(&storage).unwrap();
+    }
+
+    #[test]
+    fn single_keys_are_on_until_turned_off_and_that_survives_a_reload() {
+        let storage = temp_storage("single-keys");
+        let _ = fs::remove_file(&storage);
+        let mut settings = InterfaceSettings::load_from(storage.clone());
+        assert!(settings.single_keys());
+        settings.set_single_keys(false).unwrap();
+        assert!(!InterfaceSettings::load_from(storage.clone()).single_keys());
         fs::remove_file(&storage).unwrap();
     }
 

@@ -116,6 +116,8 @@ export component ShortcutsDialog inherits Dialog {
     // works.
     in property <[MenuTitle]> menus;
     in property <[MenuTitle]> others;
+    // Off, the keys that need it (kind 1 in `others`) are left out.
+    in property <bool> single-keys;
     callback closed();
 
     icon: Icons.info;
@@ -152,7 +154,7 @@ export component ShortcutsDialog inherits Dialog {
                             if index > 0: Rectangle { height: 10px; }
                             DialogText { text: group.title; font-weight: Theme.strong; }
                             for row in group.rows: VerticalLayout {
-                                ShortcutRow {
+                                if row.kind == 0 || root.single-keys: ShortcutRow {
                                     name: row.title;
                                     keys: row.shortcut-text;
                                 }
@@ -186,6 +188,8 @@ export component PreferencesDialog inherits Dialog {
     // 0 the system's, 1 light, 2 dark.
     in property <int> theme;
     in property <[OcrLanguage]> languages;
+    in-out property <bool> single-keys;
+    callback single-keys-toggled();
     callback theme-selected(int);
     callback language-toggled(string);
     callback closed();
@@ -205,6 +209,21 @@ export component PreferencesDialog inherits Dialog {
                 active: root.theme == index;
                 init => { if (self.active) { self.focus(); } }
                 clicked => { root.theme-selected(index); }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            DialogText { text: @tr("Keyboard"); font-weight: Theme.strong; }
+            CheckBox {
+                text: @tr("Use single-key shortcuts");
+                accessible-description: about-keys.text;
+                checked <=> root.single-keys;
+                toggled => { root.single-keys-toggled(); }
+            }
+            about-keys := DialogText {
+                text: @tr("Letters such as V, H or T, and + and -, without Ctrl or Alt. They never act while you type.");
+                tone: 1;
+                font-size: Theme.small-text-size;
             }
         }
         VerticalLayout {

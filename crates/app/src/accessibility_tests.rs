@@ -1,5 +1,6 @@
 //! What a keyboard and a screen reader find in the window: every control has
-//! a name and tells its state, Tab and F6 go through the parts in order.
+//! a name and tells its state, Tab and F6 go through the parts in order, and
+//! the single-key shortcuts can be turned off.
 //!
 //! The control with the focus is found by the ring drawn around it, so these
 //! tests also say that the focus can be seen.
@@ -393,7 +394,7 @@ fn the_focus_comes_back_from_a_dialog_a_menu_and_the_search() {
     screen.press_with(&[Key::Control], ",");
     assert_eq!(screen.window.get_info_dialog(), 4);
     let inside = screen.round(false);
-    assert!(!inside.contains(&button) && inside.iter().any(|stop| stop == "Light"), "{inside:?}");
+    assert!(!inside.contains(&button) && inside.iter().any(|stop| stop == "Use single-key shortcuts"), "{inside:?}");
     screen.press(Key::Escape);
     assert_eq!(screen.window.get_info_dialog(), 0);
     assert_eq!(screen.focus(), button, "after a dialog");
@@ -413,6 +414,40 @@ fn the_focus_comes_back_from_a_dialog_a_menu_and_the_search() {
     screen.press_with(&[Key::Control], ",");
     screen.press(Key::Escape);
     assert!(screen.focus().starts_with("Document"));
+}
+
+#[test]
+fn single_keys_do_nothing_when_turned_off_or_while_typing() {
+    let screen = Screen::open(Some("text.pdf"));
+    let tool = |screen: &Screen| screen.state.borrow().tool();
+    screen.press("t");
+    assert_eq!(tool(&screen), Tool::TextBox);
+    screen.press("v");
+
+    // Typing.
+    screen.press_with(&[Key::Control], "f");
+    for letter in ["t", "o", "h", "+"] {
+        screen.press(letter);
+    }
+    assert_eq!((tool(&screen), screen.window.get_organizer()), (Tool::SelectText, false));
+    screen.press(Key::Escape);
+
+    screen.window.set_single_keys(false);
+    screen.settle();
+    let zoom = screen.window.get_zoom_percent();
+    for letter in ["t", "h", "u", "k", "i", "s", "o", "f", "w", "+", "-"] {
+        screen.press(letter);
+        assert_eq!((tool(&screen), screen.window.get_organizer()), (Tool::SelectText, false), "{letter}");
+    }
+    assert_eq!(screen.window.get_zoom_percent(), zoom);
+    // Nor does anything name them.
+    for element in screen.all() {
+        let label = element.accessible_label().unwrap_or_default();
+        assert!(!["(V)", "(T)", "(I)", "(S)", ", O)"].iter().any(|key| label.ends_with(key)), "{label}");
+    }
+    // The rest still work.
+    screen.press(Key::F8);
+    assert!(screen.window.get_organizer());
 }
 
 #[test]

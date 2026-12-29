@@ -64,6 +64,8 @@ export component OptionsBar inherits Rectangle {
     in property <bool> font-list-open;
     in property <bool> color-list-open;
     in property <bool> size-list-open;
+    // The letters of the tools work.
+    in property <bool> single-keys: true;
     // Whether it has any control now, and not just a text.
     out property <bool> usable: root.organizer || root.marking || root.text-controls || root.stamping
         || root.annotation-selected || root.image-selected;
@@ -222,7 +224,7 @@ export component OptionsBar inherits Rectangle {
         if root.marking: ToolButton {
             icon: Icons.highlighter;
             text: root.kind-words ? "Highlight" : "";
-            tip: "Highlight (H)";
+            tip: root.single-keys ? "Highlight (H)" : "Highlight";
             toggle: true;
             active: root.shown-kind == 0;
             clicked => { root.choose-kind(0); }
@@ -230,7 +232,7 @@ export component OptionsBar inherits Rectangle {
         if root.marking: ToolButton {
             icon: Icons.underline;
             text: root.kind-words ? "Underline" : "";
-            tip: "Underline (U)";
+            tip: root.single-keys ? "Underline (U)" : "Underline";
             toggle: true;
             active: root.shown-kind == 1;
             clicked => { root.choose-kind(1); }
@@ -238,7 +240,7 @@ export component OptionsBar inherits Rectangle {
         if root.marking: ToolButton {
             icon: Icons.strikethrough;
             text: root.kind-words ? "Strikethrough" : "";
-            tip: "Strikethrough (K)";
+            tip: root.single-keys ? "Strikethrough (K)" : "Strikethrough";
             toggle: true;
             active: root.shown-kind == 2;
             clicked => { root.choose-kind(2); }
