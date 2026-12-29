@@ -171,7 +171,8 @@ export component ShortcutsDialog inherits Dialog {
                                 if row.shortcut-text != "" || row.shortcut.to-string() != "": ShortcutRow {
                                     name: row.title;
                                     keys: (row.shortcut-text != "" ? row.shortcut-text : row.shortcut.to-string())
-                                        + (row.also != "" ? ", " + row.also : "");
+                                        + (row.also != "" ? ", " + row.also : "")
+                                        + (row.letters != "" ? " / " + row.letters : "");
                                 }
                             }
                         }

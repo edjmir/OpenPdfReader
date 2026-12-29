@@ -465,6 +465,28 @@ fn single_keys_do_nothing_when_turned_off_or_while_typing() {
 }
 
 #[test]
+fn the_menu_shows_the_single_keys_beside_the_others_while_they_are_on() {
+    let screen = Screen::open(Some("text.pdf"));
+    let key = |menu: &str, entry: &str| {
+        screen.press_with(&[Key::Alt], menu);
+        let found = screen.all().into_iter().find(|element| {
+            element.accessible_label().is_some_and(|label| label == entry) && element.accessible_description().is_some()
+        });
+        let shown = found.unwrap_or_else(|| panic!("no {entry}")).accessible_description().unwrap();
+        screen.press(Key::Escape);
+        shown.to_string()
+    };
+    assert_eq!(key("v", "Fit page"), "Ctrl+0 / F, P");
+    assert_eq!(key("v", "Fit width"), "Ctrl+2 / F, W");
+    assert_eq!(key("p", "Organize pages"), "F8 / O");
+    screen.window.set_single_keys(false);
+    screen.settle();
+    assert_eq!(key("v", "Fit page"), "Ctrl+0");
+    assert_eq!(key("v", "Fit width"), "Ctrl+2");
+    assert_eq!(key("p", "Organize pages"), "F8");
+}
+
+#[test]
 fn a_search_match_is_marked_without_a_mouse() {
     let screen = Screen::open(Some("text.pdf"));
     // Straight from another field.

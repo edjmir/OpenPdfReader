@@ -20,6 +20,9 @@ export struct MenuRow {
     shortcut-text: string,
     // A second one, answered elsewhere: only for the list of shortcuts.
     also: string,
+    // The single keys that do the same, answered elsewhere. Empty while they
+    // are turned off.
+    letters: string,
     // The shortcut does nothing now, although the entry can be chosen: a
     // text field is using the key.
     quiet: bool,
@@ -155,7 +158,8 @@ component FocusRow inherits FocusScope {
     in property <bool> keyboard-here: true;
     callback pointed(length, length);
     callback chosen();
-    property <string> shortcut: root.entry.shortcut-text != "" ? root.entry.shortcut-text : root.entry.shortcut.to-string();
+    property <string> shortcut: (root.entry.shortcut-text != "" ? root.entry.shortcut-text : root.entry.shortcut.to-string())
+        + (root.entry.letters != "" ? " / " + root.entry.letters : "");
 
     focus-on-click: false;
     focus-on-tab-navigation: false;

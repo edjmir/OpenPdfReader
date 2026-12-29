@@ -169,16 +169,8 @@ msgid "Actual size"
 msgstr "Tamaño real"
 
 #: ui/app.slint
-msgid "Fit page (F, P)"
-msgstr "Ajustar página (F, P)"
-
-#: ui/app.slint
 msgid "Fit page"
 msgstr "Ajustar página"
-
-#: ui/app.slint
-msgid "Fit width (F, W)"
-msgstr "Ajustar ancho (F, W)"
 
 #: ui/app.slint
 msgid "Fit width"
@@ -243,12 +235,8 @@ msgid "Remove bookmark"
 msgstr "Quitar marcador"
 
 #: ui/app.slint
-msgid "Bookmark this page"
-msgstr "Marcar esta página"
-
-#: ui/app.slint
-msgid "Organize pages (O)"
-msgstr "Organizar páginas (O)"
+msgid "Add bookmark"
+msgstr "Agregar marcador"
 
 #: ui/app.slint
 msgid "Organize pages"
