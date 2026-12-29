@@ -45,6 +45,7 @@ export component ToolRail inherits Rectangle {
     in property <int> tool;
     // The letters of the tools work.
     in property <bool> single-keys: true;
+    in property <bool> in-sight: true;
     callback tool-selected(int);
 
     width: 92px;
@@ -63,6 +64,7 @@ export component ToolRail inherits Rectangle {
             icon: Icons.mouse-pointer-2;
             text: @tr("Select");
             tip: root.single-keys ? @tr("Select (V)") : @tr("Select");
+            in-sight: root.in-sight;
             active: root.tool == 0;
             clicked => { root.tool-selected(0); }
         }
@@ -70,6 +72,7 @@ export component ToolRail inherits Rectangle {
             icon: Icons.highlighter;
             text: @tr("Markup");
             tip: root.single-keys ? @tr("Markup (H, U, K)") : @tr("Markup");
+            in-sight: root.in-sight;
             active: root.tool == 1;
             clicked => { root.tool-selected(1); }
         }
@@ -77,6 +80,7 @@ export component ToolRail inherits Rectangle {
             icon: Icons.type;
             text: @tr("Text");
             tip: root.single-keys ? @tr("Text (T)") : @tr("Text");
+            in-sight: root.in-sight;
             active: root.tool == 3;
             clicked => { root.tool-selected(3); }
         }
@@ -84,6 +88,7 @@ export component ToolRail inherits Rectangle {
             icon: Icons.image;
             text: @tr("Image");
             tip: root.single-keys ? @tr("Image (I)") : @tr("Image");
+            in-sight: root.in-sight;
             active: root.tool == 2;
             clicked => { root.tool-selected(2); }
         }
@@ -91,6 +96,7 @@ export component ToolRail inherits Rectangle {
             icon: Icons.stamp;
             text: @tr("Stamp");
             tip: root.single-keys ? @tr("Stamp (S)") : @tr("Stamp");
+            in-sight: root.in-sight;
             active: root.tool == 4;
             clicked => { root.tool-selected(4); }
         }

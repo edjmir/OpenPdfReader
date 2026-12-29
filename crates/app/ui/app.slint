@@ -1840,6 +1840,7 @@ export component AppWindow inherits Window {
                     ToolRail {
                         tool: root.tool;
                         single-keys: root.single-keys;
+                        in-sight: rail-zone.visible;
                         tool-selected(which) => { root.tool-selected(which); }
                     }
                 }
@@ -2454,65 +2455,88 @@ export component AppWindow inherits Window {
             icon: Icons.lock;
             title: @tr("Protect document");
             own-focus: true;
-            panel-width: 440px;
+            // In pairs, to fit in the lowest window.
+            panel-width: 600px;
 
             protect := VerticalLayout {
                 // True while at least one capability is being restricted.
                 property <bool> restricting: !(root.encrypt-allow-print && root.encrypt-allow-copy
                     && root.encrypt-allow-modify && root.encrypt-allow-annotate);
+                // One of a pair.
+                property <length> half: (self.width - 12px) / 2;
                 spacing: 12px;
                 DialogText {
                     text: @tr("Password to open (leave empty to allow opening without one):");
                     tone: 1;
                 }
-                Field {
-                    password: true;
-                    placeholder: @tr("Open password");
-                    text <=> root.encrypt-open-password;
-                    init => { self.take-focus(); }
-                    accepted => { root.encrypt-submitted(); }
-                }
-                Field {
-                    password: true;
-                    placeholder: @tr("Confirm open password");
-                    text <=> root.encrypt-open-confirm;
-                    accepted => { root.encrypt-submitted(); }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Field {
+                        width: protect.half;
+                        password: true;
+                        placeholder: @tr("Open password");
+                        text <=> root.encrypt-open-password;
+                        init => { self.take-focus(); }
+                        accepted => { root.encrypt-submitted(); }
+                    }
+                    Field {
+                        width: protect.half;
+                        password: true;
+                        placeholder: @tr("Confirm open password");
+                        text <=> root.encrypt-open-confirm;
+                        accepted => { root.encrypt-submitted(); }
+                    }
                 }
                 DialogText {
                     text: @tr("Permissions");
                     tone: 1;
                 }
-                CheckBox {
-                    text: @tr("Allow printing");
-                    checked <=> root.encrypt-allow-print;
+                HorizontalLayout {
+                    spacing: 12px;
+                    CheckBox {
+                        width: protect.half;
+                        text: @tr("Allow printing");
+                        checked <=> root.encrypt-allow-print;
+                    }
+                    CheckBox {
+                        width: protect.half;
+                        text: @tr("Allow copying text");
+                        checked <=> root.encrypt-allow-copy;
+                    }
                 }
-                CheckBox {
-                    text: @tr("Allow copying text");
-                    checked <=> root.encrypt-allow-copy;
-                }
-                CheckBox {
-                    text: @tr("Allow modifying");
-                    checked <=> root.encrypt-allow-modify;
-                }
-                CheckBox {
-                    text: @tr("Allow commenting and forms");
-                    checked <=> root.encrypt-allow-annotate;
+                HorizontalLayout {
+                    spacing: 12px;
+                    CheckBox {
+                        width: protect.half;
+                        text: @tr("Allow modifying");
+                        checked <=> root.encrypt-allow-modify;
+                    }
+                    CheckBox {
+                        width: protect.half;
+                        text: @tr("Allow commenting and forms");
+                        checked <=> root.encrypt-allow-annotate;
+                    }
                 }
                 if protect.restricting: DialogText {
-                    text: @tr("Permissions password (required to enforce the restrictions, and different from the open password):");
+                    text: @tr("Permissions password (required, and different from the open password):");
                     tone: 1;
                 }
-                if protect.restricting: Field {
-                    password: true;
-                    placeholder: @tr("Permissions password");
-                    text <=> root.encrypt-owner-password;
-                    accepted => { root.encrypt-submitted(); }
-                }
-                if protect.restricting: Field {
-                    password: true;
-                    placeholder: @tr("Confirm permissions password");
-                    text <=> root.encrypt-owner-confirm;
-                    accepted => { root.encrypt-submitted(); }
+                if protect.restricting: HorizontalLayout {
+                    spacing: 12px;
+                    Field {
+                        width: protect.half;
+                        password: true;
+                        placeholder: @tr("Permissions password");
+                        text <=> root.encrypt-owner-password;
+                        accepted => { root.encrypt-submitted(); }
+                    }
+                    Field {
+                        width: protect.half;
+                        password: true;
+                        placeholder: @tr("Confirm permissions password");
+                        text <=> root.encrypt-owner-confirm;
+                        accepted => { root.encrypt-submitted(); }
+                    }
                 }
                 if root.encrypt-error != "": DialogText {
                     text: root.encrypt-error;

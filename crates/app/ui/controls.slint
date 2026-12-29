@@ -111,6 +111,9 @@ export component Pressable inherits Rectangle {
     in property <length> ring-radius: Theme.radius;
     // Name and shortcut, shown when the pointer rests on it.
     in property <string> tip;
+    // False when the part it is in was hidden, by a key, with the pointer on
+    // it: the name would stay on the screen.
+    in property <bool> in-sight: true;
     out property <bool> has-hover: touch.has-hover;
     out property <bool> pressed: touch.pressed;
     out property <bool> has-focus: focus.has-focus;
@@ -169,7 +172,7 @@ export component Pressable inherits Rectangle {
         }
     }
     // Above the touch area, which would keep the pointer from it.
-    if root.tip != "": Rectangle {
+    if root.tip != "" && root.in-sight: Rectangle {
         Tooltip {
             Tip { text: root.tip; }
         }

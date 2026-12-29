@@ -254,7 +254,7 @@ msgstr "Organizar páginas (O)"
 msgid "Organize pages"
 msgstr "Organizar páginas"
 
-#: ui/app.slint
+#: ui/app.slint ui/options_bar.slint
 msgid "Extract as PDF…"
 msgstr "Extraer como PDF…"
 
@@ -733,8 +733,8 @@ msgid "Allow commenting and forms"
 msgstr "Permitir comentarios y formularios"
 
 #: ui/app.slint
-msgid "Permissions password (required to enforce the restrictions, and different from the open password):"
-msgstr "Contraseña de permisos (necesaria para aplicar las restricciones y distinta de la contraseña para abrir):"
+msgid "Permissions password (required, and different from the open password):"
+msgstr "Contraseña de permisos (necesaria y distinta de la contraseña para abrir):"
 
 #: ui/app.slint
 msgid "Permissions password"

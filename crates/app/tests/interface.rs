@@ -209,7 +209,7 @@ fn quoted(source: &str) -> Vec<Quoted> {
                     end += rest[end..].chars().take(1 + escaped).map(char::len_utf8).sum::<usize>();
                 }
                 let before = source[..at].trim_end();
-                let start = before.char_indices().rev().nth(30).map_or(0, |(start, _)| start);
+                let start = before.char_indices().rev().nth(60).map_or(0, |(start, _)| start);
                 found.push(Quoted {
                     line,
                     text: rest[1..end].to_owned(),
@@ -250,7 +250,7 @@ fn every_text_on_screen_goes_through_the_translation() {
                 .any(|mark| before.ends_with(mark))
                 || before.ends_with("run(")
                 || before.ends_with("command(")
-                || before.contains("command(root.")
+                || before.contains(".command(root.")
                 || before.contains("@keys(") && before.rfind("@keys(") > before.rfind(')');
             if !translated
                 && !internal

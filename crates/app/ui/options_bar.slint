@@ -83,8 +83,8 @@ export component OptionsBar inherits Rectangle {
     in property <int> selected-pages;
     in property <int> page-count;
     in property <bool> reordered;
-    // While organizing, what fits: the words of "Reset…" before those of the
-    // rotations. Sizes from hidden copies, as below.
+    // While organizing, what fits: the words of what is done with the pages,
+    // then those of "Reset…" and then those of the rotations. Sizes from hidden copies, as below.
     count-size := Text { visible: false; text: root.pages-text; font-size: Theme.text-size; font-weight: Theme.strong; }
     all-size := ToolButton { visible: false; focusable: false; outlined: true; text: @tr("Select all"); }
     clear-size := ToolButton { visible: false; focusable: false; outlined: true; text: @tr("Clear selection"); }
@@ -103,6 +103,7 @@ export component OptionsBar inherits Rectangle {
         + (root.selected-pages == 0 ? 0px : clear-size.preferred-width + 9px + 2 * Theme.control-size
             + move-size.preferred-width + extract-size.preferred-width + remove-size.preferred-width + 7 * root.gap);
     property <length> with-reset: root.pages-size + reset-size.preferred-width - Theme.control-size;
+    property <bool> page-words: root.width >= root.pages-size;
     property <bool> reset-words: root.width >= root.with-reset;
     property <bool> spacious: root.width >= root.with-reset
         + left-size.preferred-width + right-size.preferred-width - 2 * Theme.control-size;
@@ -440,18 +441,20 @@ export component OptionsBar inherits Rectangle {
         }
         if root.organizer && root.selected-pages > 0: ToolButton {
             icon: Icons.move-horizontal;
-            text: @tr("Move to…");
+            text: root.page-words ? @tr("Move to…") : "";
+            tip: @tr("Move to…");
             enabled: root.selected-pages < root.page-count;
             clicked => { root.command("move-pages"); }
         }
         if root.organizer && root.selected-pages > 0: ToolButton {
             icon: Icons.file-output;
-            text: @tr("Extract…");
+            text: root.page-words ? @tr("Extract…") : "";
+            tip: @tr("Extract as PDF…");
             clicked => { root.command("extract"); }
         }
         if root.organizer && root.selected-pages > 0: ToolButton {
             icon: Icons.trash-2;
-            text: @tr("Delete");
+            text: root.page-words ? @tr("Delete") : "";
             tip: root.selected-pages < root.page-count ? @tr("Delete the selected pages (Delete)")
                 : @tr("A document must keep at least one page");
             enabled: root.selected-pages < root.page-count;

@@ -148,6 +148,9 @@ export component ShortcutsDialog inherits Dialog {
                 vertical-stretch: 1;
                 list := ScrollView {
                     vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    // Never wider than what is seen, or the keys would be cut.
+                    viewport-width: self.visible-width;
                     VerticalLayout {
                         padding-right: 18px;
                         alignment: start;
