@@ -1312,10 +1312,10 @@ fn refresh_signatures(window: &AppWindow, state: &SharedAppState) {
 }
 
 /// Formats one validated signature for the panel: a signer line, a
-/// human-readable status with a severity `kind` (0 ok / 1 warning / 2
+/// human-readable status with a severity `kind` (1 warning / 2
 /// error), and a details line (signing time, issuer, expiry).
 fn signature_row(texts: &Texts, signature: &pdf_core::SignatureField) -> SignatureRow {
-    let (state, kind) = crate::texts::signature_state(signature);
+    let (status, kind) = crate::texts::signature_status(texts, signature);
     let signer = signature
         .signer_name
         .clone()
@@ -1346,7 +1346,7 @@ fn signature_row(texts: &Texts, signature: &pdf_core::SignatureField) -> Signatu
 
     SignatureRow {
         signer: signer.into(),
-        status: texts.invoke_signature_state(state),
+        status,
         detail: details.join("  ·  ").into(),
         kind,
     }

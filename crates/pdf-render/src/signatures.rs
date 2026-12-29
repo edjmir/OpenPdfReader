@@ -10,9 +10,11 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use std::sync::{Mutex, PoisonError};
+
 use glib::translate::{from_glib_none, ToGlibPtr};
 use pdf_core::{
-    CertificateStatus, CertificateSummary, SignatureField, SignatureStatus,
+    CertificateStatus, CertificateSummary, SignatureCoverage, SignatureField, SignatureStatus,
 };
 use poppler::{ffi, FormButtonType, FormField, FormFieldType, SignatureValidationFlags};
 
@@ -127,18 +129,28 @@ pub fn document_has_form_fields(document: &poppler::Document, page_count: usize)
     false
 }
 
-/// Validates one signature field offline and summarizes the result.
+/// Validates one signature field offline and summarizes the result. Poppler
+/// does not say how much of the file it covers: `pdf_write::signature_coverage`
+/// does.
 fn validate(field: &FormField) -> SignatureField {
     let flags = SignatureValidationFlags::VALIDATE_CERTIFICATE
         | SignatureValidationFlags::WITHOUT_OCSP_REVOCATION_CHECK;
-    let field_name = field.mapping_name().map(|name| name.to_string());
+    let field_name = field.name().map(|name| name.to_string());
 
-    match field.signature_validate_sync(flags, gio::Cancellable::NONE) {
+    // One at a time in the whole process: Poppler sets up NSS without a lock,
+    // and two at once crash inside it (seen with Poppler 26.08).
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let checked = field.signature_validate_sync(flags, gio::Cancellable::NONE);
+    drop(turn);
+
+    match checked {
         Ok(info) => SignatureField {
             field_name,
             signer_name: info.signer_name().map(|name| name.to_string()),
             signed_at: info.local_signing_time().and_then(format_datetime),
             signature_status: map_signature_status(info.signature_status()),
+            coverage: SignatureCoverage::Unknown,
             certificate_status: map_certificate_status(info.certificate_status()),
             certificate: info.certificate_info().map(summarize_certificate),
         },
@@ -148,6 +160,7 @@ fn validate(field: &FormField) -> SignatureField {
             signer_name: None,
             signed_at: None,
             signature_status: SignatureStatus::NotVerified,
+            coverage: SignatureCoverage::Unknown,
             certificate_status: CertificateStatus::NotVerified,
             certificate: None,
         },

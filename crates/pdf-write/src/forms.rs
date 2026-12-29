@@ -20,7 +20,7 @@ const FF_RADIO: i64 = 1 << 15; // button fields
 const FF_PUSHBUTTON: i64 = 1 << 16; // button fields
 
 /// Depth guard against pathological/cyclic field trees.
-const MAX_FIELD_DEPTH: usize = 32;
+pub(crate) const MAX_FIELD_DEPTH: usize = 32;
 
 /// Lists the fillable form fields of `source` (decrypting first with
 /// `password` when the document is encrypted — lopdf cannot parse an
@@ -68,7 +68,7 @@ struct FieldEntry {
 }
 
 /// Top-level `/AcroForm /Fields` references, or empty when there is no form.
-fn acroform_field_refs(document: &Document) -> Vec<ObjectId> {
+pub(crate) fn acroform_field_refs(document: &Document) -> Vec<ObjectId> {
     let Ok(catalog) = document.catalog() else {
         return Vec::new();
     };
@@ -284,7 +284,7 @@ fn index_field(
 
 /// The field's fully-qualified name (`parent.partial`), or the parent's when
 /// the field has no partial name of its own.
-fn qualified_name(document: &Document, dict: &Dictionary, parent_name: &str) -> String {
+pub(crate) fn qualified_name(document: &Document, dict: &Dictionary, parent_name: &str) -> String {
     match dict.get(b"T").ok().and_then(|o| deref_string(document, o)) {
         Some(partial) if parent_name.is_empty() => partial,
         Some(partial) => format!("{parent_name}.{partial}"),
@@ -292,7 +292,7 @@ fn qualified_name(document: &Document, dict: &Dictionary, parent_name: &str) -> 
     }
 }
 
-fn field_type(document: &Document, dict: &Dictionary) -> Option<Vec<u8>> {
+pub(crate) fn field_type(document: &Document, dict: &Dictionary) -> Option<Vec<u8>> {
     dict.get(b"FT")
         .ok()
         .and_then(|o| deref(document, o))
@@ -301,7 +301,7 @@ fn field_type(document: &Document, dict: &Dictionary) -> Option<Vec<u8>> {
 }
 
 /// Kids of `dict` that are themselves fields (they carry a `/T`).
-fn field_kids(document: &Document, dict: &Dictionary) -> Vec<ObjectId> {
+pub(crate) fn field_kids(document: &Document, dict: &Dictionary) -> Vec<ObjectId> {
     kids(document, dict)
         .into_iter()
         .filter(|&kid| {
@@ -513,7 +513,7 @@ fn set_need_appearances(document: &mut Document) -> Result<(), WriteError> {
 
 // --- small object helpers (pattern-based, to avoid lopdf API drift) ---
 
-fn deref<'a>(document: &'a Document, object: &'a Object) -> Option<&'a Object> {
+pub(crate) fn deref<'a>(document: &'a Document, object: &'a Object) -> Option<&'a Object> {
     document.dereference(object).ok().map(|(_, object)| object)
 }
 
@@ -532,7 +532,7 @@ fn deref_dict_at<'a>(
     deref_dict(document, dict.get(key).ok()?)
 }
 
-fn deref_array<'a>(document: &'a Document, object: &'a Object) -> Option<&'a Vec<Object>> {
+pub(crate) fn deref_array<'a>(document: &'a Document, object: &'a Object) -> Option<&'a Vec<Object>> {
     match deref(document, object)? {
         Object::Array(array) => Some(array),
         _ => None,

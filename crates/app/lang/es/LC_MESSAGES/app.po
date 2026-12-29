@@ -2421,24 +2421,36 @@ msgid "Unknown: the file is not there any more"
 msgstr "Desconocido: el archivo ya no está ahí"
 
 #: ui/texts.slint
-msgid "Valid signature"
-msgstr "Firma válida"
+msgid "Certificate trusted, but not checked for revocation."
+msgstr "Certificado confiable, pero sin comprobar si fue revocado."
 
 #: ui/texts.slint
-msgid "Valid, but the signer's certificate is not trusted"
-msgstr "Válida, pero el certificado de quien firma no es de confianza"
+msgid "Certificate not trusted."
+msgstr "Certificado no confiable."
 
 #: ui/texts.slint
-msgid "Valid, but the certificate has expired"
-msgstr "Válida, pero el certificado venció"
+msgid "Certificate expired."
+msgstr "Certificado vencido."
 
 #: ui/texts.slint
-msgid "Valid, but the certificate was revoked"
-msgstr "Válida, pero el certificado fue revocado"
+msgid "Certificate revoked. Don't rely on this signature without confirming it."
+msgstr "Certificado revocado. No confíes en esta firma sin confirmarla."
 
 #: ui/texts.slint
-msgid "Valid signature, but the certificate was not checked"
-msgstr "Firma válida, pero no se comprobó el certificado"
+msgid "Certificate not checked."
+msgstr "Certificado sin comprobar."
+
+#: ui/texts.slint
+msgid "The document has not changed since it was signed."
+msgstr "El documento no cambió desde la firma."
+
+#: ui/texts.slint
+msgid "The signature does not cover the whole document: the rest may have been added or changed later."
+msgstr "La firma no cubre todo el documento: el resto pudo agregarse o cambiarse después."
+
+#: ui/texts.slint
+msgid "It could not be checked whether the document changed since it was signed."
+msgstr "No se pudo comprobar si el documento cambió desde la firma."
 
 #: ui/texts.slint
 msgid "The document was changed after it was signed"

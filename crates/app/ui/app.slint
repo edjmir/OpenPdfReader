@@ -27,7 +27,7 @@ export struct SignatureRow {
     signer: string,
     status: string,   // human summary of the validation result
     detail: string,   // signing time / issuer / expiry
-    kind: int,        // 0 = valid, 1 = warning, 2 = error
+    kind: int,        // 1 = warning, 2 = error
 }
 
 export { Theme, Texts, Why, StampProblem, CopyKind, SignatureState, LinkProblem }
@@ -2582,9 +2582,9 @@ export component AppWindow inherits Window {
         if root.signatures-prompt: Dialog {
             icon: Icons.badge-check;
             title: @tr("Digital signatures");
-            panel-width: 520px;
+            panel-width: 600px;
 
-            VerticalLayout {
+            signature-list := VerticalLayout {
                 spacing: 12px;
                 for signature in root.signatures: Rectangle {
                     background: Theme.chrome;
@@ -2603,15 +2603,15 @@ export component AppWindow inherits Window {
                             spacing: 8px;
                             Icon {
                                 y: 1px;
-                                source: signature.kind == 0 ? Icons.check
-                                    : (signature.kind == 1 ? Icons.triangle-alert : Icons.x);
+                                source: signature.kind == 2 ? Icons.x : Icons.triangle-alert;
                                 tint: status.color;
                             }
                             status := DialogText {
                                 text: signature.status;
-                                color: signature.kind == 0 ? Theme.success
-                                    : (signature.kind == 1 ? Theme.warning : Theme.error);
-                                horizontal-stretch: 1;
+                                color: signature.kind == 2 ? Theme.error : Theme.warning;
+                                // Said outright, or the lines it takes are
+                                // not counted: the padding, the icon, the gap.
+                                width: signature-list.width - 24px - 16px - 8px;
                             }
                         }
                         if signature.detail != "": DialogText {

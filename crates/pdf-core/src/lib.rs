@@ -318,16 +318,29 @@ pub struct CertificateSummary {
     pub expires: Option<String>,
 }
 
+/// How much of the file a signature speaks for. Only when it is the whole file
+/// can a valid signature mean that the document has not changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureCoverage {
+    /// All of it but the signature itself.
+    WholeFile,
+    /// Something is left out: added afterwards, or never signed.
+    Part,
+    /// It could not be found out.
+    Unknown,
+}
+
 /// One digital signature found in a document, already validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureField {
-    /// The signature form field's name, if any.
+    /// The signature form field's fully-qualified name, if any.
     pub field_name: Option<String>,
     /// The signer's name as recorded in the signature.
     pub signer_name: Option<String>,
     /// The signing time, formatted for display.
     pub signed_at: Option<String>,
     pub signature_status: SignatureStatus,
+    pub coverage: SignatureCoverage,
     pub certificate_status: CertificateStatus,
     pub certificate: Option<CertificateSummary>,
 }

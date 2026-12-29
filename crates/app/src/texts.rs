@@ -76,13 +76,14 @@ pub fn lack(texts: &Texts, lack: &Lack) -> SharedString {
     }
 }
 
-/// What the check of a signature came to, and how serious it is (0 fine,
-/// 1 a warning, 2 an error).
+/// What the check of a signature came to, and how serious it is (1 a warning,
+/// 2 an error). There is no "all is well": whether a certificate was revoked
+/// can only be asked over the Internet, which the program does not do.
 pub fn signature_state(signature: &pdf_core::SignatureField) -> (SignatureState, i32) {
     use pdf_core::{CertificateStatus as Cert, SignatureStatus as Sig};
     match signature.signature_status {
         Sig::Valid => match signature.certificate_status {
-            Cert::Trusted => (SignatureState::Valid, 0),
+            Cert::Trusted => (SignatureState::Trusted, 1),
             Cert::UnknownIssuer | Cert::UntrustedIssuer => (SignatureState::Untrusted, 1),
             Cert::Expired => (SignatureState::Expired, 1),
             Cert::Revoked => (SignatureState::Revoked, 2),
@@ -95,4 +96,20 @@ pub fn signature_state(signature: &pdf_core::SignatureField) -> (SignatureState,
         Sig::NotFound => (SignatureState::Missing, 1),
         Sig::Unknown => (SignatureState::Unknown, 1),
     }
+}
+
+/// The state of a signature in words: the warning first, and then whether the
+/// document is still what was signed, when that was found out.
+pub fn signature_status(texts: &Texts, signature: &pdf_core::SignatureField) -> (SharedString, i32) {
+    let (state, kind) = signature_state(signature);
+    let intact = signature.signature_status == pdf_core::SignatureStatus::Valid;
+    if !intact || state == SignatureState::Revoked {
+        return (texts.invoke_signature_state(state), kind);
+    }
+    let status = texts.invoke_signature_covering(state, match signature.coverage {
+        pdf_core::SignatureCoverage::WholeFile => 0,
+        pdf_core::SignatureCoverage::Part => 1,
+        pdf_core::SignatureCoverage::Unknown => 2,
+    });
+    (status, kind)
 }

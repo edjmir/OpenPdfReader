@@ -2851,7 +2851,16 @@ impl Document {
         let image_only = (0..pdf.page_count())
             .map(|index| pdf.is_image_only(index))
             .collect::<Result<Vec<_>, _>>()?;
-        let signatures = pdf.signatures();
+        let mut signatures = pdf.signatures();
+        if !signatures.is_empty() {
+            let coverage = pdf_write::signature_coverage(path, password.as_deref())
+                .inspect_err(|error| eprintln!("could not read what the signatures cover: {error}"))
+                .unwrap_or_default();
+            for signature in &mut signatures {
+                let known = signature.field_name.as_ref().and_then(|name| coverage.get(name));
+                signature.coverage = known.copied().unwrap_or(pdf_core::SignatureCoverage::Unknown);
+            }
+        }
         let has_form_fields = pdf.has_form_fields();
         Ok(Self {
             path: path.to_path_buf(),

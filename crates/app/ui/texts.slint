@@ -27,7 +27,7 @@ export enum CopyKind {
 }
 
 export enum SignatureState {
-    valid, untrusted, expired, revoked, unchecked, modified, invalid, unverifiable, no-backend,
+    trusted, untrusted, expired, revoked, unchecked, modified, invalid, unverifiable, no-backend,
     missing, unknown,
 }
 
@@ -316,17 +316,24 @@ export global Texts {
 
     // Digital signatures.
     public pure function signature-state(state: SignatureState) -> string {
-        return state == SignatureState.valid ? @tr("Valid signature")
-            : state == SignatureState.untrusted ? @tr("Valid, but the signer's certificate is not trusted")
-            : state == SignatureState.expired ? @tr("Valid, but the certificate has expired")
-            : state == SignatureState.revoked ? @tr("Valid, but the certificate was revoked")
-            : state == SignatureState.unchecked ? @tr("Valid signature, but the certificate was not checked")
+        return state == SignatureState.trusted ? @tr("Certificate trusted, but not checked for revocation.")
+            : state == SignatureState.untrusted ? @tr("Certificate not trusted.")
+            : state == SignatureState.expired ? @tr("Certificate expired.")
+            : state == SignatureState.revoked ? @tr("Certificate revoked. Don't rely on this signature without confirming it.")
+            : state == SignatureState.unchecked ? @tr("Certificate not checked.")
             : state == SignatureState.modified ? @tr("The document was changed after it was signed")
             : state == SignatureState.invalid ? @tr("The signature is not valid")
             : state == SignatureState.unverifiable ? @tr("The signature could not be checked")
             : state == SignatureState.no-backend ? @tr("Not checked: this computer can't check signatures")
             : state == SignatureState.missing ? @tr("There is no signature in this field")
             : @tr("The state of the signature is unknown");
+    }
+    // When the signed part is as it was, a second sentence: 0 the signature
+    // covers the whole file, 1 only a part of it, 2 nobody knows.
+    public pure function signature-covering(state: SignatureState, coverage: int) -> string {
+        return signature-state(state) + " " + (coverage == 0 ? @tr("The document has not changed since it was signed.")
+            : coverage == 1 ? @tr("The signature does not cover the whole document: the rest may have been added or changed later.")
+            : @tr("It could not be checked whether the document changed since it was signed."));
     }
     public pure function unknown-signer() -> string { return @tr("Unknown signer"); }
     public pure function signed-at(date: string) -> string { return @tr("Signed: {}", date); }
