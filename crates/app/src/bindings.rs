@@ -3,7 +3,7 @@
 //! keeps the *view cache*: which pages are rendered at which scale.
 
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -21,7 +21,7 @@ use pdf_core::{Rotation, TextLook, TextRun};
 use crate::app::{
     fit_in_view, is_text_box_click, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout,
     PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, MAX_SEARCH_HITS,
-    ORGANIZER_CELL_WIDTH, PAGE_SPACING, percent_of_scale, raster_scale, scale_for_width, scale_of_percent,
+    ORGANIZER_CELL_WIDTH, PAGE_SPACING, nearby_raster_scale, percent_of_scale, raster_scale, scale_for_width, scale_of_percent,
 };
 use crate::error::AppError;
 use crate::export;
@@ -33,7 +33,7 @@ use crate::text_fonts::{TextFonts, BUILT_IN_FONT_NAME};
 use crate::text_looks::{cleaned, font_name, restyled, CommonLook, LookChange};
 use crate::resize_handles::{handle_at, handles, resized_stamp, resized_text_box, Handle};
 use crate::stamp_geometry::{default_stamp_size, stamp_view_rect};
-use crate::render_worker::{RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
+use crate::render_worker::{Picture, RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
 use crate::{
     AppWindow, MenuKeys, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PageSlot, RecentEntry,
     SearchHighlight, SelectionRect, SignatureRow, StampRow, TextEditRect,
@@ -64,7 +64,12 @@ pub type SharedAppState = Rc<RefCell<AppState>>;
 /// out is evicted so memory stays bounded on large documents.
 const RENDER_MARGIN: usize = 2;
 
-/// Same, for thumbnails — they are cheap, so keep a wider band.
+/// The longest side, in pixels of the screen, that the software renderer can
+/// draw: it counts in 16 bits. (The one that uses the graphics card has no
+/// such limit.)
+const SOFTWARE_LONGEST_SIDE: f64 = 32_000.0;
+
+/// As [`RENDER_MARGIN`], for thumbnails: they are cheap, so keep a wider band.
 const THUMB_RENDER_MARGIN: usize = 8;
 
 /// Thumbnail width in logical pixels; each page gets its own scale so all
@@ -141,6 +146,11 @@ struct RenderTracker {
     /// What each slot of the current layout shows, and at which scale.
     keys: Vec<SlotKey>,
     scale: f64,
+    /// Where pages of one layout are drawn at different resolutions (see
+    /// [`Self::adjust`]): the one each pending slot was asked at, and the
+    /// one of each picture on screen.
+    asked: HashMap<usize, f64>,
+    shown: HashMap<usize, f64>,
 }
 
 impl RenderTracker {
@@ -159,7 +169,7 @@ impl RenderTracker {
         let same_scale = scale == self.scale;
         // Where each page with a picture used to be. A page occupies one
         // slot per layout, so a key names at most one old slot.
-        let previous: std::collections::HashMap<SlotKey, usize> = self
+        let previous: HashMap<SlotKey, usize> = self
             .keys
             .iter()
             .enumerate()
@@ -185,6 +195,12 @@ impl RenderTracker {
         *rendered = kept_rendered;
         self.stale = stale;
         self.pending.clear();
+        self.asked.clear();
+        self.shown = sources
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, old)| Some((slot, *self.shown.get(old.as_ref()?)?)))
+            .collect();
         self.generation += 1;
         self.keys = keys;
         self.scale = scale;
@@ -226,14 +242,37 @@ impl RenderTracker {
         for slot in &evicted {
             rendered.remove(slot);
             self.stale.remove(slot);
+            self.shown.remove(slot);
         }
         (wanted, evicted)
     }
 
-    /// Whether an outcome for `slot` of layout `generation` is still wanted;
-    /// consumes the pending mark.
-    fn accept(&mut self, generation: u64, slot: usize) -> bool {
-        generation == self.generation && self.pending.remove(&slot)
+    /// Before [`Self::plan`], says at which scale each slot is wanted now:
+    /// pictures of another one become stand-ins, and requests for another
+    /// one are forgotten.
+    fn adjust(&mut self, rendered: &mut HashSet<usize>, scales: &HashMap<usize, f64>) {
+        for (slot, scale) in scales {
+            if self.pending.contains(slot) && self.asked.get(slot) != Some(scale) {
+                self.pending.remove(slot);
+            }
+            if self.shown.get(slot) != Some(scale) && rendered.remove(slot) {
+                self.stale.insert(*slot);
+            }
+        }
+        self.asked = scales.clone();
+    }
+
+    /// Whether an outcome for `slot` of layout `generation`, drawn at
+    /// `scale`, is still wanted; consumes the pending mark.
+    fn accept(&mut self, generation: u64, slot: usize, scale: f64) -> bool {
+        if generation != self.generation || self.asked.get(&slot).is_some_and(|asked| *asked != scale) {
+            return false;
+        }
+        if !self.pending.remove(&slot) {
+            return false;
+        }
+        self.shown.insert(slot, scale);
+        true
     }
 }
 
@@ -330,6 +369,8 @@ const MOVE_THRESHOLD: f64 = 3.0;
 struct ViewCache {
     /// Rasterizes pages off the UI thread (see `render_worker.rs`).
     worker: RenderWorker,
+    /// Whether pages are drawn without the graphics card.
+    software_renderer: bool,
     canvas_jobs: RenderTracker,
     thumb_jobs: RenderTracker,
     grid_jobs: RenderTracker,
@@ -367,7 +408,7 @@ struct ViewCache {
     link_preview_timer: Timer,
     link_preview_serial: u64,
     link_preview_pending: Option<(PreviewKey, String)>,
-    link_previews: std::collections::HashMap<PreviewKey, Image>,
+    link_previews: HashMap<PreviewKey, Image>,
     link_back: Vec<ViewAnchor>,
     link_forward: Vec<ViewAnchor>,
     // Active thumbnail-reorder drag: (dragged slot, insertion position).
@@ -388,7 +429,7 @@ struct ViewCache {
     // file the user picked (`None` = that file would not decode). Rebuilding
     // the overlay happens on every zoom and relayout, so the decode is
     // memoized rather than repeated. Cleared with the document.
-    preview_images: std::collections::HashMap<std::path::PathBuf, Option<Image>>,
+    preview_images: HashMap<std::path::PathBuf, Option<Image>>,
     // Annotations currently hidden in the rendering documents (this one and
     // the render thread's) — the preview of pending deletions. Compared
     // with the app state's list to find what to hide or show next.
@@ -427,6 +468,8 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         layout: PageLayout::default(),
         scale: 1.0,
         pixel_ratio: 1.0,
+        // It is the one that does not tell when it draws.
+        software_renderer: window.window().set_rendering_notifier(|_, _| {}).is_err(),
         rendered: HashSet::new(),
         slots,
         thumb_layout: PageLayout::default(),
@@ -445,13 +488,13 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         link_preview_timer: Timer::default(),
         link_preview_serial: 0,
         link_preview_pending: None,
-        link_previews: std::collections::HashMap::new(),
+        link_previews: HashMap::new(),
         link_back: Vec::new(),
         link_forward: Vec::new(),
         thumb_drag: None,
         batch_ocr: None,
         ocr_offered: HashSet::new(),
-        preview_images: std::collections::HashMap::new(),
+        preview_images: HashMap::new(),
         hidden_annotations: HashSet::new(),
         grid_layout: GridLayout::default(),
         grid_rendered: HashSet::new(),
@@ -2168,8 +2211,7 @@ fn wire_zoom(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
         let Some(window) = weak.upgrade() else { return };
         let on_screen = cache_in.borrow().scale;
         state_in.borrow_mut().zoom_in(on_screen);
-        refresh_view(&window, &state_in, &cache_in);
-        scroll_to_current_page(&window, &state_in, &cache_in);
+        relayout_at_current_page(&window, &state_in, &cache_in);
     });
 
     let weak = window.as_weak();
@@ -2179,8 +2221,7 @@ fn wire_zoom(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
         let Some(window) = weak.upgrade() else { return };
         let on_screen = cache_out.borrow().scale;
         state_out.borrow_mut().zoom_out(on_screen);
-        refresh_view(&window, &state_out, &cache_out);
-        scroll_to_current_page(&window, &state_out, &cache_out);
+        relayout_at_current_page(&window, &state_out, &cache_out);
     });
 
     // Ctrl+wheel: zoom anchored on the cursor — the document point under
@@ -2236,8 +2277,7 @@ fn wire_zoom(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
     window.on_zoom_to_requested(move |percent| {
         let Some(window) = weak.upgrade() else { return };
         state_to.borrow_mut().set_zoom_mode(ZoomMode::Manual(scale_of_percent(f64::from(percent))));
-        refresh_view(&window, &state_to, &cache_to);
-        scroll_to_current_page(&window, &state_to, &cache_to);
+        relayout_at_current_page(&window, &state_to, &cache_to);
     });
 
     let weak = window.as_weak();
@@ -2246,16 +2286,14 @@ fn wire_zoom(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
     window.on_fit_page_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         state_fp.borrow_mut().set_zoom_mode(ZoomMode::FitPage);
-        refresh_view(&window, &state_fp, &cache_fp);
-        scroll_to_current_page(&window, &state_fp, &cache_fp);
+        relayout_at_current_page(&window, &state_fp, &cache_fp);
     });
 
     let weak = window.as_weak();
     window.on_fit_width_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         state.borrow_mut().set_zoom_mode(ZoomMode::FitWidth);
-        refresh_view(&window, &state, &cache);
-        scroll_to_current_page(&window, &state, &cache);
+        relayout_at_current_page(&window, &state, &cache);
     });
 }
 
@@ -5588,8 +5626,7 @@ fn wire_spread(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
         if state.borrow().document().is_none() {
             return;
         }
-        refresh_view(&window, &state, &cache);
-        scroll_to_current_page(&window, &state, &cache);
+        relayout_at_current_page(&window, &state, &cache);
     });
 }
 
@@ -6073,7 +6110,7 @@ fn render_visible_grid(window: &AppWindow, state: &SharedAppState, cache: &Share
     let keep = visible.start.saturating_sub(THUMB_RENDER_MARGIN)
         ..(visible.end + THUMB_RENDER_MARGIN).min(cache_ref.grid_layout.len());
 
-    cache_ref.worker.retain(RenderTarget::Grid, |slot| keep.contains(&slot));
+    cache_ref.worker.retain(RenderTarget::Grid, |request| keep.contains(&request.slot));
     let (wanted, evicted) = cache_ref.grid_jobs.plan(&mut cache_ref.grid_rendered, &visible, &keep);
     for index in wanted {
         let original = state_ref.original_page(index);
@@ -6148,7 +6185,7 @@ fn deliver_renders(window: &AppWindow, cache: &SharedViewCache) {
             RenderTarget::Thumbnail => (&mut cache_ref.thumb_jobs, &mut cache_ref.thumb_rendered),
             RenderTarget::Grid => (&mut cache_ref.grid_jobs, &mut cache_ref.grid_rendered),
         };
-        if !tracker.accept(request.generation, request.slot) {
+        if !tracker.accept(request.generation, request.slot, request.scale) {
             continue;
         }
         let page = match result {
@@ -6158,11 +6195,7 @@ fn deliver_renders(window: &AppWindow, cache: &SharedViewCache) {
                 continue;
             }
         };
-        let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-            &page.pixels,
-            page.width,
-            page.height,
-        ));
+        let image = Image::from_rgba8(page);
         tracker.stale.remove(&request.slot);
         rendered.insert(request.slot);
         match request.target {
@@ -6301,6 +6334,10 @@ fn canvas_size(window: &AppWindow) -> (f64, f64) {
 fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     // Zoom, an edit, a relayout: positions on screen mean something else now.
     clear_link_hover(window, cache);
+    if cache.borrow().software_renderer {
+        let longest = SOFTWARE_LONGEST_SIDE / f64::from(window.window().scale_factor());
+        state.borrow_mut().set_longest_side(longest);
+    }
     {
         let state_ref = state.borrow();
         let Some(document) = state_ref.document() else {
@@ -6499,13 +6536,42 @@ fn render_visible(window: &AppWindow, state: &SharedAppState, cache: &SharedView
         let keep = visible.start.saturating_sub(RENDER_MARGIN)
             ..(visible.end + RENDER_MARGIN).min(cache_ref.layout.len());
 
-        cache_ref.worker.retain(RenderTarget::Canvas, |slot| keep.contains(&slot));
-        let (wanted, evicted) = cache_ref.canvas_jobs.plan(&mut cache_ref.rendered, &visible, &keep);
+        // The page being read gets all its pixels; the ones around it fewer
+        // if it is large, or a few plans would take gigabytes.
+        let reading = cache_ref.layout.most_visible(scroll_top, canvas_height);
+        let (scale, pixel_ratio) = (cache_ref.scale, cache_ref.pixel_ratio);
+        let mut reduced = HashSet::new();
+        let scales: HashMap<usize, f64> = keep
+            .clone()
+            .filter_map(|slot| {
+                let size = state_ref.rotated_page_size(state_ref.original_page(slot)).ok()?;
+                let full = raster_scale(size, scale, pixel_ratio);
+                let nearby = nearby_raster_scale(size, scale, pixel_ratio);
+                if slot == reading {
+                    return Some((slot, full));
+                }
+                if nearby < full {
+                    reduced.insert(slot);
+                }
+                Some((slot, nearby))
+            })
+            .collect();
+        cache_ref.canvas_jobs.adjust(&mut cache_ref.rendered, &scales);
+        cache_ref.worker.retain(RenderTarget::Canvas, |request| {
+            scales.get(&request.slot) == Some(&request.scale)
+        });
+        let (mut wanted, evicted) = cache_ref.canvas_jobs.plan(&mut cache_ref.rendered, &visible, &keep);
+        // First the pages that hold more than their share now: their memory
+        // is needed for the one being read.
+        let shown = &cache_ref.canvas_jobs.shown;
+        wanted.sort_by_key(|slot| {
+            !(reduced.contains(slot) && shown.get(slot) > scales.get(slot))
+        });
         for index in wanted {
             // Slot `index` is a display position; render the page the
             // pending order puts there.
             let original = state_ref.original_page(index);
-            let Ok(size) = state_ref.rotated_page_size(original) else {
+            let Some(&scale) = scales.get(&index) else {
                 cache_ref.canvas_jobs.pending.remove(&index);
                 continue;
             };
@@ -6514,7 +6580,7 @@ fn render_visible(window: &AppWindow, state: &SharedAppState, cache: &SharedView
                 generation: cache_ref.canvas_jobs.generation,
                 slot: index,
                 page: original,
-                scale: raster_scale(size, cache_ref.scale, cache_ref.pixel_ratio),
+                scale,
                 rotation: state_ref.page_rotation(original),
                 region: None,
             });
@@ -6636,7 +6702,7 @@ fn render_visible_thumbnails(window: &AppWindow, state: &SharedAppState, cache: 
     let keep = visible.start.saturating_sub(THUMB_RENDER_MARGIN)
         ..(visible.end + THUMB_RENDER_MARGIN).min(cache_ref.thumb_layout.len());
 
-    cache_ref.worker.retain(RenderTarget::Thumbnail, |slot| keep.contains(&slot));
+    cache_ref.worker.retain(RenderTarget::Thumbnail, |request| keep.contains(&request.slot));
     let (wanted, evicted) = cache_ref.thumb_jobs.plan(&mut cache_ref.thumb_rendered, &visible, &keep);
     for index in wanted {
         // Slot `index` shows the page the pending order puts there.
@@ -6691,6 +6757,16 @@ fn keep_current_thumbnail_visible(
     };
     window.set_thumbs_scroll_y(-target as f32);
     render_visible_thumbnails(window, state, cache);
+}
+
+/// Lays the pages out again, at another zoom for instance, and stays on the
+/// page being read.
+fn relayout_at_current_page(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    // Until the view scrolls there, another page may lie where it was.
+    let current = state.borrow().current_page();
+    refresh_view(window, state, cache);
+    state.borrow_mut().set_current_page(current);
+    scroll_to_current_page(window, state, cache);
 }
 
 /// Scrolls so the current page starts at the top of the canvas (with its
@@ -6933,7 +7009,7 @@ fn deliver_link_preview(
     window: &AppWindow,
     cache: &mut ViewCache,
     generation: u64,
-    result: Result<pdf_core::RenderedPage, String>,
+    result: Result<Picture, String>,
 ) {
     if generation != cache.link_preview_serial {
         return;
@@ -6943,11 +7019,7 @@ fn deliver_link_preview(
     };
     // A failed preview is not worth a status message: the link still works.
     let Ok(page) = result else { return };
-    let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-        &page.pixels,
-        page.width,
-        page.height,
-    ));
+    let image = Image::from_rgba8(page);
     if cache.link_previews.len() >= MAX_CACHED_PREVIEWS {
         cache.link_previews.clear();
     }
@@ -7249,11 +7321,11 @@ mod tests {
 
         // Two arrive; one of an older layout and one never asked for do not.
         let generation = tracker.generation;
-        assert!(tracker.accept(generation, 5));
-        assert!(tracker.accept(generation, 4));
-        assert!(!tracker.accept(generation, 5), "an outcome is accepted once");
-        assert!(!tracker.accept(generation - 1, 6));
-        assert!(!tracker.accept(generation, 9));
+        assert!(tracker.accept(generation, 5, 1.0));
+        assert!(tracker.accept(generation, 4, 1.0));
+        assert!(!tracker.accept(generation, 5, 1.0), "an outcome is accepted once");
+        assert!(!tracker.accept(generation - 1, 6, 1.0));
+        assert!(!tracker.accept(generation, 9, 1.0));
         rendered = set(&[5, 4]);
         tracker.stale = set(&[2]);
 
@@ -7266,8 +7338,39 @@ mod tests {
         assert_eq!(wanted, [8, 9]);
         assert_eq!(rendered, set(&[5]));
         assert!(tracker.stale.is_empty());
-        assert!(!tracker.accept(generation, 3));
-        assert!(tracker.accept(generation, 6), "still wanted: it stayed in range");
+        assert!(!tracker.accept(generation, 3, 1.0));
+        assert!(tracker.accept(generation, 6, 1.0), "still wanted: it stayed in range");
+    }
+
+    #[test]
+    fn another_resolution_asks_again_and_refuses_what_was_asked_before() {
+        let mut tracker = RenderTracker::default();
+        let mut rendered = HashSet::new();
+        tracker.relayout(keys(&[0, 1]), 1.0, &mut rendered);
+        let generation = tracker.generation;
+        // Reading the first page.
+        let first = HashMap::from([(0, 4.0), (1, 2.0)]);
+        tracker.adjust(&mut rendered, &first);
+        assert_eq!(tracker.plan(&mut rendered, &(0..1), &(0..2)).0, [0, 1]);
+        assert!(tracker.accept(generation, 0, 4.0));
+        rendered.insert(0);
+
+        // Now the second, whose smaller picture has not arrived yet.
+        let second = HashMap::from([(0, 2.0), (1, 4.0)]);
+        tracker.adjust(&mut rendered, &second);
+        assert_eq!(tracker.stale, set(&[0]), "still on screen, as a stand-in");
+        assert_eq!(tracker.plan(&mut rendered, &(1..2), &(0..2)).0, [1, 0]);
+        assert!(!tracker.accept(generation, 1, 2.0), "asked before, at another scale");
+        assert!(tracker.accept(generation, 1, 4.0));
+        rendered.insert(1);
+
+        // Nothing to do while nothing changes, not even after an edit that
+        // moves the pages.
+        tracker.adjust(&mut rendered, &second);
+        assert!(tracker.stale.contains(&0) && rendered.contains(&1));
+        tracker.relayout(keys(&[1]), 1.0, &mut rendered);
+        tracker.adjust(&mut rendered, &HashMap::from([(0, 4.0)]));
+        assert_eq!(rendered, set(&[0]));
     }
 
     #[test]
@@ -7387,6 +7490,20 @@ mod tests {
         .page_size(0)
         .unwrap();
         assert!((f64::from(slot.width) - points.0 * 96.0 / 72.0).abs() <= 1.0);
+    }
+
+    #[test]
+    fn a_change_of_zoom_stays_on_the_page() {
+        let (window, _state) = open_headless("three-pages.pdf");
+        window.invoke_zoom_to_requested(200);
+        window.invoke_page_entered("2".into());
+        assert_eq!(window.get_current_page(), 2);
+        for percent in [600, 300, 400] {
+            window.invoke_zoom_to_requested(percent);
+            assert_eq!(window.get_current_page(), 2, "at {percent} %");
+        }
+        window.invoke_fit_page_requested();
+        assert_eq!(window.get_current_page(), 2);
     }
 
     #[test]

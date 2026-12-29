@@ -1,4 +1,8 @@
-//! Rasterization of a Poppler page into the engine-agnostic `RenderedPage`.
+//! Rasterization of a Poppler page into the engine-agnostic `RenderedPage`,
+//! or into a buffer of the caller.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use pdf_core::{PageRect, PdfError, RenderedPage, Rotation};
 
@@ -39,6 +43,41 @@ pub fn rasterize_region(
     scale: f64,
     rotation: Rotation,
 ) -> Result<RenderedPage, PdfError> {
+    let allocate = |width: u32, height: u32| vec![0; width as usize * height as usize * 4];
+    let (width, height, pixels) = rasterize_into(page, index, region, scale, rotation, allocate)?;
+    Ok(RenderedPage { width, height, pixels })
+}
+
+/// A buffer on loan to cairo, which owns what it draws on: it goes to `home`
+/// when cairo lets go of it.
+struct Lent<B> {
+    buffer: Option<B>,
+    home: Rc<Cell<Option<B>>>,
+}
+
+impl<B: AsMut<[u8]>> AsMut<[u8]> for Lent<B> {
+    fn as_mut(&mut self) -> &mut [u8] {
+        self.buffer.as_mut().map_or(&mut [], AsMut::as_mut)
+    }
+}
+
+impl<B> Drop for Lent<B> {
+    fn drop(&mut self) {
+        self.home.set(self.buffer.take());
+    }
+}
+
+/// Like [`rasterize_region`], into the buffer that `allocate` makes for that
+/// many pixels across and down (four bytes each). The page is drawn in that
+/// very memory: a picture of hundreds of megabytes exists once.
+pub fn rasterize_into<B: AsMut<[u8]> + 'static>(
+    page: &poppler::Page,
+    index: usize,
+    region: PageRect,
+    scale: f64,
+    rotation: Rotation,
+    allocate: impl FnOnce(u32, u32) -> B,
+) -> Result<(u32, u32, B), PdfError> {
     let render_error = |reason: String| PdfError::Render { index, reason };
 
     let (width_pt, height_pt) = rotation.apply_to_size(page.size());
@@ -59,8 +98,19 @@ pub fn rasterize_region(
         )));
     }
 
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height)
-        .map_err(|error| render_error(error.to_string()))?;
+    let stride = width
+        .checked_mul(4)
+        .filter(|stride| stride.checked_mul(height).is_some())
+        .ok_or_else(|| render_error(format!("{width}x{height} pixels are too many")))?;
+    let mut buffer = allocate(width as u32, height as u32);
+    if buffer.as_mut().len() != stride as usize * height as usize {
+        return Err(render_error("the buffer has another size".to_owned()));
+    }
+    let home = Rc::new(Cell::new(None));
+    let lent = Lent { buffer: Some(buffer), home: home.clone() };
+    let surface =
+        cairo::ImageSurface::create_for_data(lent, cairo::Format::ARgb32, width, height, stride)
+            .map_err(|error| render_error(error.to_string()))?;
 
     {
         let context = cairo::Context::new(&surface)
@@ -92,31 +142,20 @@ pub fn rasterize_region(
         }
         context.scale(scale, scale);
         page.render(&context);
-    } // drop the context: `surface.data()` requires exclusive access
-
-    surface.flush();
-    let stride = surface.stride() as usize;
-    let data = surface
-        .data()
-        .map_err(|error| render_error(error.to_string()))?;
-
-    // ARGB32 is one native-endian u32 per pixel (0xAARRGGBB); rows may be
-    // padded to `stride` bytes. Repack into tight row-major RGBA8.
-    let (width_px, height_px) = (width as usize, height as usize);
-    let mut pixels = Vec::with_capacity(width_px * height_px * 4);
-    for row in data.chunks_exact(stride).take(height_px) {
-        for pixel in row.chunks_exact(4).take(width_px) {
-            let argb = u32::from_ne_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
-            pixels.push((argb >> 16) as u8); // R
-            pixels.push((argb >> 8) as u8); // G
-            pixels.push(argb as u8); // B
-            pixels.push((argb >> 24) as u8); // A (always 255, see above)
-        }
     }
 
-    Ok(RenderedPage {
-        width: width as u32,
-        height: height as u32,
-        pixels,
-    })
+    surface.flush();
+    drop(surface); // the last one to hold the buffer
+    let mut buffer = home
+        .take()
+        .ok_or_else(|| render_error("the picture is still in use".to_owned()))?;
+
+    // ARGB32 is one native-endian u32 per pixel (0xAARRGGBB); make it RGBA8
+    // in place. Alpha is always 255, see above.
+    for pixel in buffer.as_mut().chunks_exact_mut(4) {
+        let argb = u32::from_ne_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+        pixel.copy_from_slice(&argb.rotate_left(8).to_be_bytes());
+    }
+
+    Ok((width as u32, height as u32, buffer))
 }

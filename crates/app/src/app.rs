@@ -398,6 +398,20 @@ impl PageLayout {
         start..end
     }
 
+    /// The page with the largest part in the viewport `[top, top +
+    /// viewport_height)`, the first one if several are equal.
+    pub fn most_visible(&self, top: f64, viewport_height: f64) -> usize {
+        let mut best = (self.page_at(top), 0.0);
+        for index in self.visible_range(top, viewport_height) {
+            let page = &self.placements[index];
+            let shown = (page.y + page.height).min(top + viewport_height) - page.y.max(top);
+            if shown * page.width > best.1 {
+                best = (index, shown * page.width);
+            }
+        }
+        best.0
+    }
+
     /// The page containing (or nearest below) vertical position `y` — used to
     /// derive "current page" from the viewport center. Clamped to valid pages.
     pub fn page_at(&self, y: f64) -> usize {
@@ -432,19 +446,33 @@ impl PageLayout {
 /// Fixed thumbnail width of an organizer grid cell, in logical pixels.
 pub const ORGANIZER_CELL_WIDTH: f64 = 180.0;
 
-/// The most pixels a page is rasterized to for the sake of a dense screen:
-/// 32 million, some 128 MB. Every page near the viewport takes that much.
+/// The most pixels a page is rasterized to for the sake of a dense screen,
+/// and all that the pages around the one being read get: 32 million, 128 MB.
 pub const MAX_PAGE_PIXELS: f64 = 32.0e6;
 
-/// The scale (pixels per point) to rasterize a page of `size` points at when
-/// it is shown at `scale` on a screen with `pixel_ratio` pixels per logical
-/// one: one pixel of the picture for each of the screen, unless that takes
-/// more than [`MAX_PAGE_PIXELS`]. Then less, but never less than one per
-/// logical pixel.
+/// The most pixels any page is rasterized to: 128 million, 512 MB. A larger
+/// page is stretched.
+pub const MAX_RASTER_PIXELS: f64 = 128.0e6;
+
+/// The scale at which a page of `size` points takes `pixels` pixels.
+fn scale_for_pixels(size: (f64, f64), pixels: f64) -> f64 {
+    (pixels / (size.0 * size.1).max(1.0)).sqrt()
+}
+
+/// The scale (pixels per point) to rasterize the page being read at: `size`
+/// points, shown at `scale` on a screen with `pixel_ratio` pixels per logical
+/// one. One pixel of the picture for each of the screen, unless that takes
+/// more than [`MAX_PAGE_PIXELS`]; then less, down to one per logical pixel,
+/// and in any case within [`MAX_RASTER_PIXELS`].
 pub fn raster_scale(size: (f64, f64), scale: f64, pixel_ratio: f64) -> f64 {
-    let sharp = scale * pixel_ratio;
-    let capped = (MAX_PAGE_PIXELS / (size.0 * size.1).max(1.0)).sqrt();
-    sharp.min(capped.max(scale))
+    let capped = scale_for_pixels(size, MAX_PAGE_PIXELS).max(scale);
+    (scale * pixel_ratio).min(capped).min(scale_for_pixels(size, MAX_RASTER_PIXELS))
+}
+
+/// Like [`raster_scale`], for the pages around the one being read: never more
+/// than [`MAX_PAGE_PIXELS`].
+pub fn nearby_raster_scale(size: (f64, f64), scale: f64, pixel_ratio: f64) -> f64 {
+    raster_scale(size, scale, pixel_ratio).min(scale_for_pixels(size, MAX_PAGE_PIXELS))
 }
 
 /// The scale at which a page `page_width` points wide is exactly `width`
@@ -701,6 +729,8 @@ pub struct AppState {
     zoom: ZoomMode,
     /// Single pages or book-style spreads; kept across documents too.
     spread: SpreadMode,
+    /// The longest side, in logical pixels, that a page can be shown at.
+    longest_side: Option<f64>,
     /// What a canvas drag does; kept across documents like the modes above.
     tool: Tool,
     /// Non-destructive per-page view rotation in quarter turns, indexed by
@@ -2536,7 +2566,15 @@ impl AppState {
                 (viewport_width / fit_width).min(viewport_height / fit_height)
             }
         };
-        Ok(Some(scale.clamp(MIN_ZOOM, MAX_ZOOM)))
+        let side = document.page_sizes.iter().map(|size| size.0.max(size.1)).fold(1.0, f64::max);
+        let most = self.longest_side.map_or(MAX_ZOOM, |longest| longest / side);
+        Ok(Some(scale.min(most).clamp(MIN_ZOOM, MAX_ZOOM)))
+    }
+
+    /// Sets the longest side, in logical pixels, that the window can draw a
+    /// page at. The zoom stops there.
+    pub fn set_longest_side(&mut self, longest_side: f64) {
+        self.longest_side = Some(longest_side);
     }
 }
 
@@ -3007,9 +3045,17 @@ mod tests {
 
     #[test]
     fn degenerate_viewport_clamps_to_min_zoom() {
-        let state = state_with_minimal();
+        let mut state = state_with_minimal();
         let scale = state.effective_scale((0.0, 0.0)).unwrap().unwrap();
         assert!((scale - MIN_ZOOM).abs() < 1e-9);
+
+        // What the window can draw is a limit too, whatever the zoom.
+        state.set_longest_side(500.0);
+        state.set_zoom_mode(ZoomMode::Manual(3.0));
+        let scale = state.effective_scale((400.0, 100.0)).unwrap().unwrap();
+        let sizes = &state.document().unwrap().page_sizes;
+        let side = sizes.iter().map(|size| size.0.max(size.1)).fold(0.0, f64::max);
+        assert!((scale * side - 500.0).abs() < 1e-9);
     }
 
     #[test]
@@ -4873,13 +4919,35 @@ mod tests {
         // 612x792 at 8 x 2 would take 124 million pixels.
         let limited = raster_scale(letter, 8.0, 2.0);
         assert!((limited * limited * 612.0 * 792.0 - MAX_PAGE_PIXELS).abs() < 1.0);
-        // A large plan is past the limit without any help from the screen:
-        // it keeps the resolution it had.
+        // A large plan is past that limit without any help from the screen:
+        // it keeps one pixel per logical one, up to the limit for any page.
         let a0 = (2384.0, 3370.0);
-        assert_eq!(raster_scale(a0, 4.0, 1.25), 4.0);
-        assert_eq!(raster_scale(a0, 4.0, 1.0), 4.0);
+        let pixels = |scale: f64| scale * scale * a0.0 * a0.1;
+        assert_eq!(raster_scale(a0, 3.0, 1.25), 3.0);
+        for (scale, pixel_ratio) in [(4.0, 1.0), (4.0, 1.25), (MAX_ZOOM, 1.0), (MAX_ZOOM, 2.0)] {
+            let capped = raster_scale(a0, scale, pixel_ratio);
+            assert!((pixels(capped) - MAX_RASTER_PIXELS).abs() < 1.0);
+        }
         // A screen with fewer pixels than logical ones asks for fewer.
         assert_eq!(raster_scale(a0, 4.0, 0.5), 2.0);
+
+        // The pages around it make do with the lower limit, and ordinary
+        // pages look the same wherever they are.
+        assert!((pixels(nearby_raster_scale(a0, 3.0, 1.25)) - MAX_PAGE_PIXELS).abs() < 1.0);
+        assert_eq!(nearby_raster_scale(a0, 1.0, 1.25), 1.25);
+        assert_eq!(nearby_raster_scale(letter, 4.0, 1.5), raster_scale(letter, 4.0, 1.5));
+    }
+
+    #[test]
+    fn the_most_visible_page_is_the_one_with_the_largest_part_on_screen() {
+        let layout = PageLayout::compute(&[(100.0, 200.0); 3], 1.0, 10.0, SpreadMode::Single, 1.0);
+        let second = layout.offset_of(1);
+        assert_eq!(layout.most_visible(0.0, 150.0), 0);
+        assert_eq!(layout.most_visible(second - 100.0, 150.0), 0, "90 of the first, 50 of the second");
+        assert_eq!(layout.most_visible(second - 40.0, 150.0), 1);
+        assert_eq!(layout.most_visible(layout.total_height() - 50.0, 150.0), 2);
+        // Between two pages, with neither in view.
+        assert_eq!(layout.most_visible(second - 5.0, 1.0), 1);
     }
 
     #[test]

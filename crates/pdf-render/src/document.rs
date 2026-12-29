@@ -62,6 +62,31 @@ fn prepare_colour_profiles(document: &poppler::Document) {
     });
 }
 
+impl PopplerDocument {
+    /// Like `render_page`, or `render_region` when there is a `region`, but
+    /// drawn straight into the buffer that `allocate` makes for that many
+    /// pixels across and down (RGBA8, no padding).
+    pub fn render_into<B: AsMut<[u8]> + 'static>(
+        &self,
+        index: usize,
+        region: Option<PageRect>,
+        scale: f64,
+        rotation: Rotation,
+        allocate: impl FnOnce(u32, u32) -> B,
+    ) -> Result<B, PdfError> {
+        let page = i32::try_from(index)
+            .ok()
+            .and_then(|i| self.inner.page(i))
+            .ok_or(PdfError::PageOutOfBounds(index))?;
+        let region = region.unwrap_or_else(|| {
+            let (width, height) = rotation.apply_to_size(page.size());
+            PageRect { x: 0.0, y: 0.0, width, height }
+        });
+        renderer::rasterize_into(&page, index, region, scale, rotation, allocate)
+            .map(|(_, _, buffer)| buffer)
+    }
+}
+
 impl PdfDocument for PopplerDocument {
     fn page_count(&self) -> usize {
         // Poppler reports a signed count; a valid document never yields < 0.
