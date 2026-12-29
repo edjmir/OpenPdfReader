@@ -98,6 +98,17 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   previous query, so typing replaces it.
 
 ### Fixed
+- Protected copies left out filled forms, replaced text and replaced images that
+  were not saved yet; merged ones, filled forms; extracted pages and exported
+  pictures, every change. All of them, and printing, now show the document as it is
+  on screen, a text box still being typed included.
+- When a change cannot be written, no copy is made, and the message says which one
+  and what to do. It used to be left out in silence.
+- Filled fields, underlines and strikethroughs could be missing on paper, or in
+  programs that do not draw them by themselves.
+- Closing the window while typing a text box asks before losing it.
+- Protecting or extracting refuses to replace the open document with the copy.
+- The expiry date of a certificate is in local time, like that of the signature.
 - Redo looked available while typing a text box with nothing to bring back.
 - Highlights no longer fade the text under them before saving.
 - Changing the zoom could land on another page.
