@@ -12,7 +12,7 @@ import { ToolRail } from "tool_rail.slint";
 import { OptionsBar } from "options_bar.slint";
 import { SearchBar } from "search_bar.slint";
 import { Notice, TaskStrip } from "notices.slint";
-import { AboutDialog, OcrLanguage, PreferencesDialog, PropertiesDialog, ShortcutsDialog } from "dialogs.slint";
+import { MovePagesDialog, AboutDialog, OcrLanguage, PreferencesDialog, PropertiesDialog, ShortcutsDialog } from "dialogs.slint";
 import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, PagePatch, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, FormWidget } from "canvas.slint";
 import { Sidebar, OutlineRow } from "sidebar.slint";
 import { OrganizerGrid, GridCell } from "organizer.slint";
@@ -40,6 +40,23 @@ export component AppWindow inherits Window {
     // A command the notice offers, by its id in `run`, and its button.
     property <string> notice-command;
     property <string> notice-action;
+    // Changes with every edit; another one takes the offer to undo away.
+    in property <int> edit-serial;
+    property <int> notice-serial;
+    changed edit-serial => {
+        if (root.notice-command == "undo" && root.edit-serial != root.notice-serial) {
+            root.show-notice("");
+        }
+    }
+    public function pages-deleted(count: int) {
+        root.offer-undo(@tr("{n} page deleted" | "{n} pages deleted" % count));
+    }
+    public function pages-reset() {
+        root.offer-undo(@tr("Page order and pages restored"));
+    }
+    public function refuse-deleting-all() {
+        root.show-notice(@tr("A document must keep at least one page."));
+    }
     public function show-notice(text: string) {
         root.notice-command = "";
         root.notice-action = "";
@@ -49,6 +66,7 @@ export component AppWindow inherits Window {
     public function offer-undo(text: string) {
         root.notice-command = "undo";
         root.notice-action = @tr("Undo");
+        root.notice-serial = root.edit-serial;
         root.start-notice(text);
     }
     function start-notice(text: string) {
@@ -274,6 +292,26 @@ export component AppWindow inherits Window {
     in property <int> organizer-selection-count;
     // Grid scroll position; lives here so it survives leaving the mode.
     in-out property <length> grid-scroll-y;
+    // Whether the page being dragged takes the selection with it.
+    in property <bool> grid-selection-dragged;
+    // The page with the keyboard; -1 until the keyboard is used.
+    in-out property <int> grid-cursor: -1;
+    // Where its menu opens.
+    property <length> grid-menu-x;
+    property <length> grid-menu-y;
+    // Where the selection starts, from 1; 0 without one.
+    in property <int> grid-first-selected;
+    // How large the pages are: 0 small, 1 medium, 2 large.
+    in-out property <int> grid-page-size: 1;
+    callback grid-page-size-changed();
+    callback grid-page-size-chosen();
+    function choose-page-size(size: int) {
+        if (size >= 0 && size <= 2 && size != root.grid-page-size) {
+            root.grid-page-size = size;
+            root.grid-page-size-changed();
+            root.grid-page-size-chosen();
+        }
+    }
     // The side panel: tab (0 = pages, 1 = contents, 2 = bookmarks), whether
     // it is shown, and its width. Rust remembers them between sessions.
     in-out property <int> sidebar-tab <=> sidebar.active-tab;
@@ -465,6 +503,17 @@ export component AppWindow inherits Window {
     callback organizer-delete-requested();
     callback organizer-extract-requested();
     callback organizer-select-all-requested();
+    callback organizer-clear-requested();
+    // The page, from 1, where the selection is to start.
+    callback organizer-move-to-requested(int);
+    // The keys in the grid: 0 left, 1 right, 2 up, 3 down, 4 first, 5 last,
+    // 6 and 7 a screen up and down; true to extend the selection.
+    callback grid-step(int, bool);
+    callback grid-toggle();
+    callback grid-open();
+    // Selects what a context menu is about: that page, or -1 for the one with
+    // the keyboard.
+    callback grid-context(int);
     // Fired after `dual-mode` flips; Rust relayouts accordingly.
     callback spread-toggle-requested();
     // Rotate the whole view a quarter turn (toolbar ⟲/⟳, Ctrl+←/→).
@@ -499,7 +548,8 @@ export component AppWindow inherits Window {
     callback encrypt-requested();
     callback encrypt-submitted();
     callback encrypt-cancelled();
-    // 0 none, 1 properties, 2 keyboard shortcuts, 3 about, 4 preferences.
+    // 0 none, 1 properties, 2 keyboard shortcuts, 3 about, 4 preferences,
+    // 6 move pages.
     in-out property <int> info-dialog: 0;
     in property <string> properties-folder;
     in property <string> properties-size;
@@ -627,9 +677,10 @@ export component AppWindow inherits Window {
     property <bool> tool-keys: root.document-keys && !root.presentation
         && !root.organizer && !root.font-picker-open;
     notice-timer := Timer {
-        interval: 6s;
+        // Longer when there is something to press.
+        interval: root.notice-action != "" ? 12s : 6s;
         running: false;
-        triggered => { self.running = false; root.notice = ""; }
+        triggered => { self.running = false; root.show-notice(""); }
     }
     back-timer := Timer {
         interval: 15s;
@@ -755,7 +806,7 @@ export component AppWindow inherits Window {
             { id: "extract", title: "Extract as PDF…", disabled: !root.menu-ready || !root.pages-at-hand },
             { id: "delete-page", title: root.organizer ? "Delete selected pages" : "Delete page", disabled: !root.menu-ready || !root.pages-at-hand },
             { },
-            { id: "reset-pages", title: "Reset page order and pages", disabled: !root.menu-ready || !root.reordered },
+            { id: "reset-pages", title: @tr("Reset page order and pages…"), disabled: !root.menu-ready || !root.reordered },
         ] },
         { title: "Tools", letter: @keys(Alt + "t"), submenu: 2, rows: [
             // Single letters: they switch off wherever no tool can be used.
@@ -796,7 +847,8 @@ export component AppWindow inherits Window {
         ],
     ];
     // The lists that open in place: 0 zoom, 1 selected text, 2 an annotation,
-    // 3 the page, 4 a thumbnail, 5 the colours in the options bar.
+    // 3 the page, 4 a thumbnail, 5 the colours in the options bar, 6 the
+    // selected pages while organizing, 7 their size, 8 the search options.
     property <int> list: 0;
     property <bool> list-by-key: false;
     property <[[MenuRow]]> lists: [
@@ -861,13 +913,54 @@ export component AppWindow inherits Window {
             { id: "color-5", title: root.list-palette[5].name, kind: 2, checked: root.list-color == 5,
                 swatch: root.list-palette[5].color, has-swatch: true },
         ],
+        [
+            { id: "rotate-left", title: @tr("Rotate left"), shortcut-text: "Ctrl+←" },
+            { id: "rotate-right", title: @tr("Rotate right"), shortcut-text: "Ctrl+→" },
+            { },
+            { id: "move-pages", title: @tr("Move to…"), disabled: root.all-selected },
+            { id: "extract", title: @tr("Extract as PDF…") },
+            { id: "delete-page", title: @tr("Delete selected pages"), shortcut-text: "Delete", disabled: root.all-selected },
+            { },
+            { id: "open-page", title: @tr("Open this page"), shortcut-text: "Enter", disabled: root.organizer-selection-count != 1 },
+            { id: "select-all-pages", title: @tr("Select all pages"), shortcut-text: "Ctrl+A", disabled: root.all-selected },
+        ],
+        [
+            { id: "pages-small", title: @tr("Small"), kind: 2, checked: root.grid-page-size == 0 },
+            { id: "pages-medium", title: @tr("Medium"), kind: 2, checked: root.grid-page-size == 1 },
+            { id: "pages-large", title: @tr("Large"), kind: 2, checked: root.grid-page-size == 2 },
+        ],
+        [
+            { id: "search-case", title: @tr("Match case"), kind: 1, checked: root.search-match-case },
+            { id: "search-words", title: @tr("Whole words"), kind: 1, checked: root.search-whole-words },
+            { id: "search-accents", title: @tr("Ignore accents"), kind: 1, checked: root.search-ignore-accents },
+        ],
     ];
+    property <bool> all-selected: root.organizer-selection-count == root.page-count;
     property <[PaletteColor]> list-palette: options-bar.list-palette;
     property <int> list-color: options-bar.list-color;
     function show-list(which: int, name: string, x: length, y: length, by-key: bool) {
         root.list = which;
         root.list-by-key = by-key;
-        app-menu.show-list(name, x, y, by-key ? 0 : -1);
+        app-menu.show-list(name, x, y, !by-key ? -1 : 0);
+    }
+    // The keys over the pages while organizing.
+    function grid-key(event: KeyEvent) -> EventResult {
+        if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+            return reject;
+        }
+        if (event.text == Key.LeftArrow) { root.grid-step(0, event.modifiers.shift); return accept; }
+        if (event.text == Key.RightArrow) { root.grid-step(1, event.modifiers.shift); return accept; }
+        if (event.text == Key.UpArrow) { root.grid-step(2, event.modifiers.shift); return accept; }
+        if (event.text == Key.DownArrow) { root.grid-step(3, event.modifiers.shift); return accept; }
+        if (event.text == Key.Home) { root.grid-step(4, event.modifiers.shift); return accept; }
+        if (event.text == Key.End) { root.grid-step(5, event.modifiers.shift); return accept; }
+        if (event.text == Key.PageUp) { root.grid-step(6, event.modifiers.shift); return accept; }
+        if (event.text == Key.PageDown) { root.grid-step(7, event.modifiers.shift); return accept; }
+        if (event.text == " ") { root.grid-toggle(); return accept; }
+        if (event.text == Key.Return) { root.grid-open(); return accept; }
+        if (event.text == "+" || event.text == "=") { root.choose-page-size(root.grid-page-size + 1); return accept; }
+        if (event.text == "-") { root.choose-page-size(root.grid-page-size - 1); return accept; }
+        return reject;
     }
     // Bold / italic / underline. Not menu entries: they belong to the text
     // controls, wherever the keyboard is while those are shown.
@@ -950,6 +1043,15 @@ export component AppWindow inherits Window {
         else if (id == "zoom-200") { root.zoom-to-requested(200); }
         else if (id == "zoom-400") { root.zoom-to-requested(400); }
         else if (id == "zoom-600") { root.zoom-to-requested(600); }
+        else if (id == "search-case") { search-bar.toggle-option(0); }
+        else if (id == "search-words") { search-bar.toggle-option(1); }
+        else if (id == "search-accents") { search-bar.toggle-option(2); }
+        else if (id == "clear-pages") { root.organizer-clear-requested(); }
+        else if (id == "move-pages") { if (root.organizer-selection-count > 0 && !root.all-selected) { root.info-dialog = 6; } }
+        else if (id == "open-page") { root.grid-cell-activated(root.grid-first-selected - 1); }
+        else if (id == "pages-small") { root.choose-page-size(0); }
+        else if (id == "pages-medium") { root.choose-page-size(1); }
+        else if (id == "pages-large") { root.choose-page-size(2); }
         else if (id == "select-all-pages") { root.organizer-select-all-requested(); }
         else if (id == "find-next") { root.search-next-requested(); }
         else if (id == "find-previous") { root.search-previous-requested(); }
@@ -998,12 +1100,20 @@ export component AppWindow inherits Window {
     function return-focus() {
         if (root.textbox-editing) {
             canvas.focus-typing();
+        } else if (root.search-open && root.list-by-key && root.list == 8) {
+            root.list-by-key = false;
+            search-bar.focus-options();
         } else if (root.search-had-focus && root.search-open) {
+            root.list-by-key = false;
             search-bar.take-focus();
         } else if (root.list-by-key) {
             root.list-by-key = false;
             if (root.list == 5) {
                 options-bar.color-focus-request += 1;
+            } else if (root.list == 7) {
+                options-bar.size-focus-request += 1;
+            } else if (root.list != 0) {
+                key-handler.focus();
             } else {
                 main-bar.focus-zoom();
             }
@@ -1159,6 +1269,9 @@ export component AppWindow inherits Window {
                 return root.style-key(event);
             }
             root.leave-text();
+            if (root.organizer && root.grid-key(event) == EventResult.accept) {
+                return accept;
+            }
             if (!event.modifiers.control && !event.modifiers.alt
                     && !event.modifiers.meta && !event.modifiers.shift
                     && root.letter-key(event.text.to-lowercase())) {
@@ -1480,6 +1593,15 @@ export component AppWindow inherits Window {
                     content-width: root.grid-content-width;
                     content-height: root.grid-content-height;
                     dragged-cell: root.dragged-grid-cell;
+                    selection-dragged: root.grid-selection-dragged;
+                    cursor: root.grid-cursor;
+                    changed cursor-x => { root.grid-menu-x = self.cursor-x; }
+                    changed cursor-y => { root.grid-menu-y = self.cursor-y; }
+                    cleared => { root.organizer-clear-requested(); }
+                    context-requested(i, x, y) => {
+                        root.grid-context(i);
+                        root.show-list(6, @tr("Pages"), x, y, false);
+                    }
                     drop-x: root.grid-drop-x;
                     drop-y: root.grid-drop-y;
                     drop-height: root.grid-drop-height;
@@ -1538,6 +1660,10 @@ export component AppWindow inherits Window {
                     active-stamp-image: root.active-stamp-image;
                     stamp-resize-clicked(steps) => { root.stamp-resize-requested(steps); }
                     selected-pages: root.organizer-selection-count;
+                    page-count: root.page-count;
+                    size-list-requested(x, y, by-key) => {
+                        root.show-list(7, @tr("Page size"), x, y, by-key);
+                    }
                     reordered: root.reordered;
                     command(id) => { root.run(id); }
                 }
@@ -1556,6 +1682,9 @@ export component AppWindow inherits Window {
                     whole-words <=> root.search-whole-words;
                     ignore-accents <=> root.search-ignore-accents;
                     submitted(text) => { root.search-submitted(text); }
+                    options-requested(x, y, by-key) => {
+                        root.show-list(8, @tr("Search options"), x, y, by-key);
+                    }
                     options-changed => { root.search-options-changed(); }
                     cleared => { root.search-cleared(); }
                     previous => { root.search-previous-requested(); }
@@ -1996,6 +2125,13 @@ export component AppWindow inherits Window {
         if root.info-dialog == 3: AboutDialog {
             version: root.app-version;
             closed => { root.close-info(); }
+        }
+        if root.info-dialog == 6: MovePagesDialog {
+            count: root.organizer-selection-count;
+            pages: root.page-count;
+            first: root.grid-first-selected;
+            closed => { root.close-info(); }
+            chosen(first) => { root.close-info(); root.organizer-move-to-requested(first); }
         }
         if root.info-dialog == 4: PreferencesDialog {
             theme: root.theme;

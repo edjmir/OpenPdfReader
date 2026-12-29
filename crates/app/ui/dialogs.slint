@@ -4,7 +4,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CheckBox, Dialog, DialogText, PushButton, RadioRow, ScrollBar } from "controls.slint";
+import { CheckBox, Dialog, DialogText, Field, PushButton, RadioRow, ScrollBar } from "controls.slint";
 import { MenuTitle } from "menu.slint";
 
 // One installed Tesseract language pack and whether it is selected.
@@ -213,5 +213,66 @@ export component PreferencesDialog inherits Dialog {
             }
         }
         CloseRow { clicked => { root.closed(); } }
+    }
+}
+
+// Where the selected pages go, by number: the same as dragging them.
+export component MovePagesDialog inherits Dialog {
+    in property <int> count;
+    in property <int> pages;
+    // Where they start now.
+    in property <int> first;
+    callback closed();
+    callback chosen(int);
+
+    // The last place where all of them fit.
+    property <int> last: root.pages - root.count + 1;
+    property <bool> valid: field.text.is-float() && field.text.to-float() == round(field.text.to-float())
+        && field.text.to-float() >= 1 && field.text.to-float() <= root.last;
+    property <bool> tried: false;
+
+    function try() {
+        if (root.valid) {
+            root.chosen(field.text.to-float());
+        } else {
+            root.tried = true;
+            field.take-focus();
+            field.select-all();
+        }
+    }
+
+    icon: Icons.move-horizontal;
+    title: @tr("Move {n} page" | "Move {n} pages" % root.count);
+
+    VerticalLayout {
+        spacing: 12px;
+        DialogText {
+            text: root.count == 1 ? @tr("New position, from 1 to {}:", root.last)
+                : @tr("New position of the first one, from 1 to {}. The others follow it.", root.last);
+        }
+        field := Field {
+            label: @tr("New position");
+            text: root.first;
+            init => { self.take-focus(); self.select-all(); }
+            edited => { root.tried = false; }
+            accepted => { root.try(); }
+        }
+        if root.tried: DialogText {
+            text: @tr("Type a whole number from 1 to {}.", root.last);
+            tone: 2;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            PushButton {
+                text: @tr("Cancel");
+                clicked => { root.closed(); }
+            }
+            PushButton {
+                text: @tr("Move");
+                primary: true;
+                clicked => { root.try(); }
+            }
+        }
     }
 }

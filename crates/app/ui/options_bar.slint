@@ -73,7 +73,13 @@ export component OptionsBar inherits Rectangle {
     callback stamp-resize-clicked(int);
 
     in property <int> selected-pages;
+    in property <int> page-count;
     in property <bool> reordered;
+    // While organizing, there is room for the names of the rotations.
+    property <bool> spacious: root.width >= 1240px;
+    // Asks for the list of sizes, as `color-list-requested`.
+    callback size-list-requested(length, length, bool);
+    in property <int> size-focus-request;
 
     // The id of a menu entry, see `AppWindow.run`.
     callback command(string);
@@ -360,14 +366,14 @@ export component OptionsBar inherits Rectangle {
 
         // Pages, while organizing.
         if root.organizer && root.selected-pages == 0: Text {
-            text: "Select pages to rotate, extract or delete them";
+            text: @tr("Select pages to rotate, move, extract or delete them");
             color: Theme.text;
             font-size: Theme.text-size;
             vertical-alignment: center;
             horizontal-stretch: 0;
         }
         if root.organizer && root.selected-pages > 0: Text {
-            text: root.selected-pages == 1 ? "1 page selected" : root.selected-pages + " pages selected";
+            text: @tr("{n} page selected" | "{n} pages selected" % root.selected-pages);
             color: Theme.text;
             font-size: Theme.text-size;
             font-weight: Theme.strong;
@@ -375,32 +381,45 @@ export component OptionsBar inherits Rectangle {
             horizontal-stretch: 0;
         }
         if root.organizer: ToolButton {
-            text: "Select all";
-            tip: "Select all pages (Ctrl+A)";
+            text: @tr("Select all");
+            tip: @tr("Select all pages (Ctrl+A)");
+            enabled: root.selected-pages < root.page-count;
             clicked => { root.command("select-all-pages"); }
+        }
+        if root.organizer && root.selected-pages > 0: ToolButton {
+            text: @tr("Clear selection");
+            clicked => { root.command("clear-pages"); }
         }
         if root.organizer && root.selected-pages > 0: Divider {}
         if root.organizer && root.selected-pages > 0: ToolButton {
             icon: Icons.rotate-ccw;
-            text: root.roomy ? "Rotate left" : "";
-            tip: "Rotate left (Ctrl+←)";
+            text: root.spacious ? @tr("Rotate left") : "";
+            tip: @tr("Rotate left (Ctrl+←)");
             clicked => { root.command("rotate-left"); }
         }
         if root.organizer && root.selected-pages > 0: ToolButton {
             icon: Icons.rotate-cw;
-            text: root.roomy ? "Rotate right" : "";
-            tip: "Rotate right (Ctrl+→)";
+            text: root.spacious ? @tr("Rotate right") : "";
+            tip: @tr("Rotate right (Ctrl+→)");
             clicked => { root.command("rotate-right"); }
         }
         if root.organizer && root.selected-pages > 0: ToolButton {
+            icon: Icons.move-horizontal;
+            text: @tr("Move to…");
+            enabled: root.selected-pages < root.page-count;
+            clicked => { root.command("move-pages"); }
+        }
+        if root.organizer && root.selected-pages > 0: ToolButton {
             icon: Icons.file-output;
-            text: "Extract…";
+            text: @tr("Extract…");
             clicked => { root.command("extract"); }
         }
         if root.organizer && root.selected-pages > 0: ToolButton {
             icon: Icons.trash-2;
-            text: "Delete";
-            tip: "Delete the selected pages (Delete)";
+            text: @tr("Delete");
+            tip: root.selected-pages < root.page-count ? @tr("Delete the selected pages (Delete)")
+                : @tr("A document must keep at least one page");
+            enabled: root.selected-pages < root.page-count;
             clicked => { root.command("delete-page"); }
         }
 
@@ -420,9 +439,20 @@ export component OptionsBar inherits Rectangle {
             clicked => { root.command("delete-annotation"); }
         }
         if root.organizer: ToolButton {
+            property <int> request: root.size-focus-request;
+            changed request => { self.focus(); }
+            icon: Icons.layout-grid;
+            tip: @tr("Page size");
+            opens-list: true;
+            clicked => {
+                root.size-list-requested(self.absolute-position.x,
+                    self.absolute-position.y + self.height + 4px, self.has-focus);
+            }
+        }
+        if root.organizer: ToolButton {
             icon: Icons.list-restart;
-            text: root.roomy || root.selected-pages == 0 ? "Reset page order and pages" : "";
-            tip: "Reset page order and pages";
+            text: root.width >= 1480px || root.selected-pages == 0 ? @tr("Reset page order and pages…") : "";
+            tip: @tr("Reset page order and pages…");
             enabled: root.reordered;
             clicked => { root.command("reset-pages"); }
         }

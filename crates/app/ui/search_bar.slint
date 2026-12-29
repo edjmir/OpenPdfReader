@@ -2,7 +2,7 @@
 
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CheckBox, Field, PopupFrame, ToolButton } from "controls.slint";
+import { Field, ToolButton } from "controls.slint";
 
 export component SearchBar inherits Rectangle {
     // The match in use, from 1; 0 without results.
@@ -27,6 +27,9 @@ export component SearchBar inherits Rectangle {
 
     callback submitted(string);
     callback options-changed();
+    // Asks for the list of options, at that place of the window. True when
+    // the keyboard asked.
+    callback options-requested(length, length, bool);
     callback cleared();
     callback previous();
     callback next();
@@ -52,6 +55,18 @@ export component SearchBar inherits Rectangle {
     function run() {
         root.submitted-query = input.text;
         root.submitted(input.text);
+    }
+    public function focus-options() { options-button.focus(); }
+    // 0 match case, 1 whole words, 2 ignore accents.
+    public function toggle-option(which: int) {
+        if (which == 0) {
+            root.match-case = !root.match-case;
+        } else if (which == 1) {
+            root.whole-words = !root.whole-words;
+        } else {
+            root.ignore-accents = !root.ignore-accents;
+        }
+        root.option-toggled();
     }
     // A changed option means other matches: search again right away.
     function option-toggled() {
@@ -129,43 +144,15 @@ export component SearchBar inherits Rectangle {
             enabled: root.active;
             clicked => { root.next(); }
         }
-        Rectangle {
-            width: options-button.preferred-width;
-            horizontal-stretch: 0;
-            options-button := ToolButton {
-                width: parent.width;
-                icon: Icons.case-sensitive;
-                tip: @tr("Search options");
-                opens-list: true;
-                toggle: true;
-                active: root.match-case || root.whole-words || root.ignore-accents;
-                clicked => { options.show(); }
-            }
-            options := PopupWindow {
-                x: 0;
-                y: parent.height + 4px;
-                close-policy: PopupClosePolicy.close-on-click-outside;
-                PopupFrame {
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 8px;
-                        CheckBox {
-                            text: @tr("Match case");
-                            checked <=> root.match-case;
-                            toggled => { root.option-toggled(); }
-                        }
-                        CheckBox {
-                            text: @tr("Whole words");
-                            checked <=> root.whole-words;
-                            toggled => { root.option-toggled(); }
-                        }
-                        CheckBox {
-                            text: @tr("Ignore accents");
-                            checked <=> root.ignore-accents;
-                            toggled => { root.option-toggled(); }
-                        }
-                    }
-                }
+        options-button := ToolButton {
+            icon: Icons.case-sensitive;
+            tip: @tr("Search options");
+            opens-list: true;
+            toggle: true;
+            active: root.match-case || root.whole-words || root.ignore-accents;
+            clicked => {
+                root.options-requested(self.absolute-position.x,
+                    self.absolute-position.y + self.height + 4px, self.has-focus);
             }
         }
         ToolButton {

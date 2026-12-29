@@ -1,4 +1,5 @@
-//! Persisted look of the interface: the theme and the side panel.
+//! Persisted look of the interface: the theme, the side panel and the size of
+//! the pages in the organizer.
 //!
 //! Same storage policies as `search_settings.rs`: `<key>\t<value>` lines in a
 //! plain text file, written atomically (temp + rename); a failed write never
@@ -12,6 +13,7 @@ const THEME_KEY: &str = "theme";
 const PANEL_KEY: &str = "side-panel";
 const PANEL_WIDTH_KEY: &str = "side-panel-width";
 const PANEL_TAB_KEY: &str = "side-panel-tab";
+const PAGE_SIZE_KEY: &str = "organizer-pages";
 
 /// Narrowest and widest side panel, in logical pixels.
 const PANEL_WIDTHS: std::ops::RangeInclusive<u32> = 180..=400;
@@ -30,6 +32,36 @@ pub struct SidePanel {
 impl Default for SidePanel {
     fn default() -> Self {
         Self { shown: true, width: 240, tab: 0 }
+    }
+}
+
+/// How large the organizer shows the pages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PageSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl PageSize {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+
+    /// Width of a page in the grid, in logical pixels.
+    pub fn width(self) -> f64 {
+        match self {
+            Self::Small => 120.0,
+            Self::Medium => 180.0,
+            Self::Large => 280.0,
+        }
     }
 }
 
@@ -60,6 +92,7 @@ impl ThemeChoice {
 pub struct InterfaceSettings {
     theme: ThemeChoice,
     panel: SidePanel,
+    page_size: PageSize,
     /// `None` (tests): in-memory only.
     storage: Option<PathBuf>,
 }
@@ -98,6 +131,11 @@ impl InterfaceSettings {
                         settings.panel.tab = tab;
                     }
                 }
+                PAGE_SIZE_KEY => {
+                    if let Some(size) = PageSize::ALL.into_iter().find(|size| size.name() == value) {
+                        settings.page_size = size;
+                    }
+                }
                 _ => {}
             }
         }
@@ -130,6 +168,19 @@ impl InterfaceSettings {
         self.save()
     }
 
+    pub fn page_size(&self) -> PageSize {
+        self.page_size
+    }
+
+    /// Changes how large the organizer shows the pages, and persists it.
+    pub fn set_page_size(&mut self, size: PageSize) -> io::Result<()> {
+        if size == self.page_size {
+            return Ok(());
+        }
+        self.page_size = size;
+        self.save()
+    }
+
     fn save(&self) -> io::Result<()> {
         let Some(storage) = &self.storage else {
             return Ok(()); // in-memory only
@@ -144,9 +195,10 @@ impl InterfaceSettings {
         fs::write(
             &temp,
             format!(
-                "{THEME_KEY}\t{}\n{PANEL_KEY}\t{}\n{PANEL_WIDTH_KEY}\t{width}\n{PANEL_TAB_KEY}\t{tab}\n",
+                "{THEME_KEY}\t{}\n{PANEL_KEY}\t{}\n{PANEL_WIDTH_KEY}\t{width}\n{PANEL_TAB_KEY}\t{tab}\n{PAGE_SIZE_KEY}\t{}\n",
                 self.theme.name(),
                 if shown { "shown" } else { "hidden" },
+                self.page_size.name(),
             ),
         )?;
         fs::rename(&temp, storage)
@@ -159,6 +211,19 @@ mod tests {
 
     fn temp_storage(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("openpdfreader-interface-settings-test-{name}"))
+    }
+
+    #[test]
+    fn the_size_of_the_pages_survives_a_reload() {
+        let storage = temp_storage("page-size");
+        let _ = fs::remove_file(&storage);
+        let mut settings = InterfaceSettings::load_from(storage.clone());
+        assert_eq!(settings.page_size(), PageSize::Medium);
+        settings.set_page_size(PageSize::Large).unwrap();
+        assert_eq!(InterfaceSettings::load_from(storage.clone()).page_size(), PageSize::Large);
+        fs::write(&storage, "organizer-pages\thuge\n").unwrap();
+        assert_eq!(InterfaceSettings::load_from(storage.clone()).page_size(), PageSize::Medium);
+        fs::remove_file(&storage).unwrap();
     }
 
     #[test]

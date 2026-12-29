@@ -443,9 +443,6 @@ impl PageLayout {
     }
 }
 
-/// Fixed thumbnail width of an organizer grid cell, in logical pixels.
-pub const ORGANIZER_CELL_WIDTH: f64 = 180.0;
-
 /// The most pixels a page is rasterized to for the sake of a dense screen,
 /// and all that the pages around the one being read get: 32 million, 128 MB.
 pub const MAX_PAGE_PIXELS: f64 = 32.0e6;
@@ -494,24 +491,36 @@ pub struct GridLayout {
     cells: Vec<PagePlacement>,
     total_height: f64,
     content_width: f64,
+    columns: usize,
+}
+
+/// Where a key takes the page that has the keyboard in the organizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridStep {
+    Left,
+    Right,
+    Up,
+    Down,
+    First,
+    Last,
 }
 
 impl GridLayout {
     /// Lays `sizes` (display-order page sizes in points) out in rows of
-    /// as many fixed-width cells as fit `available_width`, each on whole
+    /// as many cells of `cell_width` as fit `available_width`, each on whole
     /// pixels of the screen (see [`PageLayout::compute`]).
-    pub fn compute(sizes: &[(f64, f64)], available_width: f64, pixel_ratio: f64) -> Self {
+    pub fn compute(sizes: &[(f64, f64)], cell_width: f64, available_width: f64, pixel_ratio: f64) -> Self {
         let snapped = |position: f64| (position * pixel_ratio).round() / pixel_ratio;
-        let slot = ORGANIZER_CELL_WIDTH + ORGANIZER_SPACING;
+        let slot = cell_width + ORGANIZER_SPACING;
         let columns = (((available_width - ORGANIZER_SPACING) / slot) as usize).max(1);
         let heights: Vec<f64> = sizes
             .iter()
             .map(|&(width, height)| {
                 if width > 0.0 {
-                    let scale = scale_for_width(ORGANIZER_CELL_WIDTH, width) * pixel_ratio;
+                    let scale = scale_for_width(cell_width, width) * pixel_ratio;
                     (height * scale).ceil() / pixel_ratio
                 } else {
-                    ORGANIZER_CELL_WIDTH
+                    cell_width
                 }
             })
             .collect();
@@ -523,7 +532,7 @@ impl GridLayout {
                 cells.push(PagePlacement {
                     x: snapped(ORGANIZER_SPACING + column as f64 * slot),
                     y: snapped(y + (row_height - height) / 2.0),
-                    width: ORGANIZER_CELL_WIDTH,
+                    width: cell_width,
                     height,
                 });
             }
@@ -533,6 +542,7 @@ impl GridLayout {
             cells,
             total_height: y,
             content_width: ORGANIZER_SPACING + columns.min(sizes.len().max(1)) as f64 * slot,
+            columns,
         }
     }
 
@@ -554,6 +564,35 @@ impl GridLayout {
 
     pub fn content_width(&self) -> f64 {
         self.content_width
+    }
+
+    /// The cell a key leads to from `position`; the same one at an edge.
+    pub fn step(&self, position: usize, step: GridStep) -> usize {
+        let last = self.cells.len().saturating_sub(1);
+        let position = position.min(last);
+        match step {
+            GridStep::Left => position.saturating_sub(1),
+            GridStep::Right => (position + 1).min(last),
+            GridStep::Up => position.checked_sub(self.columns).unwrap_or(position),
+            // A last row that is not full is reached from any column.
+            GridStep::Down if position / self.columns.max(1) < last / self.columns.max(1) => {
+                (position + self.columns).min(last)
+            }
+            GridStep::Down => position,
+            GridStep::First => 0,
+            GridStep::Last => last,
+        }
+    }
+
+    /// The scroll position that shows cell `position` whole, as near as
+    /// possible to `scroll`.
+    pub fn scroll_to_show(&self, position: usize, scroll: f64, view_height: f64) -> f64 {
+        let Some(cell) = self.cells.get(position) else {
+            return scroll;
+        };
+        let top = cell.y - ORGANIZER_SPACING;
+        let bottom = cell.y + cell.height + ORGANIZER_SPACING;
+        scroll.max(bottom - view_height).min(top)
     }
 
     /// Cells intersecting the vertical band `[top, top + height)`. Cells
@@ -608,12 +647,19 @@ impl GridLayout {
 
     /// Geometry for the drop-indicator line before `position` as
     /// `(x, y, height)` in content coordinates; for `position == len`
-    /// the line sits after the last cell.
-    pub fn indicator(&self, position: usize) -> Option<(f64, f64, f64)> {
-        if let Some(cell) = self.cells.get(position) {
+    /// the line sits after the last cell. Between two rows it stays in the
+    /// one the pointer (at `x`) is in: after its last cell, or before the
+    /// first one of the next.
+    pub fn indicator(&self, position: usize, x: f64) -> Option<(f64, f64, f64)> {
+        let row_end = position
+            .checked_sub(1)
+            .and_then(|previous| self.cells.get(previous))
+            .filter(|_| self.columns > 1 && position % self.columns == 0)
+            .filter(|previous| x >= previous.x + previous.width / 2.0);
+        if let (Some(cell), None) = (self.cells.get(position), row_end) {
             return Some((cell.x - ORGANIZER_SPACING / 2.0, cell.y, cell.height));
         }
-        let cell = self.cells.last()?;
+        let cell = row_end.or(self.cells.last())?;
         Some((
             cell.x + cell.width + ORGANIZER_SPACING / 2.0,
             cell.y,
@@ -783,6 +829,9 @@ pub struct AppState {
     organizer_selected: BTreeSet<usize>,
     /// Anchor position for Shift-range selection.
     organizer_anchor: Option<usize>,
+    /// The page the keys act on in the organizer.
+    organizer_cursor: usize,
+    edit_serial: i32,
     /// Path of an encrypted document waiting for a password (the prompt is
     /// up). Independent of the open document; cleared when the prompt
     /// resolves.
@@ -1280,10 +1329,10 @@ impl AppState {
     /// page currently at order position `to` (`to` may equal the page
     /// count: move to the end). Out-of-range positions are a no-op.
     pub fn move_page(&mut self, from: usize, to: usize) {
-        self.push_undo();
-        if from >= self.page_order.len() || to > self.page_order.len() {
+        if from >= self.page_order.len() || to > self.page_order.len() || to == from || to == from + 1 {
             return;
         }
+        self.push_undo();
         let page = self.page_order.remove(from);
         // Removing shifted everything after `from` one slot left.
         let target = if to > from { to - 1 } else { to };
@@ -1292,42 +1341,76 @@ impl AppState {
         self.organizer_anchor = None;
     }
 
-    /// Moves the pages at display `positions` as one block so it lands
-    /// before the page now shown at position `to` (`to` == page count ⇒
-    /// the end; a target inside the block resolves to the next page
-    /// after it). The moved block becomes the organizer selection and
-    /// the viewed page is followed to its new position. Invalid
-    /// positions are ignored.
-    pub fn move_pages(&mut self, positions: &[usize], to: usize) {
-        self.push_undo();
+    /// The page order once the pages at display `positions` are one block,
+    /// before the page now shown at position `to` (`to` == page count ⇒ the
+    /// end; a target inside the block resolves to the next page after it).
+    /// Also where the block starts. `None` when nothing would change.
+    fn moved_order(&self, positions: &[usize], to: usize) -> Option<(Vec<usize>, usize)> {
         let moving: Vec<usize> = positions
             .iter()
             .filter_map(|&position| self.page_order.get(position).copied())
             .collect();
-        if moving.is_empty() {
-            return;
-        }
-        let viewed = self.original_page(self.current_page);
         let target = self
             .page_order
             .get(to..)
             .and_then(|rest| rest.iter().find(|page| !moving.contains(page)).copied());
-        self.page_order.retain(|page| !moving.contains(page));
-        let insert_at = match target {
-            Some(target) => self
-                .page_order
-                .iter()
-                .position(|&page| page == target)
-                .unwrap_or(self.page_order.len()),
-            None => self.page_order.len(),
+        let mut order: Vec<usize> =
+            self.page_order.iter().copied().filter(|page| !moving.contains(page)).collect();
+        let start = target
+            .and_then(|target| order.iter().position(|&page| page == target))
+            .unwrap_or(order.len());
+        order.splice(start..start, moving);
+        (order != self.page_order).then_some((order, start))
+    }
+
+    /// Whether [`Self::move_pages`] would change anything.
+    pub fn can_move_pages(&self, positions: &[usize], to: usize) -> bool {
+        self.moved_order(positions, to).is_some()
+    }
+
+    /// Moves the pages at display `positions` as one block (see
+    /// [`Self::moved_order`]). The block becomes the organizer selection and
+    /// the viewed page is followed to its new position. False, and no undo
+    /// step, when nothing changes.
+    pub fn move_pages(&mut self, positions: &[usize], to: usize) -> bool {
+        let Some((order, start)) = self.moved_order(positions, to) else {
+            return false;
         };
-        for (offset, &page) in moving.iter().enumerate() {
-            self.page_order.insert(insert_at + offset, page);
-        }
-        self.organizer_selected = (insert_at..insert_at + moving.len()).collect();
-        self.organizer_anchor = Some(insert_at);
+        self.push_undo();
+        let viewed = self.original_page(self.current_page);
+        self.page_order = order;
+        self.organizer_selected = (start..start + positions.len()).collect();
+        self.organizer_anchor = Some(start);
+        self.organizer_cursor = start;
         if let Some(position) = self.order_position(viewed) {
             self.current_page = position;
+        }
+        true
+    }
+
+    /// Moves the organizer selection so that its first page ends up at
+    /// display position `first`; what lies past the end goes to the end.
+    pub fn move_selection_to(&mut self, first: usize) -> bool {
+        let positions: Vec<usize> = self.organizer_selected.iter().copied().collect();
+        let to = (0..self.page_order.len())
+            .filter(|position| !self.organizer_selected.contains(position))
+            .nth(first)
+            .unwrap_or(self.page_order.len());
+        self.move_pages(&positions, to)
+    }
+
+    pub fn organizer_cursor(&self) -> usize {
+        self.organizer_cursor.min(self.page_order.len().saturating_sub(1))
+    }
+
+    /// The keyboard goes to the page at `position`. With `extend`, the
+    /// selection becomes the range from the last page it went to without it.
+    pub fn move_organizer_cursor(&mut self, position: usize, extend: bool) {
+        self.organizer_cursor = position;
+        if extend {
+            self.organizer_click(position, false, true);
+        } else {
+            self.organizer_anchor = Some(position);
         }
     }
 
@@ -1339,6 +1422,7 @@ impl AppState {
         if position >= self.page_order.len() {
             return;
         }
+        self.organizer_cursor = position;
         if shift {
             let anchor = self
                 .organizer_anchor
@@ -1626,6 +1710,7 @@ impl AppState {
     /// **once** and then use the non-pushing internals, so one user action
     /// is one undo step.
     fn push_undo(&mut self) {
+        self.edit_serial += 1;
         if self.document.is_none() {
             return;
         }
@@ -1658,6 +1743,12 @@ impl AppState {
     }
 
     /// Whether there is anything to undo (drives the toolbar's enablement).
+    /// Changes with every edit, undo and redo: "Undo" on a notice is only
+    /// about the edit that raised it.
+    pub fn edit_serial(&self) -> i32 {
+        self.edit_serial
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo_stack.is_empty()
     }
@@ -1671,6 +1762,7 @@ impl AppState {
         let Some(snapshot) = self.undo_stack.pop() else {
             return false;
         };
+        self.edit_serial += 1;
         let undone = self.snapshot();
         self.redo_stack.push(undone);
         self.restore(snapshot);
@@ -1688,6 +1780,7 @@ impl AppState {
         let Some(snapshot) = self.redo_stack.pop() else {
             return false;
         };
+        self.edit_serial += 1;
         let current = self.snapshot();
         self.undo_stack.push(current);
         self.restore(snapshot);
@@ -2809,6 +2902,8 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    const ORGANIZER_CELL_WIDTH: f64 = 180.0;
+
     fn temp_file(name: &str, contents: &[u8]) -> PathBuf {
         let path = std::env::temp_dir().join(format!("openpdfreader-test-{name}"));
         let mut file = File::create(&path).unwrap();
@@ -3119,7 +3214,7 @@ mod tests {
         // Four equal pages, width for exactly two columns per row.
         let sizes = vec![(100.0, 100.0); 4];
         let slot = ORGANIZER_CELL_WIDTH + ORGANIZER_SPACING;
-        let layout = GridLayout::compute(&sizes, ORGANIZER_SPACING + 2.0 * slot, 1.0);
+        let layout = GridLayout::compute(&sizes, ORGANIZER_CELL_WIDTH, ORGANIZER_SPACING + 2.0 * slot, 1.0);
         assert_eq!(layout.len(), 4);
         let cells = layout.cells();
         // Row-major: cells 0,1 on the first row; 2,3 on the second.
@@ -3131,7 +3226,7 @@ mod tests {
         assert!(layout.total_height() > cells[2].y);
 
         // A too-narrow area still yields at least one column.
-        let single = GridLayout::compute(&sizes, 10.0, 1.0);
+        let single = GridLayout::compute(&sizes, ORGANIZER_CELL_WIDTH, 10.0, 1.0);
         assert_eq!(single.cells()[1].x, single.cells()[0].x);
         assert!(single.cells()[1].y > single.cells()[0].y);
     }
@@ -3140,7 +3235,7 @@ mod tests {
     fn grid_layout_insert_position_and_indicator() {
         let sizes = vec![(100.0, 100.0); 4];
         let slot = ORGANIZER_CELL_WIDTH + ORGANIZER_SPACING;
-        let layout = GridLayout::compute(&sizes, ORGANIZER_SPACING + 2.0 * slot, 1.0);
+        let layout = GridLayout::compute(&sizes, ORGANIZER_CELL_WIDTH, ORGANIZER_SPACING + 2.0 * slot, 1.0);
         let cells = layout.cells();
 
         // Pointer over the left half of cell 0 → insert before it (0).
@@ -3159,12 +3254,85 @@ mod tests {
         );
 
         // The indicator for a valid gap sits just left of that cell.
-        let (ix, _, ih) = layout.indicator(1).unwrap();
+        let (ix, _, ih) = layout.indicator(1, cells[1].x).unwrap();
         assert!(ix < cells[1].x && ix > cells[0].x + cells[0].width);
         assert_eq!(ih, cells[1].height);
         // The end indicator sits past the last cell.
-        let (end_x, _, _) = layout.indicator(4).unwrap();
+        let (end_x, _, _) = layout.indicator(4, 0.0).unwrap();
         assert!(end_x > cells[3].x + cells[3].width);
+    }
+
+    #[test]
+    fn the_drop_line_stays_in_the_row_of_the_pointer() {
+        let sizes = vec![(100.0, 100.0); 4];
+        let slot = ORGANIZER_CELL_WIDTH + ORGANIZER_SPACING;
+        let layout = GridLayout::compute(&sizes, ORGANIZER_CELL_WIDTH, ORGANIZER_SPACING + 2.0 * slot, 1.0);
+        let cells = layout.cells();
+        // The same gap, seen from the end of the first row and from the
+        // start of the second.
+        let (x, y, _) = layout.indicator(2, cells[1].x + ORGANIZER_CELL_WIDTH).unwrap();
+        assert!(x > cells[1].x && y == cells[1].y);
+        let (x, y, _) = layout.indicator(2, cells[2].x).unwrap();
+        assert!(x < cells[2].x && y == cells[2].y);
+    }
+
+    #[test]
+    fn keys_walk_the_grid() {
+        // Two columns, five pages: the last row has only one.
+        let sizes = vec![(100.0, 100.0); 5];
+        let slot = 130.0 + ORGANIZER_SPACING;
+        let layout = GridLayout::compute(&sizes, 130.0, ORGANIZER_SPACING + 2.0 * slot, 1.0);
+        assert_eq!(layout.step(0, GridStep::Right), 1);
+        assert_eq!(layout.step(1, GridStep::Right), 2);
+        assert_eq!(layout.step(0, GridStep::Left), 0);
+        assert_eq!(layout.step(1, GridStep::Down), 3);
+        assert_eq!(layout.step(3, GridStep::Down), 4);
+        assert_eq!(layout.step(4, GridStep::Down), 4);
+        assert_eq!(layout.step(4, GridStep::Up), 2);
+        assert_eq!(layout.step(1, GridStep::Up), 1);
+        assert_eq!(layout.step(2, GridStep::First), 0);
+        assert_eq!(layout.step(2, GridStep::Last), 4);
+
+        // Only as far as it takes.
+        assert_eq!(layout.scroll_to_show(0, 0.0, 200.0), 0.0);
+        let down = layout.scroll_to_show(4, 0.0, 200.0);
+        assert_eq!(down, layout.total_height() - 200.0);
+        assert_eq!(layout.scroll_to_show(0, down, 200.0), 0.0);
+    }
+
+    #[test]
+    fn the_keyboard_selects_pages_in_the_organizer() {
+        let mut state = AppState::default();
+        state.set_document(Document::open(&corpus_three_pages()).unwrap());
+        // Moving alone selects nothing; a range starts where it was.
+        state.move_organizer_cursor(1, false);
+        assert!(selected(&state).is_empty());
+        state.move_organizer_cursor(2, true);
+        assert_eq!(selected(&state), [1, 2]);
+        assert_eq!(state.organizer_cursor(), 2);
+        state.move_organizer_cursor(0, true);
+        assert_eq!(selected(&state), [0, 1]);
+    }
+
+    #[test]
+    fn move_to_puts_the_first_page_where_asked() {
+        let mut state = AppState::default();
+        state.set_document(Document::open(&corpus_three_pages()).unwrap());
+        state.organizer_click(0, false, false);
+        assert!(state.move_selection_to(1));
+        assert_eq!(state.page_order(), [1, 0, 2]);
+        assert_eq!(selected(&state), [1]);
+        // Two pages apart become one block.
+        state.organizer_click(0, false, false);
+        state.organizer_click(2, true, false);
+        assert!(state.move_selection_to(1));
+        assert_eq!(state.page_order(), [0, 1, 2]);
+        assert_eq!(selected(&state), [1, 2]);
+        // Already there: nothing to undo.
+        let serial = state.edit_serial();
+        assert!(!state.move_selection_to(1));
+        assert!(!state.can_move_pages(&[1], 2));
+        assert_eq!(state.edit_serial(), serial);
     }
 
     #[test]

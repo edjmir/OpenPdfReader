@@ -19,13 +19,13 @@ use std::path::Path;
 use pdf_core::{Rotation, TextLook, TextRun};
 
 use crate::app::{
-    fit_in_view, is_text_box_click, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout,
+    fit_in_view, is_text_box_click, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout, GridStep,
     PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, clear_of_cover,
-    ORGANIZER_CELL_WIDTH, PAGE_SPACING, nearby_raster_scale, percent_of_scale, raster_scale, scale_for_width, scale_of_percent,
+    ORGANIZER_SPACING, PAGE_SPACING, nearby_raster_scale, percent_of_scale, raster_scale, scale_for_width, scale_of_percent,
 };
 use crate::error::{AppError, OpenFailure};
 use crate::export;
-use crate::interface_settings::{InterfaceSettings, SidePanel, ThemeChoice};
+use crate::interface_settings::{InterfaceSettings, PageSize, SidePanel, ThemeChoice};
 use crate::markup_settings::{color_name, palette, LINE_PALETTE, MARKUP_KINDS};
 use crate::signature_stamps;
 use crate::text_draft::{word_around, TextDraft};
@@ -2426,6 +2426,7 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         }
         if state_slot.borrow_mut().delete_page(index as usize) {
             page_set_changed(&window, &state_slot, &cache_slot);
+            window.invoke_pages_deleted(1);
         }
     });
 
@@ -2437,6 +2438,9 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         let position = state_current.borrow().current_page();
         if state_current.borrow_mut().delete_page(position) {
             page_set_changed(&window, &state_current, &cache_current);
+            window.invoke_pages_deleted(1);
+        } else if state_current.borrow().document().is_some() {
+            window.invoke_refuse_deleting_all();
         }
     });
 
@@ -2454,6 +2458,10 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             state_ref.resync_search_order();
         }
         page_set_changed(&window, &state_reset, &cache_reset);
+        if window.get_organizer() {
+            refresh_organizer(&window, &state_reset, &cache_reset);
+        }
+        window.invoke_pages_reset();
     });
 
     // Toolbar "Undo" / Ctrl+Z: take back the last edit of any kind. The
@@ -2500,6 +2508,7 @@ fn wire_redo(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) 
 /// kind only has to call this.
 fn refresh_edit_state(window: &AppWindow, state: &SharedAppState) {
     let state_ref = state.borrow();
+    window.set_edit_serial(state_ref.edit_serial());
     window.set_can_undo(state_ref.can_undo());
     window.set_can_redo(state_ref.can_redo());
     window.set_has_unsaved_edits(state_ref.has_unsaved_edits());
@@ -3442,6 +3451,14 @@ fn palette_model(colors: &[pdf_core::Rgb]) -> ModelRc<PaletteColor> {
     ModelRc::from(Rc::new(VecModel::from(swatches)))
 }
 
+/// How large the organizer shows the pages now.
+fn grid_page_size(window: &AppWindow) -> PageSize {
+    usize::try_from(window.get_grid_page_size())
+        .ok()
+        .and_then(|index| PageSize::ALL.get(index).copied())
+        .unwrap_or_default()
+}
+
 /// Applies the saved theme and wires View ▸ Theme.
 pub fn wire_interface(window: &AppWindow, settings: InterfaceSettings) {
     show_theme(window, settings.theme());
@@ -3449,6 +3466,8 @@ pub fn wire_interface(window: &AppWindow, settings: InterfaceSettings) {
     window.set_panel_shown(panel.shown);
     window.set_panel_width(panel.width as f32);
     window.set_sidebar_tab(panel.tab as i32);
+    let size = PageSize::ALL.iter().position(|&size| size == settings.page_size());
+    window.set_grid_page_size(size.unwrap_or(1) as i32);
 
     let settings = Rc::new(RefCell::new(settings));
     let weak = window.as_weak();
@@ -3463,6 +3482,15 @@ pub fn wire_interface(window: &AppWindow, settings: InterfaceSettings) {
             eprintln!("could not save the interface settings: {error}");
         }
         show_theme(&window, chosen);
+    });
+
+    let weak = window.as_weak();
+    let settings_size = settings.clone();
+    window.on_grid_page_size_chosen(move || {
+        let Some(window) = weak.upgrade() else { return };
+        if let Err(error) = settings_size.borrow_mut().set_page_size(grid_page_size(&window)) {
+            eprintln!("could not save the interface settings: {error}");
+        }
     });
 
     let weak = window.as_weak();
@@ -5903,6 +5931,8 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         state_click
             .borrow_mut()
             .organizer_click(index as usize, ctrl, shift);
+        // The pointer is in use now.
+        window.set_grid_cursor(-1);
         refresh_grid_selection(&window, &state_click, &cache_click);
     });
 
@@ -5922,6 +5952,7 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     // Reorder drag start: remember the picked-up cell, dim it.
     let weak = window.as_weak();
     let cache_start = cache.clone();
+    let state_start = state.clone();
     window.on_grid_reorder_started(move |index| {
         let Some(window) = weak.upgrade() else { return };
         if index < 0 {
@@ -5932,12 +5963,16 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             return;
         }
         cache_start.borrow_mut().grid_drag = Some((index, index));
+        let selection_moves = state_start.borrow().organizer_selection().contains(&index);
+        window.set_grid_selection_dragged(selection_moves);
+        window.set_grid_cursor(-1);
         window.set_dragged_grid_cell(index as i32);
     });
 
     // Reorder drag move: find the insertion gap and draw its indicator.
     let weak = window.as_weak();
     let cache_move = cache.clone();
+    let state_drag = state.clone();
     window.on_grid_reorder_moved(move |x, y| {
         let Some(window) = weak.upgrade() else { return };
         let mut cache_ref = cache_move.borrow_mut();
@@ -5948,11 +5983,11 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             .grid_layout
             .insert_position(f64::from(x), f64::from(y));
         cache_ref.grid_drag = Some((from, target));
-        // Hide the indicator over the no-op gaps (right before/after the
-        // dragged cell); otherwise place it at the target gap.
-        if target == from || target == from + 1 {
+        // No line where dropping would change nothing.
+        let state_ref = state_drag.borrow();
+        if !state_ref.can_move_pages(&dragged_pages(&state_ref, from), target) {
             window.set_grid_drop_x(-1.0);
-        } else if let Some((ix, iy, ih)) = cache_ref.grid_layout.indicator(target) {
+        } else if let Some((ix, iy, ih)) = cache_ref.grid_layout.indicator(target, f64::from(x)) {
             window.set_grid_drop_x(ix as f32);
             window.set_grid_drop_y(iy as f32);
             window.set_grid_drop_height(ih as f32);
@@ -5970,19 +6005,12 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         window.set_dragged_grid_cell(-1);
         window.set_grid_drop_x(-1.0);
         let Some((from, to)) = drag else { return };
-        if to == from || to == from + 1 {
-            return; // dropped back where it started
-        }
         {
             let mut state_ref = state_drop.borrow_mut();
-            // Dragging a selected cell moves the whole selection block.
-            let selection = state_ref.organizer_selection();
-            let positions: Vec<usize> = if selection.len() > 1 && selection.contains(&from) {
-                selection.iter().copied().collect()
-            } else {
-                vec![from]
-            };
-            state_ref.move_pages(&positions, to);
+            let positions = dragged_pages(&state_ref, from);
+            if !state_ref.move_pages(&positions, to) {
+                return; // dropped back where it was
+            }
             state_ref.resync_search_order();
         }
         organizer_page_set_changed(&window, &state_drop, &cache_drop);
@@ -6028,18 +6056,147 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     let cache_delete = cache.clone();
     window.on_organizer_delete_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        let (selected, pages) = {
+            let state_ref = state_delete.borrow();
+            (state_ref.organizer_selection().len(), state_ref.page_count())
+        };
+        if selected > 0 && selected == pages {
+            window.invoke_refuse_deleting_all();
+            return;
+        }
         let deleted = state_delete.borrow_mut().delete_selected_pages();
         if deleted == 0 {
             return;
         }
         organizer_page_set_changed(&window, &state_delete, &cache_delete);
-        window.notify(
-            format!("Removed {deleted} page(s) from the view. Save writes the result."),
-        );
+        window.invoke_pages_deleted(deleted as i32);
+    });
+
+    wire_organizer_keys(window, state.clone(), cache.clone());
+
+    // "Move to…": what dragging does, by number.
+    let weak = window.as_weak();
+    let state_move = state.clone();
+    let cache_move_to = cache.clone();
+    window.on_organizer_move_to_requested(move |first| {
+        let Some(window) = weak.upgrade() else { return };
+        let moved = {
+            let mut state_ref = state_move.borrow_mut();
+            let moved = state_ref.move_selection_to(usize::try_from(first - 1).unwrap_or(0));
+            state_ref.resync_search_order();
+            moved
+        };
+        if moved {
+            organizer_page_set_changed(&window, &state_move, &cache_move_to);
+            show_grid_cursor(&window, &state_move, &cache_move_to, false);
+        }
+    });
+
+    // The size of the pages in the grid.
+    let weak = window.as_weak();
+    let state_size = state.clone();
+    window.on_grid_page_size_changed(move || {
+        let Some(window) = weak.upgrade() else { return };
+        refresh_organizer(&window, &state_size, &cache);
+        show_grid_cursor(&window, &state_size, &cache, false);
     });
 
     // "Extract…": save the selected pages (display order) as a new PDF.
     wire_organizer_extract(window, state);
+}
+
+/// The keyboard in the grid: the arrows move over the pages, Space selects,
+/// Shift extends and Enter opens.
+fn wire_organizer_keys(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
+    let weak = window.as_weak();
+    let state_step = state.clone();
+    let cache_step = cache.clone();
+    window.on_grid_step(move |step, extend| {
+        let Some(window) = weak.upgrade() else { return };
+        let position = {
+            let layout = &cache_step.borrow().grid_layout;
+            let cursor = state_step.borrow().organizer_cursor();
+            // Page Up and Page Down go as many rows as are in sight.
+            let rows = layout.cells().get(cursor).map_or(1, |cell| {
+                (f64::from(window.get_organizer_height()) / (cell.height + ORGANIZER_SPACING)) as usize
+            });
+            let (step, times) = match step {
+                0 => (GridStep::Left, 1),
+                1 => (GridStep::Right, 1),
+                2 => (GridStep::Up, 1),
+                3 => (GridStep::Down, 1),
+                4 => (GridStep::First, 1),
+                5 => (GridStep::Last, 1),
+                6 => (GridStep::Up, rows.max(1)),
+                _ => (GridStep::Down, rows.max(1)),
+            };
+            (0..times).fold(cursor, |position, _| layout.step(position, step))
+        };
+        state_step.borrow_mut().move_organizer_cursor(position, extend);
+        refresh_grid_selection(&window, &state_step, &cache_step);
+        show_grid_cursor(&window, &state_step, &cache_step, true);
+    });
+
+    let weak = window.as_weak();
+    let state_toggle = state.clone();
+    let cache_toggle = cache.clone();
+    window.on_grid_toggle(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let cursor = state_toggle.borrow().organizer_cursor();
+        state_toggle.borrow_mut().organizer_click(cursor, true, false);
+        refresh_grid_selection(&window, &state_toggle, &cache_toggle);
+        show_grid_cursor(&window, &state_toggle, &cache_toggle, true);
+    });
+
+    let weak = window.as_weak();
+    let state_open = state.clone();
+    window.on_grid_open(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let cursor = state_open.borrow().organizer_cursor();
+        window.invoke_grid_cell_activated(cursor as i32);
+    });
+
+    // A context menu is about the selection: the page it opens on joins in,
+    // alone, unless it was already part of it.
+    let weak = window.as_weak();
+    let state_context = state.clone();
+    let cache_context = cache.clone();
+    window.on_grid_context(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        {
+            let mut state_ref = state_context.borrow_mut();
+            let position = usize::try_from(index).unwrap_or(state_ref.organizer_cursor());
+            if index < 0 && !state_ref.organizer_selection().is_empty() {
+                return;
+            }
+            if !state_ref.organizer_selection().contains(&position) {
+                state_ref.organizer_click(position, false, false);
+            }
+        }
+        refresh_grid_selection(&window, &state_context, &cache_context);
+    });
+
+    let weak = window.as_weak();
+    window.on_organizer_clear_requested(move || {
+        let Some(window) = weak.upgrade() else { return };
+        state.borrow_mut().clear_organizer_selection();
+        refresh_grid_selection(&window, &state, &cache);
+    });
+}
+
+/// Brings the page with the keyboard into sight and, once the keyboard is in
+/// use (`marked`), draws the focus around it.
+fn show_grid_cursor(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, marked: bool) {
+    let cursor = state.borrow().organizer_cursor();
+    let scroll = -f64::from(window.get_grid_scroll_y());
+    let view_height = f64::from(window.get_organizer_height());
+    let shown = cache.borrow().grid_layout.scroll_to_show(cursor, scroll, view_height);
+    if shown != scroll {
+        window.set_grid_scroll_y(-shown as f32);
+    }
+    if marked || window.get_grid_cursor() >= 0 {
+        window.set_grid_cursor(cursor as i32);
+    }
 }
 
 /// Extraction of the organizer selection: the selected pages, in display
@@ -6118,14 +6275,33 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState) {
     });
 }
 
-/// Enters organizer mode: fresh selection, grid built at the top.
+/// What a drag that picked up the page at `from` carries: the whole selection
+/// when the page is part of it.
+fn dragged_pages(state: &AppState, from: usize) -> Vec<usize> {
+    let selection = state.organizer_selection();
+    if selection.contains(&from) {
+        selection.iter().copied().collect()
+    } else {
+        vec![from]
+    }
+}
+
+/// Enters organizer mode: fresh selection, the page being read in sight.
 fn enter_organizer(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
-    state.borrow_mut().clear_organizer_selection();
+    {
+        let mut state_ref = state.borrow_mut();
+        state_ref.clear_organizer_selection();
+        let current = state_ref.current_page();
+        state_ref.move_organizer_cursor(current, false);
+    }
     window.set_organizer(true);
+    window.set_grid_cursor(-1);
     window.set_grid_scroll_y(0.0);
     window.set_dragged_grid_cell(-1);
     window.set_grid_drop_x(-1.0);
     refresh_organizer(window, state, cache);
+    show_grid_cursor(window, state, cache, false);
+    window.invoke_focus_document();
 }
 
 /// Leaves organizer mode and hands the view back to the reading column,
@@ -6167,12 +6343,13 @@ fn refresh_organizer(window: &AppWindow, state: &SharedAppState, cache: &SharedV
             cache_ref.grid.set_vec(Vec::new());
             return;
         }
-        // Fixed cell width: a page that stays in its cell keeps its picture.
+        // At the same size, a page that stays in its cell keeps its picture.
         let pixel_ratio = f64::from(window.window().scale_factor());
+        let cell_width = grid_page_size(window).width();
         let keep_image =
-            cache_ref.grid_jobs.relayout(slot_keys(&state_ref), pixel_ratio, &mut cache_ref.grid_rendered);
+            cache_ref.grid_jobs.relayout(slot_keys(&state_ref), cell_width * pixel_ratio, &mut cache_ref.grid_rendered);
         let available_width = f64::from(window.get_organizer_width());
-        let layout = GridLayout::compute(&state_ref.display_page_sizes(), available_width, pixel_ratio);
+        let layout = GridLayout::compute(&state_ref.display_page_sizes(), cell_width, available_width, pixel_ratio);
         let selection = state_ref.organizer_selection();
         let cells: Vec<GridCell> = layout
             .cells()
@@ -6190,6 +6367,7 @@ fn refresh_organizer(window: &AppWindow, state: &SharedAppState, cache: &SharedV
         window.set_grid_content_width(layout.content_width() as f32);
         window.set_grid_content_height(layout.total_height() as f32);
         window.set_organizer_selection_count(selection.len() as i32);
+        window.set_grid_first_selected(selection.first().map_or(0, |&first| first as i32 + 1));
         cache_ref.grid_layout = layout;
         cache_ref.grid.set_vec(cells);
     }
@@ -6212,6 +6390,7 @@ fn refresh_grid_selection(window: &AppWindow, state: &SharedAppState, cache: &Sh
         }
     }
     window.set_organizer_selection_count(selection.len() as i32);
+    window.set_grid_first_selected(selection.first().map_or(0, |&first| first as i32 + 1));
 }
 
 /// Renders grid cells within the visible band (± margin) and evicts the
@@ -6247,7 +6426,7 @@ fn render_visible_grid(window: &AppWindow, state: &SharedAppState, cache: &Share
             generation: cache_ref.grid_jobs.generation,
             slot: index,
             page: original,
-            scale: scale_for_width(ORGANIZER_CELL_WIDTH, page_width) * cache_ref.grid_jobs.scale,
+            scale: scale_for_width(cache_ref.grid_jobs.scale, page_width),
             rotation: state_ref.page_rotation(original),
             region: None,
         });
@@ -7624,6 +7803,43 @@ mod tests {
         assert_eq!(shown(&window), (1, 1), "deleted in the organizer");
         window.invoke_undo_requested();
         assert_eq!(window.get_page_count(), 3, "undone in the organizer");
+    }
+
+    #[test]
+    fn undo_on_a_notice_is_only_about_what_it_says() {
+        let (window, _state) = open_headless("three-pages.pdf");
+        window.invoke_thumbnail_delete_requested(0);
+        assert_eq!(window.get_notice(), "1 page deleted");
+        window.invoke_undo_requested();
+        assert_eq!(window.get_page_count(), 3);
+        assert_ne!(window.get_notice(), "1 page deleted");
+
+        window.invoke_organizer_toggle_requested();
+        window.invoke_organizer_select_all_requested();
+        window.invoke_organizer_delete_requested();
+        assert_eq!(window.get_page_count(), 3, "never all of them");
+        assert_eq!(window.get_notice(), "A document must keep at least one page.");
+    }
+
+    #[test]
+    fn pages_are_selected_and_moved_without_the_mouse() {
+        let (window, state) = open_headless("three-pages.pdf");
+        window.invoke_organizer_toggle_requested();
+        window.invoke_grid_toggle();
+        assert_eq!(window.get_organizer_selection_count(), 1);
+        window.invoke_organizer_move_to_requested(3);
+        assert_eq!(state.borrow().page_order(), [1, 2, 0]);
+        assert_eq!(window.get_grid_first_selected(), 3);
+        window.invoke_grid_step(4, false);
+        window.invoke_grid_step(5, true);
+        assert_eq!(window.get_organizer_selection_count(), 3);
+        // A context menu on a selected page keeps the selection; on another
+        // it takes that one alone.
+        window.invoke_grid_context(1);
+        assert_eq!(window.get_organizer_selection_count(), 3);
+        window.invoke_organizer_clear_requested();
+        window.invoke_grid_context(1);
+        assert_eq!(window.get_grid_first_selected(), 2);
     }
 
     #[test]

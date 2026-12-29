@@ -4,6 +4,8 @@
 // rendering and the selection itself live in Rust.
 
 import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { FocusRing, Icon } from "controls.slint";
 
 // One grid cell. Geometry comes from Rust's GridLayout in content-block
 // coordinates (the grid centers the block); `image` stays empty until
@@ -24,6 +26,10 @@ export component OrganizerGrid inherits Rectangle {
     // Reorder-drag feedback, driven by Rust: the dragged cell (dimmed)
     // and the insertion line (content coordinates; drop-x < 0 hides it).
     in property <int> dragged-cell: -1;
+    // The whole selection goes with it.
+    in property <bool> selection-dragged;
+    // The page with the keyboard, -1 until the keyboard is used.
+    in property <int> cursor: -1;
     in property <length> drop-x: -1px;
     in property <length> drop-y;
     in property <length> drop-height;
@@ -35,6 +41,14 @@ export component OrganizerGrid inherits Rectangle {
     callback cell-clicked(int, bool, bool);
     // Double-click: back to the reading view on that page.
     callback cell-activated(int);
+    // A click beside the pages.
+    callback cleared();
+    // A right click on a page (window coordinates).
+    callback context-requested(int, length, length);
+    // Where the page with the keyboard is, in window coordinates, for the
+    // menu that the keyboard opens.
+    out property <length> cursor-x;
+    out property <length> cursor-y;
     // Reorder drag: cell picked up / pointer at content (x, y) / drop.
     callback reorder-started(int);
     callback reorder-moved(length, length);
@@ -65,14 +79,27 @@ export component OrganizerGrid inherits Rectangle {
             root.on-pixel(root.absolute-position.y + self.viewport-y)
             - root.absolute-position.y - self.viewport-y;
 
+        TouchArea {
+            width: flick.viewport-width;
+            height: flick.viewport-height;
+            clicked => { root.cleared(); }
+        }
+
         for cell[index] in root.cells: Rectangle {
+            accessible-role: list-item;
+            accessible-label: @tr("Page {}", index + 1);
+            accessible-item-index: index;
+            accessible-item-selectable: true;
+            accessible-item-selected: cell.selected;
+            accessible-action-default => { root.cell-clicked(index, true, false); }
             x: flick.content-offset + cell.x;
             y: cell.y + flick.scroll-correction;
             width: cell.width;
             height: cell.height;
             background: Theme.page;
             // The picked-up page floats as a dimmed ghost until dropped.
-            opacity: index == root.dragged-cell ? 0.4 : 1;
+            opacity: root.dragged-cell >= 0
+                && (index == root.dragged-cell || (root.selection-dragged && cell.selected)) ? 0.4 : 1;
 
             Image {
                 source: cell.image;
@@ -80,13 +107,40 @@ export component OrganizerGrid inherits Rectangle {
                 height: 100%;
             }
 
-            // Selection tint and border, drawn above the image.
+            // Selected: a border around the page, not over it, and a mark.
             Rectangle {
-                width: 100%;
-                height: 100%;
-                background: cell.selected ? Theme.page-accent.with-alpha(0.18) : transparent;
-                border-width: cell.selected ? 3px : 1px;
+                property <length> edge: cell.selected ? 3px : 1px;
+                x: -self.edge;
+                y: -self.edge;
+                width: parent.width + 2 * self.edge;
+                height: parent.height + 2 * self.edge;
+                border-width: self.edge;
+                border-radius: cell.selected ? 3px : 0px;
                 border-color: cell.selected ? Theme.accent : Theme.divider;
+            }
+            if cell.selected: Rectangle {
+                x: 6px;
+                y: 6px;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: Theme.accent;
+                border-width: 2px;
+                border-color: Theme.page;
+                Icon { source: Icons.check; tint: Theme.on-accent; }
+            }
+            if root.cursor == index: Rectangle {
+                x: -3px;
+                y: -3px;
+                width: parent.width + 6px;
+                height: parent.height + 6px;
+                FocusRing { radius: 4px; control-width: parent.width; control-height: parent.height; }
+                init => { self.place(); }
+                changed absolute-position => { self.place(); }
+                function place() {
+                    root.cursor-x = self.absolute-position.x + 36px;
+                    root.cursor-y = self.absolute-position.y + 36px;
+                }
             }
 
             // Page number badge, bottom-center — this *is* the number
@@ -125,6 +179,11 @@ export component OrganizerGrid inherits Rectangle {
                         self.press-x = self.mouse-x;
                         self.press-y = self.mouse-y;
                         self.dragging = false;
+                    }
+                    if (event.kind == PointerEventKind.down
+                        && event.button == PointerEventButton.right) {
+                        root.context-requested(index, self.absolute-position.x + self.mouse-x,
+                            self.absolute-position.y + self.mouse-y);
                     }
                     if (event.kind == PointerEventKind.up
                         && event.button == PointerEventButton.left) {
