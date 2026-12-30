@@ -2632,10 +2632,25 @@ could not be drawn. A field whose value did not change keeps its look.
 *Printing*: `flatten_for_printing` (qpdf) makes annotations part of the page, since
 libcupsfilters 2.2.1 loses some. qpdf's exit code 3 means done, with warnings.
 *Dates of signatures* are all in local time.
-*Known gaps*: recognized text outside Latin-1 is still dropped by the invisible layer.
-Any save rewrites the file, so **it breaks the digital signatures in it, with no
-warning**; the saved copy then says "Not checked", which is misleading. Opening another
-document drops unsaved changes without asking. All three wait for the user's decision.
+*Leaving a document*: `leave_document` asks about unsaved changes, for closing and for
+opening another one; **every new way of opening a document must go through it**. What it
+is left for waits in `ViewCache.leaving` and `go_on` goes there once the file is written.
+Files can't be dropped on the window: Slint 1.17 takes no drops from other programs.
+Links to other PDFs are not followed. The system opens a new window for each file.
+*Signed documents*: any save writes the file anew and spoils its signatures, so
+`ask_save`, `ask_save_as` and "Protect" warn first (`SignedStep`) if one is still good.
+"Save As…" with nothing changed is a copy byte by byte (`copy_exactly`). A signature whose
+bytes are not in the file (`SignatureCoverage::Mismatch`) is said to be not valid.
+*OCR layer*: words beyond Latin-1 use Type 3 fonts that draw nothing (`BlankFonts`), so
+every alphabet is kept; right-to-left words are written backwards, as they are seen.
+*qpdf missing*: `WriteError::NoQpdf`; printing stops if there is something to flatten.
+*Leaving the program*: dropping `RenderWorker` waits for its thread, or Poppler could go
+away under it and crash. Nothing may keep the window's closures alive after it.
+*Known gaps*: merging and extracting from a signed document give no warning. Saving
+changes to a document opened with a password writes it without one, with no warning.
+After several documents of the same signer, two of them open at once (as while opening
+the next), NSS may say `SEC_ERROR_REUSED_ISSUER_AND_SERIAL`, and the certificate is shown
+as not checked. Never seen with one at a time: tests of signed files must do that.
 
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a

@@ -98,6 +98,18 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   previous query, so typing replaces it.
 
 ### Fixed
+- Opening another document asks about the changes not saved yet, as closing does. They
+  used to be lost.
+- Documents with digital signatures: saving changes or protecting warns first that the
+  signatures will not be valid in the new file, and offers a copy. "Save As…" with no
+  changes copies the file as it is, and its signatures stay valid.
+- A signature spoiled by a later save is said to be not valid, instead of "this
+  computer can't check signatures". The signing date says that it comes from the
+  signer's clock.
+- Recognized text keeps every alphabet (Greek, Cyrillic, Chinese, Arabic…).
+- Closing the window while a page was being drawn could end in a crash.
+- "Save image…" saves the image that is seen, also after replacing it.
+- Without qpdf, printing and protecting say so instead of leaving something out.
 - Protected copies left out filled forms, replaced text and replaced images that
   were not saved yet; merged ones, filled forms; extracted pages and exported
   pictures, every change. All of them, and printing, now show the document as it is
