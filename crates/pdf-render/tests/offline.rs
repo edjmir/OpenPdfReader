@@ -1,10 +1,11 @@
 //! Checking a signature asks nothing over the Internet. Alone in its file: the
 //! home folder, where NSS finds whom to trust, belongs to the whole process.
 
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use pdf_core::{CertificateStatus, PdfDocument, SignatureStatus};
 use pdf_render::PopplerDocument;
@@ -21,6 +22,21 @@ fn check(flags: Flags) -> poppler::CertificateStatus {
     // The first field of the first page, as Poppler numbers them.
     let field = document.form_field(1 << 16).unwrap();
     field.signature_validate_sync(flags, gio::Cancellable::NONE).unwrap().certificate_status()
+}
+
+/// How many have connected until now. They are counted in order, so once a
+/// connection of our own is, all the ones before it are too, however busy the
+/// computer is.
+fn connections(counted: &AtomicUsize, own: &mut usize) -> usize {
+    let before = counted.load(Ordering::SeqCst);
+    let mut stream = TcpStream::connect("127.0.0.1:47811").unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    // It is hung up on after being counted.
+    let _ = std::io::Read::read(&mut stream, &mut [0]);
+    *own += 1;
+    let now = counted.load(Ordering::SeqCst);
+    assert!(now > before, "ours was not counted");
+    now - *own
 }
 
 #[test]
@@ -43,9 +59,22 @@ fn a_certificate_that_says_where_to_ask_is_not_asked_about() {
     // Trusted: it went as far as asking would have been next.
     assert_eq!(signature.signature_status, SignatureStatus::Valid);
     assert_eq!(signature.certificate_status, CertificateStatus::Trusted);
-    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    let mut own = 0;
+    assert_eq!(connections(&asked, &mut own), 0);
 
-    // And this test would have seen it.
-    check(Flags::VALIDATE_CERTIFICATE);
-    assert_ne!(asked.load(Ordering::SeqCst), 0, "with OCSP allowed, the server is asked");
+    // And this test would have seen it. In a process of its own, since Poppler may
+    // say "not checked" of a signer it has already seen (see CLAUDE.md).
+    let control = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "with_ocsp_allowed", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    let told = String::from_utf8_lossy(&control.stdout);
+    assert!(control.status.success() && told.contains("1 passed"), "{told}");
+    assert_ne!(connections(&asked, &mut own), 0, "with OCSP allowed, the server is asked: {told}");
+}
+
+#[test]
+#[ignore = "run by the other one, which listens"]
+fn with_ocsp_allowed() {
+    println!("{:?}", check(Flags::VALIDATE_CERTIFICATE));
 }
