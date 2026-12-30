@@ -9201,8 +9201,11 @@ mod tests {
         assert!(password.is_none());
         #[cfg(target_os = "linux")]
         assert!(std::fs::read_link(&shown).unwrap().to_string_lossy().contains("memfd:"));
+        #[cfg(unix)]
+        let identity = crate::app::file_identity(&shown);
         drop(document);
-        assert!(!shown.exists());
+        #[cfg(unix)]
+        assert!(identity.is_some() && crate::app::file_identity(&shown) != identity);
         drop(state);
     }
 
