@@ -76,6 +76,17 @@ impl Output {
         Ok(pdf_write::save_with_edits(&self.source, target, &self.edits)?)
     }
 
+    /// "Save As…": with nothing changed, the very same file.
+    pub fn save_copy(&self, target: &Path) -> Result<(), AppError> {
+        if self.changed {
+            return self.save(target);
+        }
+        if self.refuse_source(target).is_err() {
+            return Ok(());
+        }
+        Ok(pdf_write::copy_exactly(&self.source, target)?)
+    }
+
     /// As [`Self::save`], for a file that is not to replace the open document.
     pub fn save_apart(&self, target: &Path) -> Result<(), AppError> {
         self.refuse_source(target)?;
@@ -395,6 +406,7 @@ mod tests {
     /// checked, and leaves nothing for the system's filters to put together.
     #[test]
     fn what_is_printed_is_what_is_saved() {
+        let _spool = crate::print::tests::temp_dir_guard();
         let folder = PrivateFolder::new("test-printed").unwrap();
         let state = with_every_change(&folder);
         let output = Output::of(&state).unwrap();
@@ -436,6 +448,7 @@ mod tests {
 
     #[test]
     fn a_change_that_cannot_be_included_leaves_no_copy() {
+        let _spool = crate::print::tests::temp_dir_guard();
         let folder = PrivateFolder::new("test-left-out").unwrap();
         let state = with_every_change(&folder);
         std::fs::remove_file(folder.0.join("new.png")).unwrap();
@@ -473,5 +486,44 @@ mod tests {
             assert!(matches!(result, Err(AppError::SameFile { .. })), "{result:?}");
         }
         assert_eq!(std::fs::read(&output.source).unwrap(), before);
+    }
+
+    #[test]
+    fn without_qpdf_nothing_comes_out_that_lacks_a_change() {
+        let _spool = crate::print::tests::temp_dir_guard();
+        const HERE: &str = "OPENPDFREADER_TEST_WITHOUT_QPDF";
+        if std::env::var_os(HERE).is_none() {
+            // Which programs there are is a matter of the whole process.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "outputs::tests::without_qpdf_nothing_comes_out_that_lacks_a_change", "--nocapture"])
+                .env(HERE, "1")
+                .env("PATH", "/nonexistent")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let folder = PrivateFolder::new("no-qpdf-test").unwrap();
+        let mut state = AppState::default();
+        state.set_document(Document::open(&corpus("text.pdf")).unwrap());
+        state.rotate_pages(&[0], true);
+        // Nothing here needs it.
+        assert!(crate::print::spool(&Output::of(&state).unwrap()).is_ok());
+        state.set_document(Document::open(&corpus("form.pdf")).unwrap());
+        state.set_form_value("subscribe", FormValue::Checkbox(true));
+        let output = Output::of(&state).unwrap();
+        let missing = |result: Result<(), AppError>| {
+            assert!(matches!(result, Err(AppError::Write(WriteError::NoQpdf))), "{result:?}");
+        };
+        missing(crate::print::spool(&output).map(|_| ()));
+        let target = folder.file();
+        let encryption = Encryption {
+            user_password: "a".into(),
+            owner_password: "b".into(),
+            permissions: Permissions::default(),
+        };
+        missing(output.save_protected(&target, &encryption));
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
     }
 }

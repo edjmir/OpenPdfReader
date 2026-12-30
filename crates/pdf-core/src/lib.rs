@@ -326,6 +326,9 @@ pub enum SignatureCoverage {
     WholeFile,
     /// Something is left out: added afterwards, or never signed.
     Part,
+    /// The bytes it names are not in this file: it was written anew after it
+    /// was signed.
+    Mismatch,
     /// It could not be found out.
     Unknown,
 }

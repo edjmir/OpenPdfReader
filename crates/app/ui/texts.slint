@@ -14,11 +14,14 @@ export enum Why {
     page, drawing, picture, not-a-picture,
     ocr, ocr-language,
     print-dialog, printing, print-unsupported,
-    no-settings-folder, same-file,
+    no-settings-folder, same-file, no-qpdf,
 }
 
 // What is wrong with a stamp or with its new name.
 export enum StampProblem { gone, taken, no-name, dot, characters, long, unreadable, empty }
+
+// What would leave the digital signatures without value.
+export enum SignedStep { none, save, save-as, protect }
 
 // What a copy has that the original has not, for the name of its file.
 export enum CopyKind {
@@ -60,6 +63,7 @@ export global Texts {
             : reason == Why.printing ? @tr("The system did not accept the document.")
             : reason == Why.print-unsupported ? @tr("Printing is not available on this system yet.")
             : reason == Why.no-settings-folder ? @tr("There is no folder for the settings of the program.")
+            : reason == Why.no-qpdf ? @tr("The program “qpdf” is missing, and this can't be done without it. Install it and try again.")
             : reason == Why.same-file ? @tr("That is the open document, and a copy can't replace it.")
             : @tr("Something unexpected happened.");
     }
@@ -356,7 +360,7 @@ export global Texts {
             : @tr("It could not be checked whether the document changed since it was signed."));
     }
     public pure function unknown-signer() -> string { return @tr("Unknown signer"); }
-    public pure function signed-at(date: string) -> string { return @tr("Signed: {}", date); }
+    public pure function signed-at(date: string) -> string { return @tr("Signing date (by the signer's clock): {}", date); }
     public pure function issued-by(name: string) -> string { return @tr("Issued by: {}", name); }
     public pure function expires(date: string) -> string { return @tr("Expires: {}", date); }
 }

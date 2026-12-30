@@ -1,6 +1,7 @@
 //! What each signature covers, over signed files of the corpus
 //! (`generate_signed.py`), and what Poppler says of the same ones.
 
+use std::sync::{Mutex, PoisonError};
 use std::path::{Path, PathBuf};
 
 use pdf_core::{CertificateStatus, PdfDocument, SignatureCoverage, SignatureStatus};
@@ -13,6 +14,10 @@ fn corpus(name: &str) -> PathBuf {
 
 /// Both answers for the signature called `field`.
 fn check(name: &str, field: &str) -> (SignatureStatus, SignatureCoverage) {
+    // With several signed documents open at once, NSS may refuse to check a
+    // certificate (SEC_ERROR_REUSED_ISSUER_AND_SERIAL).
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let document = PopplerDocument::open(&corpus(name)).unwrap();
     let signatures = document.signatures();
     let signature = signatures
@@ -24,7 +29,7 @@ fn check(name: &str, field: &str) -> (SignatureStatus, SignatureCoverage) {
         assert!(matches!(
             signature.certificate_status,
             CertificateStatus::UnknownIssuer | CertificateStatus::UntrustedIssuer
-        ));
+        ), "{signatures:?}");
     }
     let coverage = signature_coverage(&corpus(name), None).unwrap();
     assert_eq!(coverage.len(), signatures.len(), "both engines see the same signatures");

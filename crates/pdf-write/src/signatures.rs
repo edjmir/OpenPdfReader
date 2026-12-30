@@ -95,16 +95,25 @@ fn coverage(document: &Document, signature: &Dictionary, bytes: &[u8]) -> Option
     };
     let end = start.checked_add(length)?;
     let covers_to = rest.checked_add(rest_length)?;
-    let gap = bytes.get(end..rest)?;
-    if covers_to > bytes.len() {
-        return None;
-    }
     // What is left out in the middle must be the signature, and only it.
     let Ok(Object::String(contents, _)) = signature.get(b"Contents") else {
         return None;
     };
+    // The signature lies in the gap, unless the file is not the signed one.
+    let gap = bytes.get(end..rest).filter(|gap| covers_to <= bytes.len() && holds(gap, contents));
+    let Some(gap) = gap else {
+        return Some(SignatureCoverage::Mismatch);
+    };
     let whole = start == 0 && covers_to == bytes.len() && is_hexadecimal_of(gap, contents);
     Some(if whole { SignatureCoverage::WholeFile } else { SignatureCoverage::Part })
+}
+
+/// Whether the digits of `contents` are somewhere in `written`.
+fn holds(written: &[u8], contents: &[u8]) -> bool {
+    let digits: Vec<u8> =
+        written.iter().filter(|byte| !byte.is_ascii_whitespace()).map(u8::to_ascii_lowercase).collect();
+    let wanted: Vec<u8> = contents.iter().flat_map(|byte| format!("{byte:02x}").into_bytes()).collect();
+    !wanted.is_empty() && digits.windows(wanted.len()).any(|part| part == wanted)
 }
 
 /// Whether `written` is exactly `<…>`, the digits of `contents`.

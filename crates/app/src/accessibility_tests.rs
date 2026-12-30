@@ -13,7 +13,7 @@ use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, SharedString};
 
-use crate::AppWindow;
+use crate::{AppWindow, SignedStep};
 use crate::app::{AppState, Tool};
 use crate::bindings::{self, SharedAppState};
 use crate::interface_settings::{InterfaceSettings, LanguageChoice};
@@ -269,6 +269,13 @@ fn every_control_has_a_name_and_a_state() {
     screen.settle();
     screen.check_names("closing");
     screen.window.set_close_prompt(false);
+    for step in [SignedStep::Save, SignedStep::SaveAs, SignedStep::Protect] {
+        screen.window.set_signed_step(step);
+        screen.settle();
+        screen.check_names("signed");
+        screen.press(Key::Escape);
+        assert_eq!(screen.window.get_signed_step(), SignedStep::None);
+    }
     screen.window.invoke_organizer_toggle_requested();
     screen.settle();
     screen.check_names("organize");

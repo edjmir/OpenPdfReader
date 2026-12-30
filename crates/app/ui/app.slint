@@ -19,7 +19,7 @@ import { OrganizerGrid, GridCell } from "organizer.slint";
 import { FocusRing, Keyboard, Zone } from "controls.slint";
 import { StampLibrary, StampRow } from "stamp_library.slint";
 import { FontPicker } from "font_picker.slint";
-import { CopyKind, LinkProblem, SignatureState, StampProblem, Texts, Why } from "texts.slint";
+import { CopyKind, LinkProblem, SignatureState, SignedStep, StampProblem, Texts, Why } from "texts.slint";
 import { MenuKeys, MenuLayer, MenuRow, MenuTitle } from "menu.slint";
 
 // One digital signature, precomputed by Rust for the signatures panel.
@@ -30,7 +30,7 @@ export struct SignatureRow {
     kind: int,        // 1 = warning, 2 = error
 }
 
-export { Theme, Texts, Why, StampProblem, CopyKind, SignatureState, LinkProblem }
+export { Theme, Texts, Why, StampProblem, CopyKind, SignatureState, SignedStep, LinkProblem }
 export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow, PaletteColor, MenuKeys, MenuRow }
 
 export component AppWindow inherits Window {
@@ -394,6 +394,10 @@ export component AppWindow inherits Window {
     in property <[FormWidget]> form-widgets: [];
     // "Unsaved changes" prompt shown when closing with pending edits.
     in property <bool> close-prompt: false;
+    // The document to open next, when that is why it is asked.
+    in property <string> close-next;
+    // What would spoil the digital signatures, while it is being asked.
+    in property <SignedStep> signed-step: SignedStep.none;
     // Organizer mode: the content area shows a multi-select thumbnail
     // grid instead of the reading view (toolbar "Organize" / F8).
     in property <bool> organizer: false;
@@ -735,6 +739,9 @@ export component AppWindow inherits Window {
     callback close-save-as();
     callback close-discard();
     callback close-cancel();
+    callback signed-copy();
+    callback signed-replace();
+    callback signed-cancel();
 
     title: root.document-name == ""
         ? "OpenPdfReader"
@@ -759,7 +766,7 @@ export component AppWindow inherits Window {
     // by `enabled`) — otherwise Ctrl+O would fire behind the password prompt.
     property <bool> modal-open: root.password-prompt || root.encrypt-prompt
         || root.image-prompt || root.edit-text-prompt
-        || root.signatures-prompt || root.stamps-prompt || root.close-prompt
+        || root.signatures-prompt || root.stamps-prompt || root.close-prompt || root.signed-step != SignedStep.none
         || root.info-dialog != 0 || root.writing != "";
     // Menu entries that need a document, plus the modal guard.
     property <bool> menu-ready: root.page-count > 0 && !root.modal-open;
@@ -1540,6 +1547,13 @@ export component AppWindow inherits Window {
             if (root.close-prompt) {
                 if (event.text == Key.Escape) {
                     root.close-cancel();
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.signed-step != SignedStep.none) {
+                if (event.text == Key.Escape) {
+                    root.signed-cancel();
                     return accept;
                 }
                 return reject;
@@ -2707,7 +2721,8 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 spacing: 20px;
                 DialogText {
-                    text: @tr("Save your changes before closing the document?");
+                    text: root.close-next == "" ? @tr("Save your changes before closing the document?")
+                        : @tr("Save your changes before opening “{}”?", root.close-next);
                     spoken: true;
                 }
                 HorizontalLayout {
@@ -2731,6 +2746,43 @@ export component AppWindow inherits Window {
                         primary: true;
                         init => { self.focus(); }
                         clicked => { root.close-save(); }
+                    }
+                }
+            }
+        }
+
+        if root.signed-step != SignedStep.none: Dialog {
+            icon: Icons.triangle-alert;
+            title: @tr("This document has digital signatures");
+            own-focus: true;
+            panel-width: 600px;
+
+            VerticalLayout {
+                spacing: 20px;
+                DialogText {
+                    text: root.signed-step == SignedStep.protect
+                        ? @tr("Protecting it changes the file: its signatures will not be valid in the new one. The signed original stays as it is.")
+                        : root.signed-step == SignedStep.save
+                        ? @tr("With your changes, its signatures will not be valid in the file you save. Save a copy to keep the signed original as it is.")
+                        : @tr("With your changes, its signatures will not be valid in the new file. The signed original stays as it is.");
+                    spoken: true;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.signed-step == SignedStep.save: PushButton {
+                        text: @tr("Replace the original");
+                        clicked => { root.signed-replace(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    PushButton {
+                        text: @tr("Cancel");
+                        clicked => { root.signed-cancel(); }
+                    }
+                    PushButton {
+                        text: root.signed-step == SignedStep.protect ? @tr("Protect a copy…") : @tr("Save a copy…");
+                        primary: true;
+                        init => { self.focus(); }
+                        clicked => { root.signed-copy(); }
                     }
                 }
             }

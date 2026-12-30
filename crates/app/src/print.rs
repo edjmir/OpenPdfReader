@@ -90,10 +90,9 @@ pub(crate) fn spool(output: &Output) -> Result<std::fs::File, AppError> {
     let folder = PrivateFolder::new("print")?;
     let target = folder.file();
     output.save(&target)?;
-    // Without qpdf it still prints, as well as the system's filters can.
-    if let Err(error) = pdf_write::flatten_for_printing(&target) {
-        eprintln!("the annotations go to the printer as they are: {error}");
-    }
+    // Better no paper than one that lacks a change: the system's filters lose
+    // some annotations.
+    pdf_write::flatten_for_printing(&target)?;
     std::fs::File::open(&target).map_err(|source| AppError::Io { path: target, source })
 }
 
@@ -195,7 +194,7 @@ pub async fn print(_request: PrintRequest, _preparing: impl Fn(bool)) -> Result<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use std::io::Read;
@@ -208,7 +207,7 @@ mod tests {
     /// writing (or its read-back copy) would be miscounted as a leftover.
     static TEMP_DIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn temp_dir_guard() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn temp_dir_guard() -> std::sync::MutexGuard<'static, ()> {
         // A failed test poisons the lock; the others should still run.
         TEMP_DIR.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -253,7 +252,7 @@ mod tests {
                         entry
                             .file_name()
                             .to_string_lossy()
-                            .starts_with("openpdfreader-print-")
+                            .starts_with(&format!("openpdfreader-print-{}-", std::process::id()))
                     })
                     .count()
             })

@@ -48,6 +48,7 @@ pub fn reason(texts: &Texts, error: &AppError) -> SharedString {
             WriteError::Save(_) => Why::NotWritten,
             WriteError::Verify(_) => Why::NotVerified,
             WriteError::Encrypt(_) => Why::NotEncrypted,
+            WriteError::NoQpdf => Why::NoQpdf,
             WriteError::NotIncluded(_) => Why::Structure,
         },
         AppError::Picture { .. } => Why::NotAPicture,
@@ -140,7 +141,7 @@ pub fn signature_status(texts: &Texts, signature: &pdf_core::SignatureField) -> 
     let status = texts.invoke_signature_covering(state, match signature.coverage {
         pdf_core::SignatureCoverage::WholeFile => 0,
         pdf_core::SignatureCoverage::Part => 1,
-        pdf_core::SignatureCoverage::Unknown => 2,
+        pdf_core::SignatureCoverage::Unknown | pdf_core::SignatureCoverage::Mismatch => 2,
     });
     (status, kind)
 }
