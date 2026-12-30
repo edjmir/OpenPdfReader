@@ -227,6 +227,20 @@ pub struct ImageEdit {
     pub replacement: std::path::PathBuf,
 }
 
+/// What stays where it is when a line gets longer or shorter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextAlignment {
+    /// Its start.
+    #[default]
+    Left,
+    /// Its middle.
+    Center,
+    /// Its end.
+    Right,
+    /// Both ends: the spaces between its words change.
+    Justified,
+}
+
 /// A text-run replacement: swap `original` for `replacement` on `page`,
 /// keeping the run's position and font (no reflow). Located by matching the
 /// text-show operators' decoded text to `original`.
@@ -245,6 +259,8 @@ pub struct TextEdit {
     /// crop-relative points) — used to pick the nearest occurrence when the
     /// text appears more than once on the page. `None` = first occurrence.
     pub anchor: Option<PageRect>,
+    /// What stays in place of the line it is in.
+    pub alignment: TextAlignment,
 }
 
 /// A new value to write into a form field, keyed by fully-qualified name.

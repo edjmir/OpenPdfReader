@@ -6,7 +6,7 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CheckBox, Dialog, DialogText, Field, Icon, LabeledField, PaletteColor, PushButton } from "controls.slint";
+import { CheckBox, Dialog, DialogText, Field, Icon, LabeledField, PaletteColor, PushButton, RadioRow } from "controls.slint";
 import { MainBar } from "main_bar.slint";
 import { ToolRail } from "tool_rail.slint";
 import { OptionsBar } from "options_bar.slint";
@@ -356,6 +356,14 @@ export component AppWindow inherits Window {
     in property <bool> edit-text-margin-warning: false;
     in property <bool> edit-text-overlap-warning: false;
     in-out property <string> edit-text-replacement;
+    // 0 left, 1 center, 2 right, 3 justified.
+    in property <int> edit-text-alignment: 0;
+    callback edit-text-alignment-selected(int);
+    in property <bool> edit-text-offer-left: false;
+    // The page does not show the change until it is made.
+    in property <bool> edit-text-preview-off: false;
+    // Where the dialog goes: 1 at the top, 2 at the bottom.
+    in property <int> edit-text-place: 0;
     callback edit-text-requested();
     callback edit-text-submitted();
     callback edit-text-changed();
@@ -2438,10 +2446,11 @@ export component AppWindow inherits Window {
             icon: Icons.pen-line;
             title: @tr("Replace text");
             own-focus: true;
-            panel-width: 480px;
+            panel-width: 520px;
+            place: root.edit-text-place;
 
             VerticalLayout {
-                spacing: 12px;
+                spacing: 10px;
                 DialogText {
                     text: @tr("Original");
                     tone: 1;
@@ -2459,6 +2468,26 @@ export component AppWindow inherits Window {
                     init => { self.take-focus(); }
                     edited => { root.edit-text-changed(); }
                     accepted => { root.edit-text-submitted(); }
+                }
+                DialogText {
+                    text: @tr("Alignment");
+                    tone: 1;
+                }
+                HorizontalLayout {
+                    spacing: 20px;
+                    alignment: start;
+                    for index in 4: RadioRow {
+                        text: index == 0 ? @tr("alignment" => "Left") : index == 1 ? @tr("alignment" => "Centered")
+                            : index == 2 ? @tr("alignment" => "Right") : @tr("alignment" => "Justified");
+                        accessible-label: @tr("Alignment: {}", self.text);
+                        active: root.edit-text-alignment == index;
+                        clicked => { root.edit-text-alignment-selected(index); }
+                    }
+                }
+                if root.edit-text-preview-off: DialogText {
+                    text: @tr("This document is large: the page will change when you press Replace.");
+                    tone: 1;
+                    font-size: Theme.small-text-size;
                 }
                 if root.edit-text-error != "": DialogText {
                     text: root.edit-text-error;
@@ -2482,6 +2511,10 @@ export component AppWindow inherits Window {
                     PushButton {
                         text: @tr("Cancel");
                         clicked => { root.edit-text-cancelled(); }
+                    }
+                    if root.edit-text-offer-left: PushButton {
+                        text: @tr("Align left");
+                        clicked => { root.edit-text-alignment-selected(0); }
                     }
                     PushButton {
                         text: root.edit-text-fallback-warning || root.edit-text-margin-warning

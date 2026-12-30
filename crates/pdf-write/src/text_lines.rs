@@ -15,11 +15,12 @@ use std::ops::RangeInclusive;
 
 use lopdf::content::Operation;
 use lopdf::{Object, StringFormat};
-use pdf_core::PageRect;
+use pdf_core::{PageRect, TextAlignment};
 
 use crate::annotations::PageFrame;
 use crate::content_stream::PICTURE;
 use crate::font_facts::FontFacts;
+use crate::text_align::{Scene, Segment};
 use crate::UnsafeEdit;
 
 type Matrix = [f64; 6];
@@ -490,6 +491,8 @@ struct Mark {
     baseline: f64,
     em: f64,
     dot: bool,
+    /// Neither a letter nor a number.
+    sign: bool,
 }
 
 impl Mark {
@@ -509,6 +512,13 @@ struct Row {
 const WORD_GAP: f64 = 0.5;
 /// Gaps wider than this always do.
 const COLUMN_GAP: f64 = 3.0;
+/// The text of a list is not farther than this from its dash.
+const DASH_GAP: f64 = 1.6;
+/// Narrower than this is just kerning.
+const SPACE: f64 = 0.15;
+/// What the spaces of a justified line may be, on average, in ems.
+const NARROWEST: f64 = 0.2;
+const WIDEST: f64 = 0.6;
 
 /// What has to happen to one line for some of its glyphs to change.
 pub(crate) struct LineChange {
@@ -524,16 +534,68 @@ pub(crate) struct LineChange {
     /// Where the text of this column or cell starts and ends.
     from: f64,
     to: f64,
-    /// What follows, and moves.
+    /// The rest of the line, on each side.
+    preceding: HashSet<Place>,
     following: HashSet<Place>,
     graphics: Vec<usize>,
     /// The space there usually is between two words here.
     word_gap: Option<f64>,
-    /// The end of what is there to write on.
-    margin: f64,
+    /// The sides of what is there to write on.
+    margins: (f64, f64),
+    /// How the line seems to be aligned.
+    alignment: TextAlignment,
+    motion: Motion,
     /// All that stays: nothing may end up over it.
     obstacles: Vec<Bounds>,
 }
+
+/// How far each point of a line moves.
+#[derive(Debug, Clone, Default)]
+struct Motion {
+    /// All of it.
+    base: f64,
+    /// From here on it is past the change, and moves this much more.
+    past: (f64, f64),
+    /// And after each of these spaces between words, this much more.
+    gaps: Vec<f64>,
+    widening: f64,
+}
+
+impl Motion {
+    fn before(&self, along: f64) -> f64 {
+        self.base + self.widening * self.gaps.iter().filter(|&&gap| gap < along).count() as f64
+    }
+
+    fn after(&self, along: f64) -> f64 {
+        self.before(along) + self.past.1
+    }
+
+    fn at(&self, along: f64) -> f64 {
+        if along > self.past.0 { self.after(along) } else { self.before(along) }
+    }
+}
+
+/// Where a line was before the first of several edits, so that those that come
+/// later keep the same start, middle or end.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Origin {
+    pub(crate) from: f64,
+    pub(crate) to: f64,
+    /// The space there was between its words.
+    gap: Option<f64>,
+}
+
+/// A line that was edited, to know it again.
+pub(crate) struct EditedLine {
+    pub(crate) origin: Origin,
+    pub(crate) alignment: TextAlignment,
+    baseline: f64,
+    from: f64,
+    to: f64,
+}
+
+/// The spaces between the words would be too wide or too narrow.
+pub(crate) struct BadSpacing;
 
 /// Something about the result that its reader would notice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -598,23 +660,32 @@ impl LineChange {
             .map(|graphic| measured(&graphic.points, axes))
             .filter(|Bounds([x0, y0, x1, y1])| x1 - x0 < 0.2 * em && y1 - y0 > 0.9 * em)
             .collect();
+        let bars: Vec<Bounds> = layout
+            .graphics
+            .iter()
+            .filter(|graphic| graphic.path)
+            .map(|graphic| measured(&graphic.points, axes))
+            .filter(|Bounds([_, y0, _, y1])| y1 - y0 < 0.15 * em)
+            .collect();
         let row = rows
             .iter()
             .position(|row| row.marks.iter().any(|&mark| marks[mark].place == first))
             .or_else(|| nearest(&rows, baseline))
             .ok_or(UnsafeEdit::UnknownPlace)?;
-        let line = Neighbourhood { marks: &marks, rows: &rows, walls: &walls, row, em };
+        let line = Neighbourhood { marks: &marks, rows: &rows, walls: &walls, bars: &bars, row, em };
 
         // From the change to each side, until the column ends.
         let own = |place: &Place| removed.contains(place);
         let mut from = start;
+        let mut preceding = HashSet::new();
         for &mark in rows[row].marks.iter().rev() {
             let mark = &marks[mark];
             if mark.start < start && !own(&mark.place) {
-                if line.parts(mark.end, from) {
+                if line.parts(mark.end, from) || line.leads_to(mark.end) {
                     break;
                 }
                 from = from.min(mark.start);
+                preceding.insert(mark.place);
             }
         }
         let mut to = end;
@@ -670,6 +741,45 @@ impl LineChange {
             }
         }
 
+        // The same before the change.
+        let mut grown = true;
+        while grown {
+            grown = false;
+            for (index, other) in rows.iter().enumerate() {
+                if index == row || (other.baseline - baseline).abs() > 1.1 * em {
+                    continue;
+                }
+                for piece in pieces(other, &marks, em) {
+                    let (left, right) = (marks[piece[0]].start, piece.iter().map(|&mark| marks[mark].end).fold(f64::MIN, f64::max));
+                    let free = |place: &Place| !following.contains(place) && !preceding.contains(place) && !own(place);
+                    if !piece.iter().any(|&mark| free(&marks[mark].place))
+                        || (left + right) / 2.0 >= end
+                        || line.parts(right, from)
+                        || !line.owns(other, left, right, (from, to))
+                    {
+                        continue;
+                    }
+                    let new: Vec<Place> = piece.iter().map(|&mark| marks[mark].place).filter(free).collect();
+                    preceding.extend(new);
+                    from = from.min(left);
+                    grown = true;
+                }
+            }
+            for &mark in rows[row].marks.iter().rev() {
+                let mark = &marks[mark];
+                if mark.end <= from + 0.2 * em && !preceding.contains(&mark.place) && !own(&mark.place) {
+                    if line.parts(mark.end, from) || line.leads_to(mark.end) {
+                        break;
+                    }
+                    from = from.min(mark.start);
+                    preceding.insert(mark.place);
+                    grown = true;
+                }
+            }
+        }
+
+        let page = measured(&area.corners(), axes);
+        let alignment = line.scene(layout, (from, to), page, axes).alignment();
         let word_gap = typical(gaps_between_words(layout, &rows[row], &marks, (from, to)));
         let mut change = Self {
             axes,
@@ -682,10 +792,13 @@ impl LineChange {
             em,
             from,
             to,
+            preceding,
             following,
             graphics: Vec::new(),
             word_gap,
-            margin: line.margin(measured(&area.corners(), axes), (from, to)),
+            margins: line.margins(page, (from, to)),
+            alignment,
+            motion: Motion::default(),
             obstacles: Vec::new(),
         };
         change.graphics = (0..layout.graphics.len())
@@ -693,7 +806,7 @@ impl LineChange {
             .collect();
         change.obstacles = marks
             .iter()
-            .filter(|mark| !change.removed.contains(&mark.place) && !change.following.contains(&mark.place))
+            .filter(|mark| !change.removed.contains(&mark.place) && !change.in_line(&mark.place))
             .map(Mark::bounds)
             .chain(walls.iter().copied())
             .chain(
@@ -705,22 +818,136 @@ impl LineChange {
         Ok(change)
     }
 
-    /// Whether a drawing belongs to what follows the change: a fraction bar, the
-    /// rest of an underline, a small picture. `near` tells if it is closer to
-    /// this line than to the others.
+    /// Whether a glyph is of the rest of the line.
+    fn in_line(&self, place: &Place) -> bool {
+        self.preceding.contains(place) || self.following.contains(place)
+    }
+
+    /// Whether a drawing belongs to the line: a fraction bar, an underline, a
+    /// small picture. `near` tells if it is closer to this line than to the
+    /// others.
     fn takes(&self, graphic: &Graphic, near: bool) -> bool {
         let Bounds([left, bottom, right, top]) = measured(&graphic.points, self.axes);
         let em = self.em;
         let inside = left > self.from - 0.15 * em && right < self.to + 0.15 * em;
         let level = bottom > self.baseline - 1.1 * em && top < self.baseline + 1.6 * em;
         let wall = graphic.path && right - left < 0.2 * em && top - bottom > 0.9 * em;
-        let after = if graphic.path { right > self.end - 0.1 * em } else { left > self.end - 0.1 * em };
-        near && inside && level && after && !wall
+        near && inside && level && !wall
     }
 
-    /// Whether a point is past the change, and so moves with what follows.
-    fn follows(&self, along: f64) -> bool {
-        along > self.end - 0.15 * self.em
+    /// How the line seems to be aligned.
+    pub(crate) fn alignment(&self) -> TextAlignment {
+        self.alignment
+    }
+
+    /// The one of `lines` that this one is, if it was edited before. If its ends
+    /// are not where that edit left them, it is something else by now.
+    pub(crate) fn known<'a>(&self, lines: &'a [EditedLine]) -> Option<&'a EditedLine> {
+        let slack = 0.1 * self.em;
+        lines.iter().rev().find(|line| {
+            (line.baseline - self.baseline).abs() < slack
+                && (line.from - self.from).abs() < slack
+                && (line.to - self.to).abs() < slack
+        })
+    }
+
+    /// Decides where each part of the line goes for `insertion` to take the place
+    /// of what is removed, keeping the start, the middle or the end of the line
+    /// where `origin` has it (where they are now, by default). `insertion` gets
+    /// its share of what the spaces of a justified line change.
+    pub(crate) fn align(
+        &mut self,
+        layout: &Layout,
+        insertion: &mut Insertion,
+        alignment: TextAlignment,
+        origin: Option<Origin>,
+    ) -> Result<EditedLine, BadSpacing> {
+        let em = self.em;
+        let scale = layout.shows[self.first.0].scale();
+        let marks = marks(layout, self.axes);
+        let side = |places: &HashSet<Place>| -> Vec<(f64, f64)> {
+            marks.iter().filter(|mark| places.contains(&mark.place)).map(|mark| (mark.start, mark.end)).collect()
+        };
+        let (left, right) = (side(&self.preceding), side(&self.following));
+        let last = left.iter().map(|&(_, end)| end).fold(f64::MIN, f64::max);
+        let next = right.first().map_or(f64::INFINITY, |&(start, _)| start);
+        let empty = insertion.advance() == 0.0;
+
+        // The spaces between words as the line will have them.
+        let mut gaps = holes(&left, em);
+        gaps.extend(holes(&right, em));
+        if !left.is_empty() && !(empty && right.is_empty()) && self.start - last > SPACE * em {
+            gaps.push((last, self.start));
+        }
+        if !empty && next.is_finite() && next - self.end > SPACE * em {
+            gaps.push((self.end, next));
+        }
+        let inner = insertion.spaces();
+        let count = gaps.len() + inner;
+
+        // As if it were aligned to the left.
+        let distance = self.start + insertion.advance() * scale - self.end;
+        let to = if empty && right.is_empty() { last.max(self.from) } else { self.to + distance };
+        let now = Origin { from: self.from, to: self.to, gap: self.word_gap };
+        let origin = origin.unwrap_or(now);
+        let mut widening = 0.0;
+        let mut base = match alignment {
+            TextAlignment::Left | TextAlignment::Justified => origin.from - self.from,
+            TextAlignment::Center => (origin.from + origin.to - self.from - to) / 2.0,
+            TextAlignment::Right => origin.to - to,
+        };
+        if base.abs() < 1e-3 * em {
+            base = 0.0;
+        }
+        if alignment == TextAlignment::Justified {
+            let missing = (origin.to - origin.from) - (to - self.from);
+            if missing.abs() > 1e-3 * em {
+                if count == 0 {
+                    return Err(BadSpacing);
+                }
+                widening = missing / count as f64;
+                let all = gaps.iter().map(|(start, end)| end - start).sum::<f64>() + insertion.space() * scale;
+                let gap = all / count as f64 + widening;
+                let usual = origin.gap.unwrap_or(0.3 * em);
+                if gap < (0.8 * usual).min(NARROWEST * em) || gap > (1.3 * usual).max(WIDEST * em) {
+                    return Err(BadSpacing);
+                }
+                insertion.widen(widening / scale);
+            }
+        }
+        self.motion = Motion {
+            base,
+            past: (self.end - 0.15 * em, distance + widening * inner as f64),
+            gaps: gaps.iter().map(|(start, end)| (start + end) / 2.0).collect(),
+            widening,
+        };
+        Ok(EditedLine {
+            origin,
+            alignment,
+            baseline: self.baseline,
+            from: self.from + base,
+            to: to + base + widening * count as f64,
+        })
+    }
+
+    /// Where what takes the place of the removed text starts.
+    fn insertion_start(&self) -> f64 {
+        self.start + self.motion.before(self.start)
+    }
+
+    /// How far each glyph of the rest of the line moves.
+    fn moves(&self, marks: &[Mark]) -> HashMap<Place, f64> {
+        marks
+            .iter()
+            .filter_map(|mark| {
+                let along = (mark.start + mark.end) / 2.0;
+                if self.following.contains(&mark.place) {
+                    Some((mark.place, self.motion.after(along)))
+                } else {
+                    self.preceding.contains(&mark.place).then(|| (mark.place, self.motion.before(along)))
+                }
+            })
+            .collect()
     }
 
     /// The space there usually is between two words here, in the units of the
@@ -746,25 +973,18 @@ impl LineChange {
         }
     }
 
-    /// How far what follows has to move for `advance` to take the place of what
-    /// is removed (in the units of the text of the first operator).
-    fn distance(&self, layout: &Layout, advance: f64) -> f64 {
-        self.start + advance * layout.shows[self.first.0].scale() - self.end
-    }
-
     /// What would be wrong with the page.
     pub(crate) fn crowding(&self, layout: &Layout, insertion: &Insertion) -> Crowding {
-        let distance = self.distance(layout, insertion.advance());
-        let new = Bounds([
-            self.start,
-            self.baseline - 0.2 * self.em,
-            self.start + insertion.advance() * layout.shows[self.first.0].scale(),
-            self.baseline + 0.7 * self.em,
-        ]);
-        let old = Bounds([self.start, new.0[1], self.end, new.0[3]]);
-        let mut pairs = vec![(old, new, layout.shows[self.first.0].clip)];
-        for mark in marks(layout, self.axes) {
-            if self.following.contains(&mark.place) {
+        let (bottom, top) = (self.baseline - 0.2 * self.em, self.baseline + 0.7 * self.em);
+        let start = self.insertion_start();
+        let show = &layout.shows[self.first.0];
+        let new = Bounds([start, bottom, start + insertion.advance() * show.scale(), top]);
+        let old = Bounds([self.start, bottom, self.end, top]);
+        let mut pairs = vec![(old, new, show.clip)];
+        let marks = marks(layout, self.axes);
+        let moves = self.moves(&marks);
+        for mark in &marks {
+            if let Some(distance) = moves.get(&mark.place) {
                 let before = mark.bounds();
                 let [x0, y0, x1, y1] = before.0;
                 let after = Bounds([x0 + distance, y0, x1 + distance, y1]);
@@ -773,24 +993,34 @@ impl LineChange {
         }
         let slack = 0.04 * self.em;
         // Two words with no space between them are one on top of the other.
-        let near = |Bounds([x0, y0, x1, y1]): Bounds| Bounds([x0, y0, x1 + 0.14 * self.em, y1]);
+        let near = |Bounds([x0, y0, x1, y1]): Bounds, leftwards: bool| {
+            let space = 0.14 * self.em;
+            if leftwards { Bounds([x0 - space, y0, x1, y1]) } else { Bounds([x0, y0, x1 + space, y1]) }
+        };
         let mut crowding = Crowding::default();
+        let (mut from, mut to) = (f64::INFINITY, f64::MIN);
         for (before, after, clip) in pairs {
-            let (was, is) = (before.0[2], after.0[2]);
-            let longer = is > was + 0.01;
-            let limit = clip.map_or(f64::INFINITY, |clip| measured(&clip.corners(), self.axes).0[2]);
-            crowding.past_margin |= longer && is > self.margin.min(limit) + 0.5;
-            crowding.overlaps |= self
-                .obstacles
-                .iter()
-                .any(|&other| near(after).touches(other, slack) && !near(before).touches(other, slack));
+            let ([was_from, _, was_to, _], [is_from, _, is_to, _]) = (before.0, after.0);
+            let (first, last) = clip.map_or((f64::MIN, f64::INFINITY), |clip| {
+                let Bounds([first, _, last, _]) = measured(&clip.corners(), self.axes);
+                (first, last)
+            });
+            crowding.past_margin |= is_to > was_to + 0.01 && is_to > self.margins.1.min(last) + 0.5;
+            crowding.past_margin |= is_from < was_from - 0.01 && is_from < self.margins.0.max(first) - 0.5;
+            for leftwards in [is_from < was_from - 0.01, false] {
+                crowding.overlaps |= self.obstacles.iter().any(|&other| {
+                    near(after, leftwards).touches(other, slack) && !near(before, leftwards).touches(other, slack)
+                });
+            }
+            if is_to > is_from {
+                (from, to) = (from.min(is_from), to.max(is_to));
+            }
         }
         // A wall is thinner than any slack.
         crowding.overlaps |= self.obstacles.iter().any(|other| {
             let [left, bottom, right, top] = other.0;
             right - left < 0.2 * self.em
-                && left > self.to - 0.1 * self.em
-                && left < self.to.max(self.end) + distance
+                && ((left > self.to - 0.1 * self.em && left < to) || (right < self.from + 0.1 * self.em && right > from))
                 && bottom < self.baseline + 0.3 * self.em
                 && top > self.baseline + 0.3 * self.em
         });
@@ -804,7 +1034,8 @@ impl LineChange {
         operations: &[Operation],
         insertion: &Insertion,
     ) -> HashMap<usize, Vec<Operation>> {
-        let distance = self.distance(layout, insertion.advance());
+        let moves = self.moves(&marks(layout, self.axes));
+        let start = self.motion.before(self.start);
         let mut written: HashMap<usize, Vec<Operation>> = HashMap::new();
         // How far the pen is from where it was at the same glyph.
         let mut off = 0.0;
@@ -813,7 +1044,7 @@ impl LineChange {
                 off = 0.0;
             }
             let touched = show.glyphs().any(|(item, _)| {
-                self.removed.contains(&(order, item)) || self.following.contains(&(order, item))
+                self.removed.contains(&(order, item)) || moves.get(&(order, item)).is_some_and(|&step| step != 0.0)
             });
             if !touched && f64::abs(off) < 1e-9 {
                 continue;
@@ -827,18 +1058,22 @@ impl LineChange {
                     Item::Glyph(glyph) => {
                         let gone = self.removed.contains(&place);
                         if place == self.first {
-                            line.shift(-off);
+                            let start = start / show.scale();
+                            line.shift(start - off);
                             line.insert(insertion, &operations[show.font_index]);
-                            off = insertion.advance();
+                            off = start + insertion.advance();
                         }
                         if gone {
                             off -= glyph.advance;
                             continue;
                         }
-                        let wanted =
-                            if self.following.contains(&place) { distance / show.scale() } else { 0.0 };
-                        line.shift(wanted - off);
-                        off = wanted;
+                        // (Where a space is does not matter.)
+                        let blank = !glyph.text.is_empty() && glyph.text.chars().all(char::is_whitespace);
+                        if !blank {
+                            let wanted = moves.get(&place).map_or(0.0, |step| step / show.scale());
+                            line.shift(wanted - off);
+                            off = wanted;
+                        }
                         line.push(&glyph.code);
                     }
                 }
@@ -846,17 +1081,23 @@ impl LineChange {
             written.insert(show.index, line.finish(&operations[show.index]));
         }
 
-        let step = self.axes.step(distance);
         for &index in &self.graphics {
             let graphic = &layout.graphics[index];
-            let Some(local) = undone(graphic.matrix, step) else { continue };
+            let Bounds([left, _, right, _]) = measured(&graphic.points, self.axes);
             if graphic.path {
+                if self.motion.at(left) == 0.0 && self.motion.at(right) == 0.0 {
+                    continue;
+                }
                 for index in graphic.operators.clone() {
-                    if let Some(moved) = self.moved_path(&operations[index], graphic.matrix, local) {
+                    if let Some(moved) = self.moved_path(&operations[index], graphic.matrix) {
                         written.insert(index, vec![moved]);
                     }
                 }
             } else {
+                let step = self.motion.at((left + right) / 2.0);
+                let Some(local) = undone(graphic.matrix, self.axes.step(step)).filter(|_| step != 0.0) else {
+                    continue;
+                };
                 let index = *graphic.operators.start();
                 let shift = [1.0, 0.0, 0.0, 1.0, local.0, local.1].map(real).to_vec();
                 written.insert(
@@ -874,10 +1115,12 @@ impl LineChange {
         written
     }
 
-    /// A path operator with its points past the change moved by `step`.
-    fn moved_path(&self, operation: &Operation, matrix: Matrix, step: Point) -> Option<Operation> {
-        let follows = |point: Point| self.follows(self.axes.measure(apply(matrix, point)).0);
-        let moved = |(x, y): Point| if follows((x, y)) { (x + step.0, y + step.1) } else { (x, y) };
+    /// A path operator with each of its points where it goes.
+    fn moved_path(&self, operation: &Operation, matrix: Matrix) -> Option<Operation> {
+        let moved = |(x, y): Point| {
+            let step = self.axes.step(self.motion.at(self.axes.measure(apply(matrix, (x, y))).0));
+            undone(matrix, step).map_or((x, y), |(dx, dy)| (x + dx, y + dy))
+        };
         let operands = if operation.operator == "re" {
             let [x, y, width, height] = numbers::<4>(operation)?;
             let (x0, y0) = moved((x, y));
@@ -899,7 +1142,7 @@ impl LineChange {
     }
 
     /// How the line moves, for what lies over the page.
-    pub(crate) fn shift(&self, layout: &Layout, insertion: &Insertion, frame: PageFrame) -> LineShift {
+    pub(crate) fn shift(&self, frame: PageFrame) -> LineShift {
         LineShift {
             frame,
             axes: self.axes,
@@ -907,8 +1150,7 @@ impl LineChange {
             em: self.em,
             from: self.from,
             to: self.to,
-            end: self.end,
-            distance: self.distance(layout, insertion.advance()),
+            motion: self.motion.clone(),
         }
     }
 
@@ -952,8 +1194,7 @@ pub struct LineShift {
     em: f64,
     from: f64,
     to: f64,
-    end: f64,
-    distance: f64,
+    motion: Motion,
 }
 
 impl LineShift {
@@ -963,18 +1204,17 @@ impl LineShift {
         let Bounds([left, bottom, right, top]) = measured(&area.corners(), self.axes);
         let em = self.em;
         let middle = (bottom + top) / 2.0;
-        let past = |along: f64| along > self.end - 0.15 * em;
         if !(self.baseline - 0.5 * em..=self.baseline + 1.1 * em).contains(&middle)
             || top - bottom > 2.5 * em
             || left < self.from - 0.5 * em
             || right > self.to + 0.5 * em
-            || !past(right)
+            || (self.motion.at(left) == 0.0 && self.motion.at(right) == 0.0)
         {
             return None;
         }
-        let (dx, dy) = self.axes.step(self.distance);
         let corners = area.corners().map(|(x, y)| {
-            if past(self.axes.measure((x, y)).0) { (x + dx, y + dy) } else { (x, y) }
+            let (dx, dy) = self.axes.step(self.motion.at(self.axes.measure((x, y)).0));
+            (x + dx, y + dy)
         });
         Some(Bounds::of(&corners))
     }
@@ -1021,7 +1261,7 @@ fn marks(layout: &Layout, axes: Axes) -> Vec<Mark> {
             }
             let (a, baseline) = axes.measure(show.point(glyph.pen));
             let (b, _) = axes.measure(show.point(glyph.pen + glyph.width));
-            marks.push(Mark { place: (order, item), start: a.min(b), end: a.max(b), baseline, em: show.em(), dot: glyph.text == "." });
+            marks.push(Mark { place: (order, item), start: a.min(b), end: a.max(b), baseline, em: show.em(), dot: glyph.text == ".", sign: !glyph.text.contains(char::is_alphanumeric) });
         }
     }
     marks.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -1068,6 +1308,19 @@ fn pieces(row: &Row, marks: &[Mark], em: f64) -> Vec<Vec<usize>> {
     pieces
 }
 
+/// The spaces that nothing covers between `intervals`, which are in order.
+fn holes(intervals: &[(f64, f64)], em: f64) -> Vec<(f64, f64)> {
+    let mut holes = Vec::new();
+    let mut reached = f64::INFINITY;
+    for &(start, end) in intervals {
+        if start - reached > SPACE * em {
+            holes.push((reached, start));
+        }
+        reached = if reached.is_finite() { reached.max(end) } else { end };
+    }
+    holes
+}
+
 /// The gaps between the words of a line, narrow ones being just kerning.
 fn gaps_between_words(layout: &Layout, row: &Row, marks: &[Mark], (from, to): (f64, f64)) -> Vec<f64> {
     let line: Vec<&Mark> =
@@ -1080,7 +1333,7 @@ fn gaps_between_words(layout: &Layout, row: &Row, marks: &[Mark], (from, to): (f
                 .is_some_and(|glyph| glyph.text.ends_with(char::is_alphanumeric))
         })
         .map(|pair| pair[1].start - pair[0].end)
-        .filter(|&gap| gap > 0.15 * row.em && gap < 1.5 * row.em)
+        .filter(|&gap| gap > SPACE * row.em && gap < 1.5 * row.em)
         .collect()
 }
 
@@ -1094,6 +1347,8 @@ struct Neighbourhood<'a> {
     marks: &'a [Mark],
     rows: &'a [Row],
     walls: &'a [Bounds],
+    /// What can be the bar of a fraction.
+    bars: &'a [Bounds],
     row: usize,
     em: f64,
 }
@@ -1123,19 +1378,26 @@ impl Neighbourhood<'_> {
                 .filter(|row| (row.baseline - baseline) * side > 0.6 * self.em && row.em > 0.7 * self.em)
                 .filter(|row| {
                     let ends = |mark: &usize| (self.marks[*mark].start, self.marks[*mark].end);
-                    let left = row.marks.iter().map(ends).any(|(_, end)| end < b && end > a - 12.0 * self.em);
+                    let left = row.marks.iter().map(ends).any(|(_, end)| end < b && end > a - 12.0 * self.em)
+                        // The next line of a cell, with nothing in the one before.
+                        || row.marks.first().map(ends).is_some_and(|(start, _)| (start - b).abs() < 0.03 * self.em);
                     let right = row.marks.iter().map(ends).any(|(start, _)| start > a && start < b + 12.0 * self.em);
                     left && right
                 })
                 .min_by(|a, b| (a.baseline - baseline).abs().total_cmp(&(b.baseline - baseline).abs()))
-                .filter(|row| (row.baseline - baseline).abs() < 3.5 * self.em);
+                .filter(|row| (row.baseline - baseline).abs() < 8.0 * self.em);
             let Some(next) = next else { continue };
+            // Of a row of a table that is farther, only where its cells start.
+            let close = (next.baseline - baseline).abs() < 3.5 * self.em;
             let through = next.marks.iter().any(|&mark| {
                 self.marks[mark].start < b - 0.15 * self.em && self.marks[mark].end > a + 0.15 * self.em
             });
-            if through { crossed += 1 } else { open += 1 }
+            if close {
+                if through { crossed += 1 } else { open += 1 }
+            }
             // The lines of a column, or the cells, start at the same place.
-            if self.gaps(next).any(|(_, start)| (start - b).abs() < 0.03 * self.em) {
+            let first = next.marks.first().map(|&mark| (f64::MIN, self.marks[mark].start));
+            if self.gaps(next).chain(first).any(|(_, start)| (start - b).abs() < 0.03 * self.em) {
                 aligned += 1;
             }
         }
@@ -1146,7 +1408,7 @@ impl Neighbourhood<'_> {
             .filter(|&gap| gap < 1.5)
             .collect();
         others.sort_by(f64::total_cmp);
-        let usual = others.get(others.len() / 2);
+        let usual = others.get(others.len().saturating_sub(1) / 2);
         let wider = usual.is_none_or(|usual| gap > 1.3 * usual);
         // (Letters that are all as wide line up without being columns.)
         if (aligned == 2 && usual.is_none_or(|usual| gap > 1.05 * usual)) || (aligned == 1 && wider) {
@@ -1155,8 +1417,9 @@ impl Neighbourhood<'_> {
         match (open, crossed) {
             (0, 0) => gap > 2.0,
             (_, 0) => gap > 1.0 || (open == 2 && wider),
-            (0, _) => false,
-            _ => gap > 1.5,
+            // Not even two quads of a formula are this wide.
+            (0, _) => gap > 2.2,
+            _ => gap > if wider { 1.0 } else { 1.5 },
         }
     }
 
@@ -1193,6 +1456,35 @@ impl Neighbourhood<'_> {
                 && (row.baseline - other.baseline).abs() < ours
                 && self.is_text(row, (left, right), span)
         }) && !self.is_text(other, (left, right), span)
+            && (ours < 0.6 * self.em || self.is_formula(other, (left, right), span))
+    }
+
+    /// Whether what is this far above or below is part of a formula: over or
+    /// under the bar of a fraction or a sign such as a sum, or very short. If
+    /// not, it is another line that is very close, like the one after a title.
+    fn is_formula(&self, other: &Row, (left, right): (f64, f64), (from, to): (f64, f64)) -> bool {
+        let baseline = self.rows[self.row].baseline;
+        let slack = 0.15 * self.em;
+        let fraction = self.bars.iter().any(|Bounds([x0, y0, x1, y1])| {
+            let level = (y0 + y1) / 2.0 - baseline;
+            (0.1 * self.em..0.45 * self.em).contains(&level)
+                && *x0 > from.min(left) - slack
+                && *x1 < to.max(right) + slack
+                && *x0 < left + slack
+                && *x1 > right - slack
+        });
+        let sign = || {
+            self.rows[self.row].marks.iter().map(|&mark| &self.marks[mark]).any(|mark| {
+                mark.sign && ((mark.start + mark.end) - (left + right)).abs() < 0.2 * self.em
+            })
+        };
+        let sides = |row: &Row| {
+            row.marks.iter().map(|&mark| &self.marks[mark]).fold((f64::INFINITY, f64::MIN), |(first, last), mark| {
+                (first.min(mark.start), last.max(mark.end))
+            })
+        };
+        let (first, last) = sides(other);
+        fraction || sign() || (last - first < 3.0 * other.em && (other.baseline - baseline).abs() < 0.9 * self.em)
     }
 
     /// Whether `row` is a line of text and not a part of a formula of ours: it
@@ -1217,35 +1509,189 @@ impl Neighbourhood<'_> {
             index != self.row
                 && row.em > 0.85 * self.em
                 && (row.baseline - level).abs() < ours
-                && row.marks.iter().any(|&mark| self.marks[mark].start < right && self.marks[mark].end > left)
+                && row.marks.iter().any(|&mark| {
+                    // (Over and under the bar of a fraction there is nothing on
+                    // the line itself, only beside it.)
+                    self.marks[mark].start < right + self.em && self.marks[mark].end > left - self.em
+                })
                 && self.is_text(row, (left, right), (f64::INFINITY, f64::MIN))
         })
     }
 
-    /// The right margin of the column that goes over `span`.
-    fn margin(&self, page: Bounds, (from, to): (f64, f64)) -> f64 {
-        let mut ends = Vec::new();
-        for row in self.rows {
-            let mut column: Option<f64> = None;
-            for piece in pieces(row, self.marks, 2.0 * self.em) {
-                let end = piece.iter().map(|&mark| self.marks[mark].end).fold(f64::MIN, f64::max);
-                if self.marks[piece[0]].start < to && end > from {
-                    column = Some(column.map_or(end, |column| column.max(end)));
+    /// Whether a row of dots ends here, as before a page number.
+    fn leads_to(&self, end: f64) -> bool {
+        let line = &self.rows[self.row].marks;
+        let before = line.iter().rev().map(|&mark| &self.marks[mark]).skip_while(|mark| mark.end > end + 0.01);
+        before.take_while(|mark| mark.dot).count() > 4
+    }
+
+    /// The columns or cells of this line: where each one starts and ends.
+    fn columns(&self) -> Vec<(f64, f64)> {
+        let mut columns: Vec<(f64, f64)> = Vec::new();
+        for &mark in &self.rows[self.row].marks {
+            let mark = &self.marks[mark];
+            match columns.last_mut() {
+                Some(column) if !self.parts(column.1, mark.start) && !self.leads_to(column.1) => {
+                    column.1 = column.1.max(mark.end);
+                }
+                _ => columns.push((mark.start, mark.end)),
+            }
+        }
+        columns
+    }
+
+    /// The line over `span` and what is around it, to tell how it is aligned.
+    fn scene(&self, layout: &Layout, (from, to): (f64, f64), page: Bounds, axes: Axes) -> Scene {
+        let line = &self.rows[self.row];
+        let (baseline, em) = (line.baseline, self.em);
+        let own: Vec<(f64, f64)> = line
+            .marks
+            .iter()
+            .map(|&mark| (self.marks[mark].start, self.marks[mark].end))
+            .filter(|&(start, end)| start >= from - 0.01 && end <= to + 0.01)
+            .collect();
+        let mut others = Vec::new();
+        let mut text_area: Option<(f64, f64)> = None;
+        for (index, row) in self.rows.iter().enumerate() {
+            // An exponent is not a line.
+            if index == self.row || row.em < 0.6 * em && (row.baseline - baseline).abs() < 1.2 * em {
+                continue;
+            }
+            let other = Neighbourhood { row: index, em: row.em, ..*self };
+            for (start, end) in other.columns() {
+                let area = text_area.get_or_insert((start, end));
+                *area = (area.0.min(start), area.1.max(end));
+                if start < to && end > from {
+                    // Of `1. Text`, the text is what lines up with the rest.
+                    let start = other.after_marker(layout, start).unwrap_or(start);
+                    others.push(Segment { from: start, to: end, baseline: row.baseline, em: row.em });
                 }
             }
-            ends.extend(column);
         }
-        ends.sort_by(|a, b| b.total_cmp(a));
-        // Two lines that end together at the far right: justified text.
-        if let [first, second, ..] = ends[..] {
-            if first - second < 0.05 * self.em {
-                return first;
+
+        let level = baseline + 0.3 * em;
+        let mut sides = (f64::MIN, f64::INFINITY);
+        for Bounds([left, bottom, right, top]) in self.walls {
+            if *bottom < level && *top > level {
+                if *right < from + 0.1 * em {
+                    sides.0 = sides.0.max(*right);
+                } else if *left > to - 0.1 * em {
+                    sides.1 = sides.1.min(*left);
+                }
             }
         }
-        // Otherwise, as far from the edge as the text is on the other side.
-        let left = self.marks.first().map_or(page.0[0], |mark| mark.start);
-        (page.0[2] - (left - page.0[0]).max(0.0)).max(ends.first().copied().unwrap_or(f64::MIN))
+        let mut pictures = Vec::new();
+        for graphic in &layout.graphics {
+            let Bounds([left, bottom, right, top]) = measured(&graphic.points, axes);
+            let around = left < from && right > to && bottom < baseline && top > baseline + 0.7 * em;
+            let whole = right - left > 0.95 * (page.0[2] - page.0[0]);
+            if around && !whole && graphic.path {
+                sides = (sides.0.max(left), sides.1.min(right));
+            }
+            let apart = (bottom - baseline).max(baseline - top);
+            if !around && apart > 0.0 && apart < 4.0 * em && right - left > 2.0 * em && top - bottom > 2.0 * em {
+                pictures.push((left, right));
+            }
+        }
+        Scene {
+            line: Segment { from, to, baseline, em },
+            gaps: holes(&own, em).len(),
+            marker: self.has_marker(layout, from),
+            others,
+            container: (sides.0.is_finite() && sides.0 > f64::MIN && sides.1.is_finite()).then_some(sides),
+            pictures,
+            text_area,
+            page: (page.0[0], page.0[2]),
+        }
     }
+
+    /// Whether the text that starts at `from` starts with a number or a bullet,
+    /// or has one just before.
+    fn has_marker(&self, layout: &Layout, from: f64) -> bool {
+        let line = &self.rows[self.row].marks;
+        let mut before = line.iter().rev().map(|&mark| &self.marks[mark]).skip_while(|mark| mark.start > from - 0.01);
+        let Some(last) = before.next().filter(|last| from - last.end < COLUMN_GAP * self.em) else {
+            return self.after_marker(layout, from).is_some();
+        };
+        let mut start = last.start;
+        for mark in before {
+            if start - mark.end > SPACE * self.em {
+                break;
+            }
+            start = mark.start;
+        }
+        [from, start].into_iter().any(|start| self.after_marker(layout, start).is_some())
+    }
+
+    /// Where the text goes on after the number or the bullet that is at `from`.
+    fn after_marker(&self, layout: &Layout, from: f64) -> Option<f64> {
+        let mut word = String::new();
+        let mut end = f64::INFINITY;
+        for &mark in self.rows[self.row].marks.iter().skip_while(|&&mark| self.marks[mark].start < from - 0.01) {
+            let mark = &self.marks[mark];
+            if mark.start - end > SPACE * self.em {
+                // A dash alone in its cell is not one.
+                let near = mark.start - end < DASH_GAP * self.em || !matches!(word.trim(), "–" | "—" | "-");
+                return (near && is_marker(word.trim())).then_some(mark.start);
+            }
+            if word.len() > 12 {
+                return None;
+            }
+            word.push_str(layout.shows[mark.place.0].glyph(mark.place.1).map_or("", |glyph| &glyph.text));
+            end = mark.end;
+        }
+        None
+    }
+
+    /// The left and right margins of the column that goes over `span`.
+    fn margins(&self, page: Bounds, (from, to): (f64, f64)) -> (f64, f64) {
+        let (mut starts, mut ends) = (Vec::new(), Vec::new());
+        for row in self.rows {
+            let mut column: Option<(f64, f64)> = None;
+            for piece in pieces(row, self.marks, 2.0 * self.em) {
+                let start = self.marks[piece[0]].start;
+                let end = piece.iter().map(|&mark| self.marks[mark].end).fold(f64::MIN, f64::max);
+                if start < to && end > from {
+                    column = Some(column.map_or((start, end), |(first, last)| (first.min(start), last.max(end))));
+                }
+            }
+            if let Some((start, end)) = column {
+                starts.push(start);
+                ends.push(end);
+            }
+        }
+        starts.sort_by(f64::total_cmp);
+        ends.sort_by(|a, b| b.total_cmp(a));
+        // Two lines that end together at the far side: the text ends there.
+        let together = |sides: &[f64]| match sides {
+            [first, second, ..] if (first - second).abs() < 0.05 * self.em => Some(*first),
+            _ => None,
+        };
+        // Otherwise, as far from the edge as the text is on the other side.
+        let first = self.marks.first().map_or(page.0[0], |mark| mark.start);
+        let last = self.marks.iter().map(|mark| mark.end).fold(f64::MIN, f64::max);
+        (
+            together(&starts).unwrap_or_else(|| {
+                (page.0[0] + (page.0[2] - last).max(0.0)).min(starts.first().copied().unwrap_or(f64::INFINITY))
+            }),
+            together(&ends).unwrap_or_else(|| {
+                (page.0[2] - (first - page.0[0]).max(0.0)).max(ends.first().copied().unwrap_or(f64::MIN))
+            }),
+        )
+    }
+}
+
+/// `1.`, `2.3)`, `(a)`, `iv.`, a bullet or a dash.
+fn is_marker(word: &str) -> bool {
+    if matches!(word, "•" | "◦" | "▪" | "■" | "●" | "○" | "‣" | "⁃" | "∙" | "·" | "–" | "—" | "-" | "*" | "\u{F0B7}") {
+        return true;
+    }
+    let Some(inside) = word.strip_suffix(['.', ')']) else { return false };
+    let inside = inside.strip_prefix('(').unwrap_or(inside);
+    let numbers = inside.split('.').all(|part| !part.is_empty() && part.len() < 4 && part.chars().all(|c| c.is_ascii_digit()));
+    let roman = inside.len() < 6 && !inside.is_empty() && inside.to_ascii_lowercase().chars().all(|c| "ivxl".contains(c));
+    let letter = inside.chars().count() == 1 && inside.chars().all(char::is_alphabetic);
+    numbers || roman || letter
 }
 
 /// The new text, ready to be drawn.
@@ -1254,11 +1700,20 @@ pub(crate) enum Insertion {
     /// numbers.
     Native { parts: Vec<Part>, advance: f64 },
     /// In another font, whose resource has this name.
-    Substitute { resource: String, text: Object, advance: f64 },
+    Substitute {
+        resource: String,
+        /// Each glyph: its code, how far it moves the pen, and if it is a space.
+        glyphs: Vec<(Vec<u8>, f64, bool)>,
+        format: StringFormat,
+        /// What each space is wider by.
+        widening: f64,
+    },
 }
 
 pub(crate) enum Part {
     Code(Vec<u8>),
+    /// The same for a space: how wide it is, and how much is added to that.
+    Space(Vec<u8>, f64, f64),
     /// Moves the pen this far.
     Gap(f64),
 }
@@ -1270,26 +1725,75 @@ impl Insertion {
         for part in &parts {
             advance += match part {
                 Part::Code(code) => show.advance(code, facts.width(code)?),
+                Part::Space(_, width, widening) => width + widening,
                 Part::Gap(gap) => *gap,
             };
         }
         Some(Self::Native { parts, advance })
     }
 
-    pub(crate) fn substitute(show: &Show, substitute: &crate::substitute_font::Substitute) -> Self {
-        let mut advance = 0.0;
-        if let Object::String(bytes, _) = &substitute.text {
+    pub(crate) fn substitute(show: &Show, substitute: &crate::substitute_font::Substitute, text: &str) -> Self {
+        let mut glyphs = Vec::new();
+        let mut format = StringFormat::Literal;
+        if let Object::String(bytes, written) = &substitute.text {
+            format = *written;
             let length = (bytes.len() / substitute.advances.len().max(1)).max(1);
-            for (code, &width) in bytes.chunks(length).zip(&substitute.advances) {
-                advance += show.advance(code, width);
+            for ((code, &width), character) in bytes.chunks(length).zip(&substitute.advances).zip(text.chars()) {
+                glyphs.push((code.to_vec(), show.advance(code, width), character.is_whitespace()));
             }
         }
-        Self::Substitute { resource: substitute.resource.clone(), text: substitute.text.clone(), advance }
+        Self::Substitute { resource: substitute.resource.clone(), glyphs, format, widening: 0.0 }
     }
 
     fn advance(&self) -> f64 {
         match self {
-            Self::Native { advance, .. } | Self::Substitute { advance, .. } => *advance,
+            Self::Native { advance, .. } => *advance,
+            Self::Substitute { glyphs, widening, .. } => {
+                glyphs.iter().map(|&(_, advance, space)| if space { advance + widening } else { advance }).sum()
+            }
+        }
+    }
+
+    /// How many spaces it has.
+    fn spaces(&self) -> usize {
+        match self {
+            Self::Native { parts, .. } => parts.iter().filter(|part| !matches!(part, Part::Code(_))).count(),
+            Self::Substitute { glyphs, .. } => glyphs.iter().filter(|(_, _, space)| *space).count(),
+        }
+    }
+
+    /// How much all its spaces measure together.
+    fn space(&self) -> f64 {
+        match self {
+            Self::Native { parts, .. } => parts
+                .iter()
+                .map(|part| match part {
+                    Part::Code(_) => 0.0,
+                    Part::Space(_, width, widening) => width + widening,
+                    Part::Gap(gap) => *gap,
+                })
+                .sum(),
+            Self::Substitute { glyphs, widening, .. } => {
+                glyphs.iter().filter(|(_, _, space)| *space).map(|(_, width, _)| width + widening).sum()
+            }
+        }
+    }
+
+    /// Makes each space `by` wider.
+    fn widen(&mut self, by: f64) {
+        let spaces = self.spaces() as f64;
+        match self {
+            Self::Native { parts, advance } => {
+                for part in parts {
+                    match part {
+                        Part::Code(_) => {}
+                        Part::Space(_, _, wider) => *wider += by,
+                        Part::Gap(gap) => *gap += by,
+                    }
+                }
+                *advance += spaces * by;
+            }
+            Self::Substitute { widening, .. } => *widening += by,
         }
     }
 }
@@ -1340,15 +1844,30 @@ impl<'a> Pieces<'a> {
                 for part in parts {
                     match part {
                         Part::Code(code) => self.push(code),
+                        Part::Space(code, _, widening) => {
+                            self.push(code);
+                            self.shift(*widening);
+                        }
                         Part::Gap(gap) => self.shift(*gap),
                     }
                 }
             }
-            Insertion::Substitute { resource, text, .. } => {
+            Insertion::Substitute { resource, glyphs, format, widening } => {
                 self.flush();
+                let mut parts = Pieces { show: self.show, done: Vec::new(), parts: Vec::new() };
+                for (code, _, space) in glyphs {
+                    match parts.parts.last_mut() {
+                        Some(Object::String(bytes, _)) => bytes.extend_from_slice(code),
+                        _ => parts.parts.push(Object::String(code.clone(), *format)),
+                    }
+                    if *space {
+                        parts.shift(*widening);
+                    }
+                }
                 let size = font.operands.get(1).cloned().unwrap_or(Object::Integer(12));
                 self.done.push(Operation::new("Tf", vec![Object::Name(resource.clone().into_bytes()), size]));
-                self.done.push(Operation::new("Tj", vec![text.clone()]));
+                parts.flush();
+                self.done.append(&mut parts.done);
                 self.done.push(font.clone());
             }
         }

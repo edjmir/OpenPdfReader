@@ -107,7 +107,7 @@ OpenPdfReader/
 │   ├── pdf-render/            ← Poppler-backed reading/rendering
 │   │   └── src/{lib.rs, document.rs, renderer.rs, memory.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
 │   ├── pdf-write/             ← lopdf/qpdf-backed manipulation
-│   │   └── src/{lib.rs, annotations.rs, content_stream.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, signatures.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, field_look.rs, text_edit.rs, text_lines.rs, font_facts.rs, system_font.rs, substitute_font.rs, images.rs}
+│   │   └── src/{lib.rs, annotations.rs, content_stream.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, signatures.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, field_look.rs, text_edit.rs, text_lines.rs, text_align.rs, font_facts.rs, system_font.rs, substitute_font.rs, images.rs}
 │   ├── pdf-ocr/               ← Tesseract-backed recognition (leptess)
 │   │   └── src/lib.rs
 │   └── app/                   ← The Slint application
@@ -2709,7 +2709,24 @@ what will be saved. `Document::shown_file` is that copy, for reading; outputs st
 *Tests*: `text_edit_lines.rs`, on pages made by pdfTeX, LuaTeX, XeTeX and LibreOffice.
 *Limits*: accents drawn as separate glyphs (old LaTeX fonts, OT1) are not found; standard
 fonts that are not embedded are refused if the line has a glyph lopdf cannot name;
-scripts that need shaping cannot be typed; the line is not justified again.
+scripts that need shaping cannot be typed.
+
+**Alignment when replacing text** (2026-12-29, branch `editar-texto-alineacion`).
+*One mechanism*: `LineChange::align` works out a `Motion` (how far every point along the line
+moves) from `TextEdit.alignment`; glyphs, underlines, links and marks all follow it. Justified
+widens the spaces between words, within limits (`TextEditability::BadSpacing`).
+*Nothing adds up*: `EditedLines` keeps the original ends of each line through the pending
+edits, which are made again in order. A saved file starts afresh.
+*Detection* (`text_align.rs`, pure geometry): a guess from the lines around; in doubt, left.
+Reviewing an edit whose replacement is the original tells it (`TextEditReview.alignment`).
+*Columns*: `Neighbourhood::parts` decides where a cell ends. Too few parts and an edit drags
+the next cell; too many and the rest of the line stays behind. After touching it, change
+random words of many documents and check that no other line moves.
+*Dialog*: `AppState::set_trial_text_edit` shows the change on the page before it is made. It is
+only in `show_text_edits`, never in `pending_text_edits`, so no output has it. Where a
+review takes over 300 ms (`SLOW_TEXT_EDIT`) there is no preview, and the dialog says so.
+*Limits*: short cells that are all as wide are often taken as left; in documents of over
+100 MB opening the dialog and replacing block the window for seconds each.
 
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a

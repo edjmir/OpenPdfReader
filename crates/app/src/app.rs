@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use pdf_core::{
     FontStyle, FreeText, Markup, MarkupKind, OutlineEntry, PageRect, PageText, PdfDocument, RenderedPage,
-    Rotation, Stamp, StampPicture, TextLook,
+    Rotation, Stamp, StampPicture, TextEdit, TextLook,
 };
 use pdf_render::PopplerDocument;
 
@@ -731,22 +731,6 @@ pub struct Selection {
     pub rects: Vec<PageRect>,
 }
 
-/// A pending text-run replacement made this session (not yet written to a
-/// file). `original`/`replacement` are the run's text; `page` is the
-/// *original* page index. They are made in order: each one is about the page as
-/// the ones before left it.
-#[derive(Clone)]
-pub struct PendingTextEdit {
-    pub page: usize,
-    pub original: String,
-    pub replacement: String,
-    /// Where the text was when it was selected, earlier changes included.
-    pub rects: Vec<PageRect>,
-    /// The user confirmed drawing the replacement with a substitute font
-    /// (the run's own font cannot represent some of its characters).
-    pub allow_fallback_font: bool,
-}
-
 /// The bounding rect of a set of rects (`None` when empty) — the text-edit
 /// anchor that picks the occurrence nearest the selection.
 pub(crate) fn rect_union(rects: &[PageRect]) -> Option<PageRect> {
@@ -793,7 +777,7 @@ struct EditSnapshot {
     page_order: Vec<usize>,
     form_values: Vec<pdf_core::FormFill>,
     form_edited: bool,
-    text_edits: Vec<PendingTextEdit>,
+    text_edits: Vec<TextEdit>,
     image_edits: Vec<pdf_core::ImageEdit>,
     deleted_annotations: Vec<pdf_core::AnnotationId>,
     current_page: usize,
@@ -884,7 +868,9 @@ pub struct AppState {
     /// Text-run replacements made this session, not yet written to a file
     /// ("Save As…" writes them). Cleared when the document changes; an
     /// edit tied to a deleted page is dropped.
-    text_edits: Vec<PendingTextEdit>,
+    text_edits: Vec<TextEdit>,
+    /// The one that is being tried in the dialog.
+    trial_text_edit: Option<TextEdit>,
     /// Raster images of the open document with their placements, listed
     /// once at open so a click can be hit-tested against them.
     images: Vec<pdf_core::PdfImage>,
@@ -1036,6 +1022,7 @@ impl AppState {
         self.form_values.clear();
         self.form_edited = false;
         self.text_edits.clear();
+        self.trial_text_edit = None;
         self.images.clear();
         self.selected_image = None;
         self.image_edits.clear();
@@ -2519,7 +2506,7 @@ impl AppState {
     /// Records a pending text-run replacement. `shift` is how the rest of the
     /// line moves: the marks over it that are not saved yet move too. The
     /// selection that seeded it is consumed by the caller.
-    pub fn add_text_edit(&mut self, edit: PendingTextEdit, shift: Option<&pdf_write::LineShift>) {
+    pub fn add_text_edit(&mut self, edit: TextEdit, shift: Option<&pdf_write::LineShift>) {
         self.push_undo();
         if let Some(shift) = shift {
             for markup in self.markups.iter_mut().filter(|markup| markup.page == edit.page) {
@@ -2536,25 +2523,30 @@ impl AppState {
     /// Makes the open document show the pending text edits: see
     /// [`Document::show_text_edits`].
     pub fn show_text_edits(&mut self) -> Result<bool, AppError> {
-        let edits = self.pending_text_edits();
+        let mut edits = self.pending_text_edits();
+        edits.extend(self.trial_text_edit.clone());
         match &mut self.document {
             Some(document) => document.show_text_edits(edits),
             None => Ok(false),
         }
     }
 
-    /// The pending text edits as write-path edits (source indices).
-    pub fn pending_text_edits(&self) -> Vec<pdf_core::TextEdit> {
-        self.text_edits
-            .iter()
-            .map(|edit| pdf_core::TextEdit {
-                page: edit.page,
-                original: edit.original.clone(),
-                replacement: edit.replacement.clone(),
-                allow_fallback_font: edit.allow_fallback_font,
-                anchor: rect_union(&edit.rects),
-            })
-            .collect()
+    /// The text edits made this session, in order: each one is about the page as
+    /// the ones before left it.
+    pub fn pending_text_edits(&self) -> Vec<TextEdit> {
+        self.text_edits.clone()
+    }
+
+    /// Shows a text edit on the page before it is made, or stops showing it. It is
+    /// in no output. Returns whether anything changed.
+    pub fn set_trial_text_edit(&mut self, trial: Option<TextEdit>) -> bool {
+        let changed = self.trial_text_edit != trial;
+        self.trial_text_edit = trial;
+        changed
+    }
+
+    pub fn has_trial_text_edit(&self) -> bool {
+        self.trial_text_edit.is_some()
     }
 
     /// Highlights made this session, not yet written to a file.
@@ -3897,12 +3889,11 @@ mod tests {
         // …and so is a pending text-run replacement.
         state.set_document(Document::open(&corpus_three_pages()).unwrap());
         assert!(!state.has_unsaved_edits());
-        state.add_text_edit(PendingTextEdit {
+        state.add_text_edit(TextEdit {
             page: 0,
             original: "Hello".to_owned(),
             replacement: "Bye".to_owned(),
-            rects: Vec::new(),
-            allow_fallback_font: false,
+            ..TextEdit::default()
         }, None);
         assert!(state.has_unsaved_edits());
         assert_eq!(state.pending_text_edits().len(), 1);
@@ -4446,12 +4437,11 @@ mod tests {
         let mut state = AppState::default();
         state.set_document(Document::open(&corpus_three_pages()).unwrap());
 
-        state.add_text_edit(PendingTextEdit {
+        state.add_text_edit(TextEdit {
             page: 0,
             original: "a".to_owned(),
             replacement: "b".to_owned(),
-            rects: Vec::new(),
-            allow_fallback_font: false,
+            ..TextEdit::default()
         }, None);
         state.add_ocr_text(PageText {
             page: 1,

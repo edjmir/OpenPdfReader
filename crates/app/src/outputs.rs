@@ -167,7 +167,8 @@ mod tests {
     };
     use pdf_write::{Change, Permissions, WriteError};
 
-    use crate::app::{Document, PendingTextEdit};
+    use crate::app::Document;
+    use pdf_core::TextEdit;
 
     /// The pages of the document of these tests, as numbered in its file.
     const FORM: usize = 0;
@@ -224,12 +225,12 @@ mod tests {
         state.set_form_value("gender", FormValue::Radio("F".to_owned()));
         // Text of the page.
         let place = state.document().unwrap().find_text(TEXT, "world", Default::default()).unwrap();
-        state.add_text_edit(PendingTextEdit {
+        state.add_text_edit(TextEdit {
             page: TEXT,
             original: "Hello world".to_owned(),
             replacement: "Hello earth".to_owned(),
-            rects: place,
-            allow_fallback_font: false,
+            anchor: crate::app::rect_union(&place),
+            ..TextEdit::default()
         }, None);
         // The three marks, a text box and a stamp.
         for kind in [MarkupKind::Highlight, MarkupKind::Underline, MarkupKind::StrikeOut] {
