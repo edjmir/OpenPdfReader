@@ -60,7 +60,8 @@ printing.
   Controls tell screen readers their name, role and state, tried with Orca. The
   text of the document cannot be read by them yet.
 
-The full roadmap and the architecture notes live in [CLAUDE.md](CLAUDE.md).
+What comes next is in the [roadmap](ROADMAP.md); the architecture notes are in
+[CLAUDE.md](CLAUDE.md).
 
 ---
 
@@ -86,7 +87,7 @@ Two features are written to do less off Linux, rather than fail:
   editor falls back to the standard base-14 fonts instead of embedding your
   installed typeface — everything still works, the look may differ slightly.
 
-Trying Windows and macOS is on the roadmap.
+Trying Windows and macOS is on the [roadmap](ROADMAP.md).
 
 ---
 
@@ -186,8 +187,8 @@ update-desktop-database ~/.local/share/applications 2>/dev/null || true
 
 OpenPdfReader is GPL v3 — read it, run it, change it, share it. Issues and
 pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says how to work
-and how to write the commits. The architecture, conventions and roadmap are
-documented in [CLAUDE.md](CLAUDE.md).
+and how to write the commits. The architecture and conventions are
+documented in [CLAUDE.md](CLAUDE.md), and the plans in the [roadmap](ROADMAP.md).
 
 ---
 

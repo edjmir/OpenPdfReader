@@ -93,6 +93,7 @@ OpenPdfReader/
 ├── Cargo.lock
 ├── LICENSE                    ← GPL-3.0 text
 ├── README.md / CHANGELOG.md / CONTRIBUTING.md
+├── ROADMAP.md                 ← What is pending, and its order (only there)
 ├── .githooks/commit-msg       ← Format of the commit messages
 ├── .cargo/config.toml         ← bindgen clang workaround (see system deps)
 ├── .forgejo/workflows/        ← Forgejo Actions: ci.yml, commits.yml (messages)
@@ -267,8 +268,8 @@ fallback-font saves fail after validation succeeded.
   reference rasters, tolerance-based).
   **Gap (audited 2026-11-15):** `tests/golden/` is empty — rendering is
   pinned by pixel assertions inside the tests instead — and no `cargo-fuzz`
-  target exists yet despite the rule below. Both are tracked under
-  "Later / deferred"; do not describe either as done.
+  target exists yet despite the rule below. Both are part of
+  the stability work in `ROADMAP.md`; do not describe either as done.
 - A corpus of real-world and malformed PDFs in `tests/corpus/` — the PDF format
   in the wild is full of broken files that "work in Acrobat".
   **Corpus licensing (decision 2026-11-16):** only files we generated
@@ -292,7 +293,10 @@ fallback-font saves fail after validation succeeded.
 
 ---
 
-## Roadmap
+## Phases and decisions
+
+**What is pending, and its order, is only in [ROADMAP.md](ROADMAP.md)**: do not list it here.
+This section keeps what was done and what was decided.
 
 ### Phase 1 — Foundation (complete)
 - [x] Workspace scaffold: root Cargo.toml, `pdf-core`, `pdf-render`, `app` crates,
@@ -309,9 +313,8 @@ fallback-font saves fail after validation succeeded.
 - [x] Text search (highlight matches, jump between results)
 - [x] Recent files list
 - [x] Keyboard shortcuts (standard: arrow keys, +/-, Ctrl+F)
-- [~] Linux CI workflow written (`.forgejo/workflows/ci.yml`) — needs a
-      registered Forgejo Runner to actually run green
-- [ ] Windows + macOS CI jobs green
+- [x] Linux CI workflow written (`.forgejo/workflows/ci.yml`). It has never run: no
+      Forgejo Runner is registered (`docs/CI.md`)
 
 ### Phase 3 — Advanced reading
 - [x] Text selection and copy
@@ -345,8 +348,8 @@ fallback-font saves fail after validation succeeded.
 - [x] Permissions (print/copy/modify/annotate restrictions)
 - [x] **Digital signatures — read & validate** existing signatures
       (CMS/PKCS#7, certificate chains) via Poppler
-- [ ] **Digital signatures — creating** (much later; incorrect signing is
-      worse than no signing — only after validation is proven solid)
+- Creating signatures was left out: incorrect signing is worse than no signing, so only
+  after validation is proven solid.
 
 ### Phase 7 — Editing (advanced, long-term) — complete
 - [x] Form filling (AcroForm support) — text / checkbox / choice fields
@@ -471,7 +474,7 @@ text boxes have always been base-14 Helvetica.)
 - [x] **Resize handles** on a selected text box, and on a stamp placed this
       session — done 2026-12-28, see the snapshot. **Phase 13 complete.**
 
-### Phase 17 — Interface redesign (URGENT: next, before Phase 14)
+### Phase 17 — Interface redesign (complete)
 Asked for by the user on 2026-12-28: the interface must follow recognised
 recommendations such as ISO 9241-110. It goes first because Phases 14–16 all
 add controls, which would otherwise be built twice.
@@ -503,72 +506,48 @@ lost; never claim that the app "complies" with WCAG or ISO.
       snapshot. Approved by the user the same day, with Orca, accents and a saved PDF
       in another reader tried; then reviewed ("Final review") and merged into `main`.
 
-### After the redesign — the next projects
-In this order, set by the user on 2026-12-29. Each is a project of its own.
-- [ ] **a. Text of the document readable with Orca**, starting with one accessible
-      element per line. Pages are pictures today.
-- [ ] **b. A caret to select text with the keyboard** in the document. Today only a
-      search match can be marked without a mouse.
-- [ ] **c. Rasterize only what is visible** of a page, plus a margin, at high zoom.
-      Today a page is rasterized whole, up to 128 megapixels, and its neighbours up
-      to 32: an A0 plan stays under 1.5 GB but is stretched beyond some 300 %.
-      `render_region` / `render_into` already draw a part of a page.
-- [ ] **d. Try Windows and macOS.** Neither has been built or tested.
-
-### Phase 14 — Advanced search
-Asked for by the user on 2026-12-28; the scope below is a proposal, to be
-confirmed when the phase starts. The match options were pulled forward
-and are done (see above). Today a search is literal, over the whole document, on the UI thread.
-- [ ] **Results list** — a sidebar tab with every hit, its page number and
-      surrounding text; click jumps to it.
-- [ ] **Search range** — whole document / current page / a page range.
-- [ ] **Search off the UI thread** — results arrive page by page, cancelled
-      by a new query (own Poppler document, the `render_worker` pattern).
-      Prerequisite for search-as-you-type.
-- [ ] **Phrases broken across lines** — `FindFlags::MULTILINE`; one match may
-      then return several rects, so `SearchHit` must hold a list.
-- [ ] *(Optional)* **Regular expressions** — Poppler has none: this means
-      matching over the extracted text and mapping back to rects. Needs a
-      `regex` dependency; decide only once the rest is in use.
-
-### Phase 15 — Custom markup colours
-Asked for by the user on 2026-12-28. Today each markup kind offers a fixed
-six-colour palette (`HIGHLIGHT_PALETTE` / `LINE_PALETTE`). The writer already
-takes any `Rgb`; the limits are in the settings and the UI.
-- [ ] **Pick any colour** for highlight, underline and strike-through — a "+"
-      swatch after the palette opens a picker (hex field plus sliders or a
-      colour area; check what Slint offers before building one).
-- [ ] **Keep custom colours** — saved per kind in `markup-settings` and shown
-      beside the fixed swatches, with a way to remove one. Loading currently
-      rejects colours outside the kind's palette, and the active colour is
-      stored and passed to the UI as a palette *index*: both must change.
-- [ ] **Same picker when recolouring** a selected markup, and for the text
-      box colour, which shares `LINE_PALETTE`.
-
-### Phase 16 — Usability and accessibility
-Asked for by the user on 2026-12-28 (single-key tools: "t" for text, "i" for
-images, "s" for stamps). The remaining items are a proposal, to be confirmed
-when the phase starts.
-- [x] **Single-key tools** — done 2026-12-28, ahead of the phase; see the
-      snapshot.
-- [ ] **Settings, with configurable shortcuts** (user request 2026-12-28) — a
-      section called "Settings" where every shortcut, two-key sequences
-      included, can be changed, with a way to **restore the defaults** (one
-      and all). Warn about keys already in use; persist in the config dir like
-      the other settings. Needs one table of actions and keys in Rust as the
-      source for the menu, the key handler, tooltips and the shortcut list;
-      check first whether Slint can take a `keys` value built at run time.
+### Phase 16 — Usability and accessibility (what is done)
+- [x] **Single-key tools** — done 2026-12-28; see the snapshot.
 - [x] **Tooltips** on the toolbar buttons, naming the action and its key.
 - [x] **Shortcut list** — a panel with every shortcut, opened with "?" or F1.
-- [x] **Keyboard and screen-reader pass** — reach every control without the
-      mouse, visible focus, `accessible-label` on icon-only controls. Today only
-      a few custom controls have labels.
+- [x] **Keyboard and screen-reader pass** — every control without the mouse, visible
+      focus, names, roles and states.
 - [x] **Switch to turn single keys off**, for people who press
       keys by accident or use voice input (WCAG 2.1.4).
 
-### After the first public version
+### Notes for what is in the roadmap
+Decided or found out beforehand, to be read when each one starts. The scope is confirmed
+then.
+- *Text for screen readers*: start with one accessible element per line. Pages are
+  pictures today.
+- *Selecting with the keyboard*: a caret in the document. Today only a search match can be
+  marked without a mouse.
+- *Only the visible area*: a page is rasterized whole, up to 128 megapixels, and its
+  neighbours up to 32: an A0 plan stays under 1.5 GB but is stretched beyond some 300 %.
+  `render_region` / `render_into` already draw a part of a page.
+- *Advanced search*: a sidebar tab with every hit, its page and the text around it; whole
+  document, current page or a range; pages searched off the UI thread and cancelled by a
+  new query (own Poppler document, the `render_worker` pattern), which search-as-you-type
+  needs; `FindFlags::MULTILINE` for phrases across lines, where `SearchHit` must hold
+  several rects. Regular expressions are optional: Poppler has none, so they need a
+  `regex` dependency and mapping back to rects; decide once the rest is in use.
+- *Configurable shortcuts*: every one, two-key sequences included, with a way to restore
+  the defaults (one and all) and a warning for keys in use; kept in the config dir. Needs
+  one table of actions and keys in Rust for the menu, the key handler, tooltips and the
+  list; check first whether Slint can take a `keys` value built at run time.
+- *Custom colours*: a "+" swatch opens a picker (hex field plus sliders or an area; check
+  what Slint offers), also when recolouring and for text boxes; kept per kind in
+  `markup-settings`, with a way to remove one. The writer takes any `Rgb`, but loading
+  rejects colours outside the palette and the active one is stored as a palette *index*:
+  both must change.
+- *Fuzzing and reference images*: `cargo-fuzz` for `text_edit`, `forms` and `images`;
+  `tests/golden/` is empty.
+- *Reflow*: essentially half a word processor, and even Acrobat does it imperfectly. Do
+  not attempt early.
+
+### Add-ons
 Written down on 2026-12-29 by order of the user. **Do not program, prepare or propose any
-of this until that version is published.**
+of them until the first public version is published.**
 - Add-ons: only official ones of this project, installed from the software store or the
   package manager. The reader does not download them.
 - Those that need the network are separate programs. The reader stays without access to
@@ -579,24 +558,12 @@ of this until that version is published.**
   know that this signature is being checked. It never asks by itself, it is given only
   the certificates and the signing date, and without an answer the signature stays "not
   checked".
-- Other ideas: symbols to LaTeX, and Zotero.
-
-### Later / deferred
-- [ ] *(Maybe never)* Text editing **with reflow** — essentially half a word
-      processor. Will only be scoped if the project matures far enough.
-      Even Acrobat does this imperfectly. Do not attempt early.
-- [ ] **Digital signatures — creating** (Phase 6 leftover; incorrect signing
-      is worse than no signing).
-- [ ] Register a Forgejo Runner so CI runs; Windows + macOS CI jobs.
-- [ ] Golden-image render tests (`tests/golden/` is empty) and `cargo-fuzz`
-      targets for the parsing/writing code (`text_edit`, `forms`, `images`) —
-      both promised by the Testing section, neither exists yet.
 
 ---
 
 ## Current phase
 **Phases 1–12 complete** (Phase 6 lacks only signature *creation*, Phase 7
-only the "maybe never" reflow editing — both deferred). Phase 8 (Interface
+only reflow editing — both undecided). Phase 8 (Interface
 foundation) and **Phase 9 (Printing)** both finished 2026-07-22. **Phase 10
 (Markup toolkit) was done in five steps**: step 1 (markup model + highlight colours)
 and step 2 (underline / strike-through) done 2026-11-15, followed the same
@@ -608,11 +575,9 @@ Phase 11 (hyperlinks with destination previews) was then done the same
 week at the user's request; the search match options followed on 2026-12-28.
 **Phase 12 (signature stamps) was completed on 2026-12-28.**
 **Phase 13 (text box typography) was completed the same day.** **Phase 17
-(interface redesign) was completed and approved on 2026-12-29.** Next, the list
-"After the redesign", in its order; then Phase 14
-(advanced search), Phase 15 (custom markup colours) and Phase 16 (usability). None of Phase 10's on-canvas
+(interface redesign) was completed and approved on 2026-12-29.** What comes next is in `ROADMAP.md`. None of Phase 10's on-canvas
 interactions have been clicked through by Claude; the user tests them. Forgejo Actions CI workflow written but needs a runner
-registered; Phase 2 lacks only the Windows/macOS CI jobs.
+registered.
 **Audit 2026-11-15:** this file was checked against the code — build and
 clippy clean, 210 tests green (274 after Phase 11 hyperlinks); **`v0.1.0` was tagged and published
 2026-11-15** (see "Release history" in the Git note below).
@@ -2747,8 +2712,7 @@ printed, copied and changed here.
 *Certificates "not checked"*: Poppler (`NSSCryptoSignBackend.cc:936`) does not copy the
 certificate, and reads freed memory if a document of the same signer was closed meanwhile.
 Draft report outside the repository; nothing published.
-*Later improvement*: analyse text replacements in the background; on big documents
-the dialog blocks the window.
+On big documents the dialog of text replacements blocks the window while it analyses.
 
 **The font of a replaced text** (2026-12-29, branch `fuente-parecida`; replaces what the
 snapshots above say about substitute fonts, `fc-match` and base-14).
@@ -2828,7 +2792,7 @@ macOS/Windows CI jobs before *claiming* either. (`v0.1.0` itself is done.)
     exist.
 - **One task per session.** Each Claude Code session tackles exactly one module or feature.
 - **This file is the source of truth.** After each session, update "Current phase"
-  and check off completed items. Claude has no memory between sessions — this file
+  here, and take what is finished out of `ROADMAP.md`. Claude has no memory between sessions — this file
   and the repository ARE the memory.
 - **If a decision changes the architecture**, update the relevant section here
   before writing code.
