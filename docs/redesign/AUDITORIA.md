@@ -1,6 +1,6 @@
 # Fase 0: auditoría de la interfaz
 
-Fecha: 2026-12-28. Código revisado: `16250a3`. Especificación: `REDISENO_UI.md`.
+Fecha: 2026-12-28. Código revisado: `1e221a0`. Especificación: `REDISENO_UI.md`.
 Es una lectura del código; no se ha cambiado nada de la interfaz.
 **Estado: aprobada el 28 de diciembre de 2026, con ajustes en D1, D2, D5, D6, D7 y D8.** La
 sección 1 guarda las propuestas originales; lo decidido está en la sección 12 de

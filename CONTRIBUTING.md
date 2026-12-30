@@ -36,8 +36,8 @@ push your branch to it and open the pull request from it; the rest is the same.
    keep their messages and signatures. Then delete the branch.
 
 `main` is protected: nobody pushes straight to it, and **its history is not rewritten
-again**. If your branch falls behind, merge `main` into it or rebase your own
-branch.
+again** (it was on 2026-12-30: a clone or a fork from before then has to be made anew). If
+your branch falls behind, merge `main` into it or rebase your own branch.
 
 Before asking for a review, these must pass:
 

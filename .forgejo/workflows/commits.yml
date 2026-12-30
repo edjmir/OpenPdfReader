@@ -1,7 +1,6 @@
 # Checks the messages of the commits that a pull request adds, with the same script as the
 # local hook, since a hook only runs where somebody turned it on. See CONTRIBUTING.md.
-# What is already in the target branch is not looked at again: 1606972 was squashed when
-# merging and does not have the format, and history is not rewritten.
+# What is already in the target branch is not looked at again, since history is not rewritten.
 # Like ci.yml, it waits for a registered Forgejo Runner (docs/CI.md).
 name: Commits
 
