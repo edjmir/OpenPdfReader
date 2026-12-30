@@ -30,5 +30,12 @@ subsetter = { version = "0.2.6", default-features = false, features = ["variable
 # alpha instead of writing an /SMask — so the ~90 lines live here instead.
 image = { workspace = true }
 
+# A file that is only in memory (`memfd_create`), for the copies of protected
+# documents that must not reach the disk; std has none and calling libc would be
+# `unsafe`. Verified 1.1.7 on crates.io (Apache-2.0 / MIT); already in our
+# Cargo.lock, so nothing new comes with it.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
 [dev-dependencies]
 pdf-render = { path = "../pdf-render" }  # round-trip check: Poppler must open what lopdf wrote

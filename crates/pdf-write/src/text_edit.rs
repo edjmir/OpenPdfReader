@@ -204,10 +204,7 @@ pub fn review_text_edit(
         shift: None,
         alignment: TextAlignment::default(),
     };
-    let Ok(source_file) = crate::encrypt::resolve_source(source, password, source) else {
-        return refused(TextEditability::NotFound);
-    };
-    let Ok(mut document) = Document::load(source_file.path()) else {
+    let Ok(mut document) = crate::encrypt::load(source, password) else {
         return refused(TextEditability::NotFound);
     };
     normalize_tounicode_streams(&mut document);

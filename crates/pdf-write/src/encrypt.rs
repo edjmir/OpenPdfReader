@@ -1,4 +1,5 @@
-//! AES-256 encryption of a saved copy, delegated to the `qpdf` CLI.
+//! The protection of a document: reading a protected one, keeping its
+//! protection when it is saved, and protecting a copy. Delegated to `qpdf`.
 //!
 //! Poppler and lopdf do not encrypt; qpdf does (this is the "delegate write
 //! operations to another tool" half of the two-engine architecture). We
@@ -7,16 +8,17 @@
 //! fed to qpdf through its `@-` argument file on **stdin**, so they never
 //! appear in the process list or on disk.
 //!
-//! The pipeline mirrors the rest of the crate: apply the pending edits to a
-//! plain staging file (via [`crate::save_with_edits`], lopdf), encrypt that
-//! into a sibling temp file, verify, then atomically rename onto the target.
-//! The source is never modified.
+//! No copy without protection reaches the disk: what qpdf decrypts comes back
+//! through a pipe, and what it is given to encrypt is a [`Scratch`].
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::io::{Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::{save_with_edits, temp_path, Edits, WriteError};
+use lopdf::Document;
+
+use crate::scratch::{Replacement, Scratch};
+use crate::{edited, written, Edits, WriteError};
 
 /// qpdf `--bits` value for AES-256 (the strongest qpdf offers).
 const KEY_BITS: &str = "256";
@@ -78,56 +80,187 @@ pub fn save_encrypted(
     edits: &Edits,
     encryption: &Encryption,
 ) -> Result<(), WriteError> {
-    // A newline would split a password across two qpdf arguments.
-    if encryption.user_password.contains('\n') || encryption.owner_password.contains('\n') {
-        return Err(WriteError::Encrypt(
-            "passwords must not contain newlines".to_owned(),
-        ));
+    for password in [&encryption.user_password, &encryption.owner_password] {
+        in_one_line(password)?;
     }
-
-    // 1. Apply the edits to a plain staging file (lopdf verifies it).
-    let staging = staging_path(target);
-    save_with_edits(source, &staging, edits)?;
-
-    // 2. Encrypt the staging file onto the target; always clean up staging.
-    let result = encrypt_file(&staging, target, encryption);
-    let _ = std::fs::remove_file(&staging);
-    result
+    let plain = scratch(&written(&mut edited(source, edits)?)?)?;
+    let replacement = Replacement::new(target).map_err(not_saved)?;
+    run_qpdf(&build_encrypt_args(plain.path(), replacement.path(), encryption))?;
+    finish(replacement)
 }
 
-/// Makes annotations and filled fields part of the pages of the file at
-/// `path`, those meant to be printed; the others go away.
+/// How the copy of a protected document is protected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Keep {
+    /// Exactly as the document: same passwords, permissions and encryption.
+    #[default]
+    Everything,
+    /// Same passwords and permissions; the encryption may be a better one.
+    Passwords,
+    /// Not at all.
+    Nothing,
+}
+
+/// The protection of a document, as far as it matters to its copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Protection {
+    /// With an encryption that can be broken nowadays (RC4, or the first
+    /// version of the one with AES-256).
+    pub weak: bool,
+}
+
+/// The protection of `source`, `None` if it has none. A document that opens
+/// without a password can have one too, that forbids to print or to copy.
+pub fn protection(source: &Path, password: Option<&str>) -> Result<Option<Protection>, WriteError> {
+    if !std::fs::File::open(source).and_then(|file| mentions(file, b"/Encrypt")).map_err(not_read)? {
+        return Ok(None);
+    }
+    let told = told_encryption(source, password.unwrap_or_default())?;
+    if told.contains("File is not encrypted") {
+        return Ok(None);
+    }
+    let aes = told.lines().any(|line| line.starts_with("stream encryption method: AES"));
+    Ok(Some(Protection { weak: !aes || told.lines().any(|line| line == "R = 5") }))
+}
+
+/// Whether `source` has digital signatures, without checking them.
+pub fn is_signed(source: &Path) -> bool {
+    std::fs::File::open(source).and_then(|file| mentions(file, b"/ByteRange")).unwrap_or(false)
+}
+
+/// Whether `word`, which starts with `/`, is anywhere in `file`. The names that
+/// tell of encryption and of signatures are never compressed.
+fn mentions(mut file: impl Read, word: &[u8]) -> std::io::Result<bool> {
+    let mut block = vec![0; 1 << 20];
+    let mut kept = 0;
+    loop {
+        let read = file.read(&mut block[kept..])?;
+        if read == 0 {
+            return Ok(false);
+        }
+        let there = &block[..kept + read];
+        let mut from = 0;
+        while let Some(at) = there[from..].iter().position(|&byte| byte == b'/') {
+            if there[from + at..].starts_with(word) {
+                return Ok(true);
+            }
+            from += at + 1;
+        }
+        // It may be cut by the end of the block.
+        let end = there.len();
+        kept = end.min(word.len() - 1);
+        block.copy_within(end - kept..end, 0);
+    }
+}
+
+/// Writes a copy of `source` with `edits` made, as protected as it is, and says
+/// how that is. Without knowing the other password: what tells whether a
+/// password is right is copied from `source`.
+pub fn save_keeping_protection(
+    source: &Path,
+    target: &Path,
+    edits: &Edits,
+    keep: Keep,
+) -> Result<(), WriteError> {
+    let password = edits.source_password.as_deref();
+    if keep == Keep::Nothing || protection(source, password)?.is_none() {
+        return crate::save_with_edits(source, target, edits);
+    }
+    let password = password.unwrap_or_default();
+    let plain = scratch(&written(&mut edited(source, edits)?)?)?;
+    let replacement = Replacement::new(target).map_err(not_saved)?;
+    run_qpdf(&[
+        format!("--copy-encryption={}", source.to_string_lossy()),
+        format!("--encryption-file-password={password}"),
+        "--".to_owned(),
+        plain.path().to_string_lossy().into_owned(),
+        replacement.path().to_string_lossy().into_owned(),
+    ])?;
+
+    let (before, after) = (told_encryption(source, password)?, told_encryption(replacement.path(), password)?);
+    if before != after {
+        let rest = |told: &str| -> Vec<String> {
+            told.lines().filter(|line| !line.contains("encryption method:")).map(str::to_owned).collect()
+        };
+        let only_method = rest(&before) == rest(&after);
+        if !only_method || keep == Keep::Everything {
+            return Err(WriteError::ProtectionNotKept { only_method });
+        }
+    }
+    finish(replacement)
+}
+
+/// What qpdf tells of the encryption of `path`.
+fn told_encryption(path: &Path, password: &str) -> Result<String, WriteError> {
+    in_one_line(password)?;
+    let told = run_qpdf(&[
+        "--show-encryption".to_owned(),
+        format!("--password={password}"),
+        "--".to_owned(),
+        path.to_string_lossy().into_owned(),
+    ])?;
+    Ok(String::from_utf8_lossy(&told).into_owned())
+}
+
+fn scratch(bytes: &[u8]) -> Result<Scratch, WriteError> {
+    let scratch = Scratch::new().map_err(not_saved)?;
+    scratch.write(bytes).map_err(not_saved)?;
+    Ok(scratch)
+}
+
+fn not_saved(error: std::io::Error) -> WriteError {
+    WriteError::Save(error.to_string())
+}
+
+fn not_read(error: std::io::Error) -> WriteError {
+    WriteError::Load(error.to_string())
+}
+
+/// A newline would split a password across two arguments of qpdf.
+fn in_one_line(password: &str) -> Result<(), WriteError> {
+    if password.contains(['\n', '\r']) {
+        return Err(WriteError::Encrypt("passwords must not contain newlines".to_owned()));
+    }
+    Ok(())
+}
+
+/// Puts what qpdf wrote in its place.
+fn finish(replacement: Replacement) -> Result<(), WriteError> {
+    // qpdf reported success, but guard against an empty output.
+    if std::fs::metadata(replacement.path()).map_or(0, |metadata| metadata.len()) == 0 {
+        return Err(WriteError::Encrypt("qpdf produced no output file".to_owned()));
+    }
+    replacement.finish().map_err(not_saved)
+}
+
+/// Makes annotations and filled fields part of the pages of `copy`, those meant
+/// to be printed; the others go away.
 ///
 /// For a copy on its way to the printer. The printing filters of the system
 /// would do it themselves, and some versions leave part of it out (seen with
 /// libcupsfilters 2.2.1).
-pub fn flatten_for_printing(path: &Path) -> Result<(), WriteError> {
-    if !draws_annotations(path)? {
-        return Ok(());
+pub fn flatten_for_printing(copy: Scratch) -> Result<Scratch, WriteError> {
+    if !draws_annotations(copy.path())? {
+        return Ok(copy);
     }
-    let flat = temp_path(path);
-    let arguments = [
+    let flat = Scratch::new().map_err(not_saved)?;
+    run_qpdf(&[
         "--generate-appearances".to_owned(),
         "--flatten-annotations=print".to_owned(),
-        path.to_string_lossy().into_owned(),
-        flat.to_string_lossy().into_owned(),
-    ];
-    let done = run_qpdf(&arguments)
-        .map_err(|error| match error {
-            WriteError::Encrypt(why) => WriteError::Malformed(why),
-            other => other,
-        })
-        .and_then(|()| std::fs::rename(&flat, path).map_err(|error| WriteError::Save(error.to_string())));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&flat);
-    }
-    done
+        copy.path().to_string_lossy().into_owned(),
+        flat.path().to_string_lossy().into_owned(),
+    ])
+    .map_err(|error| match error {
+        WriteError::Encrypt(why) => WriteError::Malformed(why),
+        other => other,
+    })?;
+    Ok(flat)
 }
 
 /// Whether some page has an annotation, or a field, that a printer would draw:
 /// links and pop-ups are not. Without any there is nothing to flatten.
 fn draws_annotations(path: &Path) -> Result<bool, WriteError> {
-    let document = lopdf::Document::load(path).map_err(|error| WriteError::Load(error.to_string()))?;
+    let document = Document::load(path).map_err(|error| WriteError::Load(error.to_string()))?;
     let drawn = |object: &lopdf::Object| {
         let subtype = crate::forms::deref(&document, object)
             .and_then(|annotation| annotation.as_dict().ok())
@@ -145,105 +278,33 @@ fn draws_annotations(path: &Path) -> Result<bool, WriteError> {
     }))
 }
 
-/// A sibling of `target` for the plain (pre-encryption) intermediate. Kept
-/// distinct from [`temp_path`], which names the encrypted temp.
-fn staging_path(target: &Path) -> PathBuf {
-    let mut name = target.file_name().unwrap_or_default().to_owned();
-    name.push(".openpdfreader.staging");
-    target.with_file_name(name)
+/// Reads `source` for lopdf, which cannot parse most encrypted files: qpdf
+/// decrypts it first, in memory. `password` is the one it was opened with.
+pub(crate) fn load(source: &Path, password: Option<&str>) -> Result<Document, WriteError> {
+    let bytes = std::fs::read(source).map_err(not_read)?;
+    load_bytes(source, &bytes, password)
 }
 
-/// Encrypts `input` into `target` via qpdf, writing to a sibling temp first
-/// and renaming so a partial run never leaves a half-written target.
-fn encrypt_file(input: &Path, target: &Path, encryption: &Encryption) -> Result<(), WriteError> {
-    let tmp = temp_path(target);
-    if let Err(error) = run_qpdf(&build_encrypt_args(input, &tmp, encryption)) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
+pub(crate) fn load_bytes(source: &Path, bytes: &[u8], password: Option<&str>) -> Result<Document, WriteError> {
+    let parse = |bytes: &[u8]| Document::load_mem(bytes).map_err(|error| WriteError::Load(error.to_string()));
+    if !mentions(bytes, b"/Encrypt").map_err(not_read)? {
+        return parse(bytes);
     }
-
-    // qpdf reported success, but guard against an empty/absent output.
-    match std::fs::metadata(&tmp) {
-        Ok(meta) if meta.len() > 0 => {}
-        _ => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(WriteError::Encrypt(
-                "qpdf produced no output file".to_owned(),
-            ));
-        }
-    }
-
-    std::fs::rename(&tmp, target).map_err(|error| {
-        let _ = std::fs::remove_file(&tmp);
-        WriteError::Encrypt(error.to_string())
-    })
-}
-
-/// A source file ready for lopdf: either the original, or a decrypted temp
-/// copy (deleted on drop) when the source was encrypted.
-pub(crate) struct SourceFile {
-    path: PathBuf,
-    temp: bool,
-}
-
-impl SourceFile {
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for SourceFile {
-    fn drop(&mut self) {
-        if self.temp {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
-/// Resolves `source` to a file lopdf can parse: the source itself when
-/// `password` is `None`, or a qpdf-decrypted temp (sibling of `target`,
-/// cleaned up on drop) when a password is given — lopdf cannot read an
-/// encrypted PDF directly.
-pub(crate) fn resolve_source(
-    source: &Path,
-    password: Option<&str>,
-    target: &Path,
-) -> Result<SourceFile, WriteError> {
-    let Some(password) = password else {
-        return Ok(SourceFile {
-            path: source.to_path_buf(),
-            temp: false,
-        });
-    };
-    if password.contains('\n') {
-        return Err(WriteError::Encrypt(
-            "passwords must not contain newlines".to_owned(),
-        ));
-    }
-    let tmp = decrypt_path(target);
-    let args = vec![
+    let known = password.unwrap_or_default();
+    in_one_line(known)?;
+    let decrypted = run_qpdf(&[
         "--decrypt".to_owned(),
-        format!("--password={password}"),
+        format!("--password={known}"),
         "--".to_owned(),
         source.to_string_lossy().into_owned(),
-        tmp.to_string_lossy().into_owned(),
-    ];
-    if let Err(error) = run_qpdf(&args) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
+        "-".to_owned(),
+    ]);
+    match decrypted {
+        Ok(decrypted) => parse(&decrypted),
+        // Without a password, lopdf can.
+        Err(WriteError::NoQpdf) if password.is_none() => parse(bytes),
+        Err(error) => Err(error),
     }
-    Ok(SourceFile {
-        path: tmp,
-        temp: true,
-    })
-}
-
-/// A sibling of `target` for a decrypted source copy. Distinct from both
-/// [`temp_path`] and [`staging_path`] so concurrent stages never collide.
-fn decrypt_path(target: &Path) -> PathBuf {
-    let mut name = target.file_name().unwrap_or_default().to_owned();
-    name.push(".openpdfreader.decrypt");
-    target.with_file_name(name)
 }
 
 /// The qpdf arguments (one per line, for `@-`) to encrypt `input` into
@@ -287,12 +348,13 @@ fn build_encrypt_args(input: &Path, output: &Path, encryption: &Encryption) -> V
 }
 
 /// Runs `qpdf @-`, feeding the arguments (one per line) through stdin so
-/// passwords never appear in the process list. Fails if qpdf does.
-fn run_qpdf(arg_lines: &[String]) -> Result<(), WriteError> {
+/// passwords never appear in the process list. Returns what it prints; fails if
+/// qpdf does.
+fn run_qpdf(arg_lines: &[String]) -> Result<Vec<u8>, WriteError> {
     let mut child = Command::new("qpdf")
         .arg("@-") // read the arguments (below) from stdin
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| match error.kind() {
@@ -319,7 +381,7 @@ fn run_qpdf(arg_lines: &[String]) -> Result<(), WriteError> {
             &output.stderr,
         ))));
     }
-    Ok(())
+    Ok(output.stdout)
 }
 
 /// Trims qpdf's stderr to a single user-facing line.
@@ -395,6 +457,16 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "--extract=n"));
         assert!(!args.iter().any(|arg| arg == "--modify=none"));
         assert!(!args.iter().any(|arg| arg == "--annotate=n"));
+    }
+
+    #[test]
+    fn a_name_is_found_even_across_two_blocks() {
+        for before in [0, 5, (1 << 20) - 4, 1 << 20, 3 << 20] {
+            let mut bytes = vec![b'x'; before];
+            bytes.extend_from_slice(b"//Encrypt 5 0 R");
+            assert!(mentions(bytes.as_slice(), b"/Encrypt").unwrap(), "{before}");
+            assert!(!mentions(&bytes[..before + 8], b"/Encrypt").unwrap(), "{before}");
+        }
     }
 
     #[test]

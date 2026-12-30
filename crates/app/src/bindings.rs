@@ -40,7 +40,7 @@ use crate::multiply::Ink;
 use crate::render_worker::{Picture, RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
 use crate::{
     AppWindow, MenuKeys, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PagePatch, PageSlot, RecentEntry,
-    SearchHighlight, SelectionRect, SignatureRow, SignedStep, StampRow,
+    LossStep, SearchHighlight, SelectionRect, SignatureRow, SignedStep, StampRow,
     CopyKind, PaletteColor, ResizeHandle, StampProblem, Texts,
 };
 
@@ -459,6 +459,8 @@ struct ViewCache {
     /// What the question about the unsaved changes was asked for, until the
     /// document is left or stays.
     leaving: Option<Leaving>,
+    /// Who waits for the answer to [`ask_loss`].
+    loss_answer: Option<Answer>,
 }
 
 impl ViewCache {
@@ -531,6 +533,7 @@ fn wire_all(
         preview_images: HashMap::new(),
         hidden_annotations: HashSet::new(),
         leaving: None,
+        loss_answer: None,
         grid_layout: GridLayout::default(),
         grid_rendered: HashSet::new(),
         grid,
@@ -819,6 +822,7 @@ fn install_document(
 ) {
     window.invoke_clear_open_error();
     window.set_page_lowered(0.0);
+    window.set_weak_protection(document.protection().is_some_and(|protection| protection.weak));
     // A new document always starts in the regular reading view.
     if window.get_presentation() {
         window.set_presentation(false);
@@ -4523,7 +4527,7 @@ fn notify_nothing_written(window: &AppWindow, error: &AppError) {
 /// name and the folder have nothing to do with it.
 fn left_out(error: &AppError) -> bool {
     use pdf_write::WriteError;
-    matches!(error, AppError::Write(WriteError::NotIncluded(_) | WriteError::NoQpdf))
+    matches!(error, AppError::Write(WriteError::NotIncluded(_) | WriteError::NoQpdf | WriteError::Locked(_)))
 }
 
 fn file_name_of(path: &Path) -> String {
@@ -4563,6 +4567,100 @@ fn signatures_to_lose(state: &SharedAppState) -> bool {
     state.borrow().document().is_some_and(Document::has_signatures_to_lose)
 }
 
+/// The answer that a task waits for, see [`ask_loss`].
+#[derive(Clone, Default)]
+struct Answer(Rc<RefCell<(Option<i32>, Option<std::task::Waker>)>>);
+
+impl Answer {
+    fn give(&self, answer: i32) {
+        let waker = {
+            let mut inside = self.0.borrow_mut();
+            inside.0 = Some(answer);
+            inside.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    async fn wait(self) -> i32 {
+        std::future::poll_fn(|context| {
+            let mut inside = self.0.borrow_mut();
+            match inside.0.take() {
+                Some(answer) => std::task::Poll::Ready(answer),
+                None => {
+                    inside.1 = Some(context.waker().clone());
+                    std::task::Poll::Pending
+                }
+            }
+        })
+        .await
+    }
+}
+
+/// Asks whether to go on, now that something of the document will be lost. The
+/// answer is that of `loss-answered` in `app.slint`.
+async fn ask_loss(window: &AppWindow, cache: &SharedViewCache, step: LossStep, protection: bool, signatures: bool) -> i32 {
+    let answer = Answer::default();
+    // One that nobody will answer any more.
+    if let Some(before) = cache.borrow_mut().loss_answer.replace(answer.clone()) {
+        before.give(0);
+    }
+    window.set_loss_protection(protection);
+    window.set_loss_signatures(signatures);
+    window.set_loss_step(step);
+    answer.wait().await
+}
+
+/// Warns, before `step`, of what the open document has that the new file will
+/// not. Says whether to go on.
+async fn may_lose(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, step: LossStep) -> bool {
+    let protection = state.borrow().document().is_some_and(|document| document.protection().is_some());
+    // A picture has no signatures to begin with.
+    let signatures = step != LossStep::Export && signatures_to_lose(state);
+    !(protection || signatures) || ask_loss(window, cache, step, protection, signatures).await == 1
+}
+
+/// Writes `output` with its protection; if that can't be, asks how.
+async fn write_protected(
+    window: &AppWindow,
+    cache: &SharedViewCache,
+    mut output: Output,
+    target: &Path,
+    write: impl Fn(&Output) -> Result<(), AppError> + Clone + Send + 'static,
+) -> Result<(), AppError> {
+    use pdf_write::{Keep, WriteError};
+    loop {
+        let text = texts(window).invoke_saving(file_name_of(target).into());
+        let (asked, write) = (output.clone(), write.clone());
+        let written = write_in_background(window, text, move || write(&asked)).await;
+        let Err(AppError::Write(WriteError::ProtectionNotKept { only_method })) = written else {
+            return written;
+        };
+        let step = if only_method { LossStep::SaveOtherMethod } else { LossStep::SaveUnprotected };
+        output.keep = match ask_loss(window, cache, step, true, false).await {
+            1 => Keep::Passwords,
+            2 => Keep::Nothing,
+            _ => return written,
+        };
+    }
+}
+
+/// Whether the user, asked about the protection, chose not to save.
+fn is_unanswered(error: &AppError) -> bool {
+    matches!(error, AppError::Write(pdf_write::WriteError::ProtectionNotKept { .. }))
+}
+
+/// Says where the document, open again, was saved.
+fn notify_saved(window: &AppWindow, path: &Path) {
+    let words = texts(window);
+    window.notify(if window.get_weak_protection() {
+        words.invoke_saved_weak(shown(path))
+    } else {
+        words.invoke_saved(shown(path))
+    });
+}
+
 /// Writes the pending edits back onto the open file, then reopens it: the
 /// edits are now part of the file and the pending state resets, so that
 /// saving again never applies them twice.
@@ -4577,8 +4675,7 @@ async fn save_in_place(window: AppWindow, state: SharedAppState, cache: SharedVi
     };
     let source = output.source.clone();
     let target = source.clone();
-    let text = texts(&window).invoke_saving(file_name_of(&source).into());
-    let written = write_in_background(&window, text, move || output.save(&target)).await;
+    let written = write_protected(&window, &cache, output, &source, move |output| output.save(&target)).await;
     if go_on(&window, &state, &cache, written.is_ok()) {
         return;
     }
@@ -4590,8 +4687,9 @@ async fn save_in_place(window: AppWindow, state: SharedAppState, cache: SharedVi
             open_saved(&window, &state, &cache, &source);
             window.set_scroll_y(place);
             render_visible(&window, &state, &cache);
-            window.notify(texts(&window).invoke_saved(shown(&source)));
+            notify_saved(&window, &source);
         }
+        Err(error) if is_unanswered(&error) => {}
         Err(error) if left_out(&error) => notify_nothing_written(&window, &error),
         Err(error) => {
             window.notify_error(texts(&window).invoke_not_saved(reason(&texts(&window), &error)));
@@ -4668,9 +4766,8 @@ async fn save_copy(window: AppWindow, state: SharedAppState, cache: SharedViewCa
     commit_text_box(&window, &state, &cache);
     let Some(output) = Output::of(&state.borrow()) else { return };
     let signed = state.borrow().has_unsaved_edits() && signatures_to_lose(&state);
-    let text = texts(&window).invoke_saving(file_name_of(&target).into());
     let copy = target.clone();
-    let written = write_in_background(&window, text, move || {
+    let written = write_protected(&window, &cache, output, &target, move |output| {
         // The signed original is to stay as it is.
         if signed { output.save_apart(&copy) } else { output.save_copy(&copy) }
     })
@@ -4682,8 +4779,9 @@ async fn save_copy(window: AppWindow, state: SharedAppState, cache: SharedViewCa
         Ok(()) => {
             // Both edits show natively there, and the pending state resets.
             open_saved(&window, &state, &cache, &target);
-            window.notify(texts(&window).invoke_saved(shown(&target)));
+            notify_saved(&window, &target);
         }
+        Err(error) if is_unanswered(&error) => {}
         Err(error) => notify_nothing_written(&window, &error),
     }
 }
@@ -4728,6 +4826,17 @@ fn wire_signed_warning(window: &AppWindow, state: SharedAppState, cache: SharedV
         let Some(window) = weak.upgrade() else { return };
         window.set_signed_step(SignedStep::None);
         spawn(save_in_place(window, state.clone(), cache_replace.clone()));
+    });
+    let weak = window.as_weak();
+    let cache_answer = cache.clone();
+    window.on_loss_answered(move |answer| {
+        let Some(window) = weak.upgrade() else { return };
+        window.set_loss_step(LossStep::None);
+        window.invoke_focus_document();
+        let waiting = cache_answer.borrow_mut().loss_answer.take();
+        if let Some(waiting) = waiting {
+            waiting.give(answer);
+        }
     });
     let weak = window.as_weak();
     window.on_signed_cancel(move || {
@@ -4847,6 +4956,7 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     // it was replaced, the one that is seen now.
     let weak = window.as_weak();
     let state_save = state.clone();
+    let cache_save = cache.clone();
     window.on_image_save_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         // Snapshot synchronously: no state borrows may live across await.
@@ -4883,8 +4993,12 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
 
         let weak = window.as_weak();
         let state = state_save.clone();
+        let cache = cache_save.clone();
         let dialog = async move {
             let Some(window) = weak.upgrade() else { return };
+            if !may_lose(&window, &state, &cache, LossStep::Export).await {
+                return;
+            }
             let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
                 .set_title(words.invoke_save_image_title())
@@ -5388,8 +5502,12 @@ fn wire_extract(window: &AppWindow, state: SharedAppState, cache: SharedViewCach
         };
 
         let weak = window.as_weak();
+        let (state, cache) = (state.clone(), cache.clone());
         let dialog = async move {
             let Some(window) = weak.upgrade() else { return };
+            if !may_lose(&window, &state, &cache, LossStep::Extract).await {
+                return;
+            }
             let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
                 .set_title(words.invoke_extract_title(1))
@@ -5406,7 +5524,7 @@ fn wire_extract(window: &AppWindow, state: SharedAppState, cache: SharedViewCach
             let target = picked.path().to_path_buf();
             let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = write_in_background(&window, text, move || {
-                output.save_apart(&target)
+                output.save_open_apart(&target)
             })
             .await;
             leave_after_writing(&window, written.is_ok(), false);
@@ -5839,6 +5957,24 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
                 return;
             }
             let count = files.len();
+            let (mut protection, mut signatures) = {
+                let state_ref = state.borrow();
+                let document = state_ref.document();
+                (
+                    document.is_some_and(|document| document.protection().is_some()),
+                    document.is_some_and(Document::has_signatures_to_lose),
+                )
+            };
+            for file in &files {
+                // (One that needs a password can't be added, which is said then.)
+                protection |= matches!(pdf_write::protection(file, None), Ok(Some(_)));
+                signatures |= pdf_write::is_signed(file);
+            }
+            if (protection || signatures)
+                && ask_loss(&window, &cache, LossStep::Merge, protection, signatures).await != 1
+            {
+                return;
+            }
 
             let mut saver = rfd::AsyncFileDialog::new()
                 .set_title(words.invoke_save_merged_title())
@@ -5855,7 +5991,7 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
             let merged = target.path().to_path_buf();
             let text = texts(&window).invoke_saving(file_name_of(&merged).into());
             let written = write_in_background(&window, text, move || {
-                output.followed_by(files).save(&merged)
+                output.followed_by(files).save_open(&merged)
             })
             .await;
             if leave_after_writing(&window, written.is_ok(), true) {
@@ -5901,8 +6037,12 @@ fn wire_export(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
         };
 
         let weak = window.as_weak();
+        let (state, cache) = (state.clone(), cache.clone());
         let dialog = async move {
             let Some(window) = weak.upgrade() else { return };
+            if !may_lose(&window, &state, &cache, LossStep::Export).await {
+                return;
+            }
             let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
                 .set_title(words.invoke_export_title())
@@ -6558,8 +6698,12 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState, cache: Shar
         };
 
         let weak = window.as_weak();
+        let (state, cache) = (state.clone(), cache.clone());
         let dialog = async move {
             let Some(window) = weak.upgrade() else { return };
+            if !may_lose(&window, &state, &cache, LossStep::Extract).await {
+                return;
+            }
             let words = texts(&window);
             let mut picker = rfd::AsyncFileDialog::new()
                 .set_title(words.invoke_extract_title(count as i32))
@@ -6576,7 +6720,7 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState, cache: Shar
             let target = picked.path().to_path_buf();
             let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = write_in_background(&window, text, move || {
-                output.save_apart(&target)
+                output.save_open_apart(&target)
             })
             .await;
             leave_after_writing(&window, written.is_ok(), false);
@@ -8780,6 +8924,129 @@ mod tests {
         window.invoke_encrypt_requested();
         window.invoke_signed_copy();
         assert!(window.get_signed_step() == SignedStep::None && window.get_encrypt_prompt());
+    }
+
+    /// A copy of the corpus document `name` protected by qpdf as `how` says.
+    fn protected_document(name: &str, how: &[&str]) -> (crate::outputs::PrivateFolder, std::path::PathBuf) {
+        let folder = crate::outputs::PrivateFolder::new("bindings-test").unwrap();
+        let path = folder.file();
+        let done = std::process::Command::new("qpdf")
+            .args(["--allow-weak-crypto", "--encrypt"])
+            .args(how)
+            .arg("--")
+            .args([&corpus_file(name), &path])
+            .status()
+            .unwrap();
+        assert!(done.success());
+        (folder, path)
+    }
+
+    fn encryption_told(path: &Path, password: &str) -> String {
+        let password = format!("--password={password}");
+        let told = std::process::Command::new("qpdf").args(["--show-encryption", &password]).arg(path).output().unwrap();
+        String::from_utf8(told.stdout).unwrap()
+    }
+
+    #[test]
+    fn saving_keeps_the_password_and_says_when_the_protection_is_weak() {
+        let (window, state, cache) = open_with_cache("minimal.pdf");
+        for (how, weak) in [(["abrir", "otra", "256", "--print=none"].as_slice(), false), (&["abrir", "otra", "40"], true)] {
+            let (_folder, path) = protected_document("text.pdf", how);
+            let before = encryption_told(&path, "abrir");
+            install_document(&window, &state, &cache, Document::open_with_password(&path, "abrir").unwrap());
+            assert_eq!(window.get_weak_protection(), weak);
+
+            ask_to_replace(&window, &state, "Hello world", "Hello lord");
+            if window.get_edit_text_prompt() {
+                window.invoke_edit_text_submitted();
+            }
+            assert_eq!(state.borrow().pending_text_edits().len(), 1);
+            wait(save_in_place(window.clone_strong(), state.clone(), cache.clone()));
+            assert!(!state.borrow().has_unsaved_edits());
+            assert_eq!(encryption_told(&path, "abrir"), before);
+
+            state.borrow_mut().rotate_pages(&[0], true);
+            let copy = path.with_file_name("other.pdf");
+            wait(save_copy(window.clone_strong(), state.clone(), cache.clone(), copy.clone()));
+            assert_eq!(encryption_told(&copy, "abrir"), before);
+            assert!(Document::open(&copy).is_err());
+            assert_eq!(state.borrow().document().unwrap().find_text(0, "Hello lord", Default::default()).unwrap().len(), 1);
+        }
+    }
+
+    /// Lets `task` go on until it asks what may be lost, gives `answer`, and
+    /// returns what it comes to with whether it asked at all.
+    fn answering<T>(window: &AppWindow, answer: i32, task: impl std::future::Future<Output = T>) -> (T, Option<(LossStep, bool, bool)>) {
+        let mut task = std::pin::pin!(task);
+        let mut asked = None;
+        let started = std::time::Instant::now();
+        loop {
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            if let std::task::Poll::Ready(result) = task.as_mut().poll(&mut context) {
+                return (result, asked);
+            }
+            if window.get_loss_step() != LossStep::None {
+                assert!(asked.is_none());
+                asked = Some((window.get_loss_step(), window.get_loss_protection(), window.get_loss_signatures()));
+                window.invoke_loss_answered(answer);
+            }
+            assert!(started.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn what_a_new_file_will_lack_is_said_before_making_it() {
+        let (window, state, cache) = open_with_cache("text.pdf");
+        let (_folder, limited) = protected_document("text.pdf", &["", "otra", "256", "--extract=n"]);
+        let locked = corpus_file("encrypted.pdf");
+        let asked = |document: Document, step: LossStep, answer: i32| {
+            install_document(&window, &state, &cache, document);
+            answering(&window, answer, may_lose(&window, &state, &cache, step))
+        };
+        let (extract, export) = (LossStep::Extract, LossStep::Export);
+        assert_eq!(asked(Document::open(&corpus_file("text.pdf")).unwrap(), extract, 0), (true, None));
+        for (answer, goes_on) in [(1, true), (0, false)] {
+            let open = || Document::open_with_password(&locked, "secret").unwrap();
+            assert_eq!(asked(open(), extract, answer), (goes_on, Some((extract, true, false))));
+            assert_eq!(asked(open(), export, answer), (goes_on, Some((export, true, false))));
+            // Without a password to open, but with limits.
+            assert_eq!(asked(Document::open(&limited).unwrap(), extract, answer), (goes_on, Some((extract, true, false))));
+            let signed = || Document::open(&corpus_file("signed.pdf")).unwrap();
+            assert_eq!(asked(signed(), extract, answer), (goes_on, Some((extract, false, true))));
+            assert_eq!(asked(signed(), export, answer), (true, None));
+        }
+    }
+
+    #[test]
+    fn a_protection_that_cannot_be_kept_is_for_the_user_to_say() {
+        let (window, state, cache) = open_with_cache("minimal.pdf");
+        for (answer, expected) in [(0, "RC4"), (1, "AESv2"), (2, "File is not encrypted")] {
+            // qpdf reads this encryption but doesn't write it.
+            let (_folder, path) = protected_document("text.pdf", &["abrir", "otra", "128", "--force-V4"]);
+            install_document(&window, &state, &cache, Document::open_with_password(&path, "abrir").unwrap());
+            state.borrow_mut().rotate_pages(&[0], true);
+            let ((), asked) = answering(&window, answer, save_in_place(window.clone_strong(), state.clone(), cache.clone()));
+            assert_eq!(asked, Some((LossStep::SaveOtherMethod, true, false)));
+            assert!(encryption_told(&path, "abrir").contains(expected), "{answer}");
+            assert_eq!(state.borrow().has_unsaved_edits(), answer == 0);
+        }
+    }
+
+    #[test]
+    fn a_text_edit_of_a_protected_document_is_shown_without_a_file() {
+        let (window, state) = open_headless("minimal.pdf");
+        let _ = &window;
+        let mut document = Document::open_with_password(&corpus_file("encrypted.pdf"), "secret").unwrap();
+        let edit = pdf_core::TextEdit { original: "Hello world".into(), replacement: "Hello lord".into(), ..Default::default() };
+        assert!(document.show_text_edits(vec![edit]).unwrap());
+        let (shown, password) = document.shown_file();
+        assert!(password.is_none());
+        #[cfg(target_os = "linux")]
+        assert!(std::fs::read_link(&shown).unwrap().to_string_lossy().contains("memfd:"));
+        drop(document);
+        assert!(!shown.exists());
+        drop(state);
     }
 
     #[test]

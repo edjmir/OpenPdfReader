@@ -49,6 +49,11 @@ pub fn reason(texts: &Texts, error: &AppError) -> SharedString {
             WriteError::Verify(_) => Why::NotVerified,
             WriteError::Encrypt(_) => Why::NotEncrypted,
             WriteError::NoQpdf => Why::NoQpdf,
+            WriteError::ProtectionNotKept { .. } => Why::NotEncrypted,
+            WriteError::Locked(path) => {
+                let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                return texts.invoke_locked(name.as_ref().into());
+            }
             WriteError::NotIncluded(_) => Why::Structure,
         },
         AppError::Picture { .. } => Why::NotAPicture,

@@ -27,8 +27,11 @@ pub(crate) fn append_documents(
 
     let mut appended: Vec<ObjectId> = Vec::new();
     for path in sources {
-        let mut other = Document::load(path)
-            .map_err(|error| WriteError::Load(format!("{}: {error}", path.display())))?;
+        let mut other = crate::encrypt::load(path, None).map_err(|error| match error {
+            WriteError::Encrypt(_) => WriteError::Locked(path.clone()),
+            WriteError::Load(why) => WriteError::Load(format!("{}: {why}", path.display())),
+            other => other,
+        })?;
         // Materialize while the pages can still see their old ancestors.
         let pages: Vec<ObjectId> = other.get_pages().into_values().collect();
         for page_id in pages {
