@@ -725,10 +725,6 @@ msgid "Allow modifying"
 msgstr "Permitir modificar"
 
 #: ui/app.slint
-msgid "Allow commenting and forms"
-msgstr "Permitir comentarios y formularios"
-
-#: ui/app.slint
 msgid "Permissions password"
 msgstr "Contraseña de permisos"
 
@@ -2696,3 +2692,99 @@ msgstr "Guardar con el más fuerte"
 
 msgid "The saved file will keep its protection, which is old and weak. File > Protect… makes a copy with a strong one."
 msgstr "El archivo guardado conservará su protección, que es antigua y débil. Archivo > Proteger… crea una copia con una fuerte."
+
+#: ui/app.slint
+msgid "Unlock…"
+msgstr "Desbloquear…"
+
+#: ui/app.slint
+msgid "Unlock document…"
+msgstr "Desbloquear documento…"
+
+#: ui/app.slint
+msgid "Unlock document"
+msgstr "Desbloquear documento"
+
+#: ui/app.slint
+msgid "This document limits what can be done with it. Its permissions password lifts the limits until you close it."
+msgstr "Este documento limita lo que se puede hacer con él. Su contraseña de permisos quita los límites hasta que lo cierres."
+
+#: ui/app.slint
+msgid "That is not the permissions password of this document."
+msgstr "Esa no es la contraseña de permisos de este documento."
+
+#: ui/app.slint
+msgid "Allow commenting"
+msgstr "Permitir comentar"
+
+#: ui/app.slint
+msgid "Allow filling in forms"
+msgstr "Permitir rellenar formularios"
+
+#: ui/app.slint
+msgid "Its passwords and limits can be kept, but not its old encryption. You can save it with a stronger one."
+msgstr "Se pueden conservar sus contraseñas y sus límites, pero no su cifrado antiguo. Puedes guardarlo con uno más seguro."
+
+#: ui/dialogs.slint
+msgid "This document only allows printing with low resolution."
+msgstr "Este documento solo permite imprimir en baja resolución."
+
+#: ui/dialogs.slint
+msgid "Documents"
+msgstr "Documentos"
+
+#: ui/dialogs.slint
+msgid "Respect the limits of documents"
+msgstr "Respetar los límites de los documentos"
+
+#: ui/dialogs.slint
+msgid "What a document doesn't allow, such as printing or copying, can't be done until it is unlocked."
+msgstr "Lo que un documento no permite, como imprimir o copiar, no se puede hacer hasta desbloquearlo."
+
+#: ui/restrictions.slint
+msgid "{} (the document doesn't allow it)"
+msgstr "{} (el documento no lo permite)"
+
+#: ui/restrictions.slint
+msgid "{}. {}"
+msgstr "{}. {}"
+
+#: ui/texts.slint
+msgid "This document doesn't allow printing."
+msgstr "Este documento no permite imprimir."
+
+#: ui/texts.slint
+msgid "This document doesn't allow copying its content."
+msgstr "Este documento no permite copiar su contenido."
+
+#: ui/texts.slint
+msgid "This document doesn't allow changing its content."
+msgstr "Este documento no permite cambiar su contenido."
+
+#: ui/texts.slint
+msgid "This document doesn't allow rotating, moving or deleting pages."
+msgstr "Este documento no permite girar, mover ni eliminar páginas."
+
+#: ui/texts.slint
+msgid "This document doesn't allow adding or changing annotations."
+msgstr "Este documento no permite añadir ni cambiar anotaciones."
+
+#: ui/texts.slint
+msgid "This document doesn't allow filling in its forms."
+msgstr "Este documento no permite rellenar sus formularios."
+
+#: ui/texts.slint
+msgid "This document has limits, and the new file would not have them."
+msgstr "Este documento tiene límites, y el archivo nuevo no los tendría."
+
+#: ui/texts.slint
+msgid "“{}” has limits, and the merged file would not have them. Leave it out and try again."
+msgstr "«{}» tiene límites, y el archivo combinado no los tendría. Quítalo de la lista e inténtalo de nuevo."
+
+#: ui/texts.slint
+msgid "This document has limits, and a file made by printing would not have them. Choose a printer."
+msgstr "Este documento tiene límites, y un archivo creado al imprimir no los tendría. Elige una impresora."
+
+#: ui/texts.slint
+msgid "The document has no limits until you close it."
+msgstr "El documento queda sin límites hasta que lo cierres."

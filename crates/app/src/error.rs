@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 use crate::StampProblem;
+use crate::restrictions::Need;
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -52,6 +53,16 @@ pub enum AppError {
 
     #[error("{} is the open document", path.display())]
     SameFile { path: PathBuf },
+
+    #[error("The document does not allow it ({0:?})")]
+    NotAllowed(Need),
+
+    /// One of those to merge has limits.
+    #[error("{} does not allow everything", path.display())]
+    NotAllowedIn { path: PathBuf },
+
+    #[error("Printing to a file would make one without the limits of the document")]
+    NotToAFile,
 
     /// The thread doing the work ended without a result.
     #[error("The work stopped before it was done")]

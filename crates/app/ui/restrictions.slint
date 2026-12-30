@@ -1,0 +1,55 @@
+// What the open document does not allow, and which actions that affects. Rust
+// sets it, and refuses those actions by itself too (`restrictions.rs`): this is
+// what shows them as unavailable, and says why.
+
+import { Texts } from "texts.slint";
+
+export global Restrictions {
+    in property <bool> no-print;
+    in property <bool> no-copy;
+    in property <bool> no-change;
+    in property <bool> no-pages;
+    in property <bool> no-comment;
+    in property <bool> no-forms;
+    // Printing is allowed, but only with low resolution.
+    in property <bool> coarse-print;
+    // There is some limit, and the permissions password would lift it.
+    in property <bool> limited;
+
+    // Why the action with that id (see `AppWindow.run`) is not allowed: a number
+    // of `Need` in `restrictions.rs`, or 0 if it is. What only reads the document
+    // is not here, and neither is what a screen reader needs.
+    public pure function reason(id: string) -> int {
+        if (!root.limited) { return 0; }
+        if (id == "print") { return root.no-print ? 1 : 0; }
+        if (id == "copy" || id == "export" || id == "save-image") { return root.no-copy ? 2 : 0; }
+        // Its dialog shows the text to change, which can be copied from there.
+        if (id == "edit-text") { return root.no-change ? 3 : root.no-copy ? 2 : 0; }
+        if (id == "replace-image" || id == "ocr-page" || id == "ocr-all") { return root.no-change ? 3 : 0; }
+        // For replacing the image and for saving it.
+        if (id == "tool-image") { return root.no-change && root.no-copy ? 3 : 0; }
+        if (id == "rotate-left" || id == "rotate-right" || id == "move-pages" || id == "delete-page") {
+            return root.no-pages ? 4 : 0;
+        }
+        if (id == "highlight-selection" || id == "underline-selection" || id == "strike-selection"
+            || id == "edit-annotation" || id == "move-annotation" || id == "delete-annotation"
+            || id == "tool-markup" || id == "tool-highlight" || id == "tool-underline" || id == "tool-strike"
+            || id == "tool-text" || id == "tool-stamp") {
+            return root.no-comment ? 5 : 0;
+        }
+        if (id == "fill-form") { return root.no-forms ? 6 : 0; }
+        // They make a file without the limits.
+        if (id == "extract" || id == "merge" || id == "protect" || id == "unprotect") { return 7; }
+        return 0;
+    }
+
+    // The title of a menu entry, with the reason when it can't be chosen.
+    public pure function title(id: string, title: string) -> string {
+        return root.reason(id) > 0 ? @tr("{} (the document doesn't allow it)", title) : title;
+    }
+
+    // The name of a button, likewise.
+    public pure function tip(id: string, tip: string) -> string {
+        return root.reason(id) > 0 ? @tr("{}. {}", tip, Texts.not-allowed(root.reason(id))) : tip;
+    }
+}

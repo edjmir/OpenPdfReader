@@ -54,7 +54,8 @@ impl Scratch {
         &self.path
     }
 
-    pub(crate) fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+    /// Changes all it holds.
+    pub fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
         let mut file = &self.file;
         file.set_len(0)?;
         file.rewind()?;

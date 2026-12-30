@@ -28,8 +28,15 @@
 //! No UI types here: the caller snapshots a [`PrintRequest`] and shows the
 //! outcome.
 
+use pdf_render::PopplerDocument;
+
 use crate::error::AppError;
 use crate::outputs::Output;
+use crate::restrictions::Need;
+
+/// How sharp a document that only allows printing with low resolution is printed
+/// (the limit that PDF viewers use).
+const COARSE_DPI: f64 = 150.0;
 
 /// Everything the print job needs, snapshotted before the dialog opens (no
 /// application state may be borrowed across an await).
@@ -84,9 +91,14 @@ impl PrintRequest {
 /// sees the descriptor: the copy has no name in any folder, and lasts as long as
 /// the job needs it.
 pub(crate) fn spool(output: &Output) -> Result<std::fs::File, AppError> {
+    output.require(Need::Print)?;
     // Better no paper than one that lacks a change: the system's filters lose
     // some annotations.
     let copy = pdf_write::flatten_for_printing(output.scratch()?)?;
+    if !output.allowed.print_sharp {
+        let pictures = PopplerDocument::open(copy.path())?.as_pictures(COARSE_DPI)?;
+        copy.write(&pictures).map_err(|source| AppError::Io { path: output.source.clone(), source })?;
+    }
     copy.into_file().map_err(|source| AppError::Io { path: output.source.clone(), source })
 }
 
@@ -121,6 +133,11 @@ pub async fn print(mut request: PrintRequest, preparing: impl Fn(bool)) -> Resul
         Ok(prepared) => prepared,
         Err(error) => return outcome_of(error),
     };
+
+    // Not paper, but another PDF, and one without limits.
+    if prepared.settings.output_uri.is_some() && request.output.require(Need::Everything).is_err() {
+        return Err(AppError::NotToAFile);
+    }
 
     // Which pages we hand over. Anything the portal's backend can resolve
     // itself — all pages, or an explicit range — gets the whole document.

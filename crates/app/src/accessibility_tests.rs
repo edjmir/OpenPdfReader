@@ -18,14 +18,14 @@ use crate::app::{AppState, Tool};
 use crate::bindings::{self, SharedAppState};
 use crate::interface_settings::{InterfaceSettings, LanguageChoice};
 
-struct Screen {
-    window: AppWindow,
-    state: SharedAppState,
+pub(crate) struct Screen {
+    pub(crate) window: AppWindow,
+    pub(crate) state: SharedAppState,
 }
 
 impl Screen {
     /// The window with a document of the corpus open, or none.
-    fn open(document: Option<&str>) -> Self {
+    pub(crate) fn open(document: Option<&str>) -> Self {
         // One platform for each thread, that is, for each test.
         thread_local!(static PLATFORM: std::cell::OnceCell<()> = const { std::cell::OnceCell::new() });
         PLATFORM.with(|platform| *platform.get_or_init(i_slint_backend_testing::init_no_event_loop));
@@ -55,17 +55,17 @@ impl Screen {
     }
 
     /// Lets the timers and the `changed` handlers run.
-    fn settle(&self) {
+    pub(crate) fn settle(&self) {
         for _ in 0..6 {
             mock_elapsed_time(Duration::from_millis(20));
         }
     }
 
-    fn press(&self, key: impl Into<SharedString>) {
+    pub(crate) fn press(&self, key: impl Into<SharedString>) {
         self.press_with(&[], key);
     }
 
-    fn press_with(&self, modifiers: &[Key], key: impl Into<SharedString>) {
+    pub(crate) fn press_with(&self, modifiers: &[Key], key: impl Into<SharedString>) {
         let key = key.into();
         for &modifier in modifiers {
             self.window.window().dispatch_event(WindowEvent::KeyPressed { text: modifier.into() });
@@ -94,7 +94,7 @@ impl Screen {
         panic!("{wanted:?} cannot be reached");
     }
 
-    fn all(&self) -> Vec<ElementHandle> {
+    pub(crate) fn all(&self) -> Vec<ElementHandle> {
         ElementQuery::from_root(&self.window).match_descendants().find_all()
     }
 
@@ -164,7 +164,7 @@ impl Screen {
     }
 
     /// The control with that name on screen.
-    fn control(&self, name: &str) -> ElementHandle {
+    pub(crate) fn control(&self, name: &str) -> ElementHandle {
         let mut found: Vec<_> = self
             .all()
             .into_iter()
@@ -265,6 +265,11 @@ fn every_control_has_a_name_and_a_state() {
     screen.settle();
     screen.check_names("protect");
     screen.window.set_encrypt_prompt(false);
+    screen.window.set_unlock_prompt(true);
+    screen.settle();
+    screen.check_names("unlock");
+    screen.press(Key::Escape);
+    assert!(!screen.window.get_unlock_prompt());
     screen.window.set_close_prompt(true);
     screen.settle();
     screen.check_names("closing");

@@ -18,6 +18,7 @@ use pdf_render::PopplerDocument;
 use crate::bookmarks::Bookmarks;
 use crate::error::AppError;
 use crate::markup_settings::{MarkupSettings, LINE_PALETTE};
+use crate::restrictions::Need;
 use crate::search_settings::SearchSettings;
 use crate::signature_stamps::SignatureStamps;
 use crate::stamp_geometry::scaled_stamp;
@@ -853,6 +854,8 @@ pub struct AppState {
     /// The page the keys act on in the organizer.
     organizer_cursor: usize,
     edit_serial: i32,
+    /// The user chose that the restrictions of documents count for nothing.
+    ignore_restrictions: bool,
     /// Path of an encrypted document waiting for a password (the prompt is
     /// up). Independent of the open document; cleared when the prompt
     /// resolves.
@@ -930,6 +933,31 @@ impl AppState {
             signature_stamps,
             ..Self::default()
         }
+    }
+
+    /// What may be done with the open document.
+    pub fn allowed(&self) -> pdf_core::Allowed {
+        match &self.document {
+            Some(document) if !self.ignore_restrictions => document.allowed(),
+            _ => pdf_core::Allowed::EVERYTHING,
+        }
+    }
+
+    pub fn may(&self, need: Need) -> bool {
+        need.met_by(&self.allowed())
+    }
+
+    pub fn respects_restrictions(&self) -> bool {
+        !self.ignore_restrictions
+    }
+
+    pub fn respect_restrictions(&mut self, respect: bool) {
+        self.ignore_restrictions = !respect;
+    }
+
+    /// See [`Document::unlock`].
+    pub fn unlock(&mut self, password: &str) -> Result<bool, AppError> {
+        self.document.as_mut().map_or(Ok(false), |document| document.unlock(password))
     }
 
     /// The OCR language selection (installed packs + chosen spec).
@@ -1076,6 +1104,9 @@ impl AppState {
 
     /// Records an edit to a form field's value (marks the form dirty).
     pub fn set_form_value(&mut self, name: &str, value: pdf_core::FormValue) {
+        if !self.may(Need::FillForms) {
+            return;
+        }
         if self.form_value(name).is_some_and(|current| *current == value) {
             return; // committing an unchanged field is not an edit
         }
@@ -1286,6 +1317,9 @@ impl AppState {
     /// highlights, search hits) is dropped with it; persisted bookmarks
     /// stay (the row just hides while the page is gone from the view).
     pub fn delete_page(&mut self, position: usize) -> bool {
+        if !self.may(Need::Pages) {
+            return false;
+        }
         if self.page_order.len() <= 1 || position >= self.page_order.len() {
             return false;
         }
@@ -1353,6 +1387,9 @@ impl AppState {
     /// page currently at order position `to` (`to` may equal the page
     /// count: move to the end). Out-of-range positions are a no-op.
     pub fn move_page(&mut self, from: usize, to: usize) {
+        if !self.may(Need::Pages) {
+            return;
+        }
         if from >= self.page_order.len() || to > self.page_order.len() || to == from || to == from + 1 {
             return;
         }
@@ -1397,6 +1434,9 @@ impl AppState {
     /// the viewed page is followed to its new position. False, and no undo
     /// step, when nothing changes.
     pub fn move_pages(&mut self, positions: &[usize], to: usize) -> bool {
+        if !self.may(Need::Pages) {
+            return false;
+        }
         let Some((order, start)) = self.moved_order(positions, to) else {
             return false;
         };
@@ -1489,6 +1529,9 @@ impl AppState {
     /// when the selection covers all pages — a PDF needs at least one.
     /// Returns how many pages were dropped.
     pub fn delete_selected_pages(&mut self) -> usize {
+        if !self.may(Need::Pages) {
+            return 0;
+        }
         if self.organizer_selected.is_empty()
             || self.organizer_selected.len() >= self.page_order.len()
         {
@@ -1552,6 +1595,9 @@ impl AppState {
     /// Turns each listed *original* page a quarter turn (clockwise or
     /// counter-clockwise). Out-of-range indices are ignored.
     pub fn rotate_pages(&mut self, originals: &[usize], clockwise: bool) {
+        if !self.may(Need::Pages) {
+            return;
+        }
         if originals.is_empty() {
             return;
         }
@@ -1711,6 +1757,9 @@ impl AppState {
     /// kind's current colour (consuming the selection). Returns `false`
     /// when nothing is selected.
     pub fn mark_current_selection(&mut self, kind: MarkupKind) -> bool {
+        if !self.may(Need::Comment) {
+            return false;
+        }
         // Check before recording: with the Markup tool a plain click (no
         // drag) reaches here on every press, and a no-op must never enter the
         // undo history.
@@ -2160,6 +2209,9 @@ impl AppState {
     /// [`Self::set_free_text_rect`], or `None` when the selection is not a
     /// movable text box.
     pub fn begin_move_selected_text_box(&mut self) -> Option<usize> {
+        if !self.may(Need::Comment) {
+            return None;
+        }
         let target = self.selected_annotation?;
         self.free_text_of(target)?;
         self.push_undo();
@@ -2184,6 +2236,9 @@ impl AppState {
     /// for the whole drag. Returns what to move with [`Self::move_pending`],
     /// or `None` when the selection cannot be moved.
     pub fn begin_move_selected(&mut self) -> Option<AnnotationTarget> {
+        if !self.may(Need::Comment) {
+            return None;
+        }
         if let Some(target @ AnnotationTarget::PendingStamp(index)) = self.selected_annotation {
             self.stamps.get(index)?;
             self.push_undo();
@@ -2215,6 +2270,9 @@ impl AppState {
     /// Records a stamp (one undo step) and selects it, so that it can be
     /// resized or removed right away.
     pub fn add_stamp(&mut self, stamp: Stamp) {
+        if !self.may(Need::Comment) {
+            return;
+        }
         self.push_undo();
         self.stamps.push(stamp);
         self.selected_annotation = Some(AnnotationTarget::PendingStamp(self.stamps.len() - 1));
@@ -2236,6 +2294,9 @@ impl AppState {
     /// Makes the selected pending stamp `factor` times as large (one undo
     /// step). Returns whether anything changed.
     pub fn resize_selected_stamp(&mut self, factor: f64) -> bool {
+        if !self.may(Need::Comment) {
+            return false;
+        }
         let Some(AnnotationTarget::PendingStamp(index)) = self.selected_annotation else {
             return false;
         };
@@ -2274,6 +2335,9 @@ impl AppState {
     /// whether anything changed (an untouched box is left alone, so merely
     /// opening and closing the editor rewrites nothing).
     pub fn replace_text_box(&mut self, target: AnnotationTarget, replacement: Option<FreeText>) -> bool {
+        if !self.may(Need::Comment) {
+            return false;
+        }
         let Some(current) = self.free_text_of(target) else {
             return false;
         };
@@ -2305,6 +2369,9 @@ impl AppState {
         change: &LookChange,
     ) -> Result<(bool, Option<Lack>), Lack> {
         let unchanged = Ok((false, None));
+        if !self.may(Need::Comment) {
+            return unchanged;
+        }
         let Some(target) = self.selected_annotation else {
             return unchanged;
         };
@@ -2347,6 +2414,9 @@ impl AppState {
     /// selected. Returns `false` when the selection is not text markup or
     /// already has that colour.
     pub fn recolor_selected_markup(&mut self, color: pdf_core::Rgb) -> bool {
+        if !self.may(Need::Comment) {
+            return false;
+        }
         let Some(target) = self.selected_annotation else {
             return false;
         };
@@ -2371,6 +2441,9 @@ impl AppState {
     /// keeps its colour when the new kind offers it, else takes the one that
     /// kind is set to. Returns `false` when nothing changed.
     pub fn change_selected_markup_kind(&mut self, kind: MarkupKind) -> bool {
+        if !self.may(Need::Comment) {
+            return false;
+        }
         let Some(target) = self.selected_annotation else {
             return false;
         };
@@ -2415,6 +2488,9 @@ impl AppState {
     /// leaves its list, one already in the file is marked for removal on
     /// save. Returns `false` when nothing (valid) was selected.
     pub fn delete_selected_annotation(&mut self) -> bool {
+        if !self.may(Need::Comment) {
+            return false;
+        }
         let Some(target) = self.selected_annotation.take() else {
             return false;
         };
@@ -2493,6 +2569,9 @@ impl AppState {
     /// Stages a swap for the picked image. Re-picking the same image object
     /// replaces its pending swap rather than queueing a second one.
     pub fn add_image_edit(&mut self, edit: pdf_core::ImageEdit) {
+        if !self.may(Need::Change) {
+            return;
+        }
         self.push_undo();
         self.image_edits.retain(|existing| existing.id != edit.id);
         self.image_edits.push(edit);
@@ -2507,6 +2586,9 @@ impl AppState {
     /// line moves: the marks over it that are not saved yet move too. The
     /// selection that seeded it is consumed by the caller.
     pub fn add_text_edit(&mut self, edit: TextEdit, shift: Option<&pdf_write::LineShift>) {
+        if !self.may(Need::Change) {
+            return;
+        }
         self.push_undo();
         if let Some(shift) = shift {
             for markup in self.markups.iter_mut().filter(|markup| markup.page == edit.page) {
@@ -2561,6 +2643,9 @@ impl AppState {
 
     /// Records a pending text box (one undo step).
     pub fn add_free_text(&mut self, free_text: FreeText) {
+        if !self.may(Need::Comment) {
+            return;
+        }
         self.push_undo();
         self.free_texts.push(free_text);
     }
@@ -2611,6 +2696,9 @@ impl AppState {
     /// Stores a recognized page's text layer; re-running OCR on the same
     /// page replaces the previous result.
     pub fn add_ocr_text(&mut self, layer: PageText) {
+        if !self.may(Need::Change) {
+            return;
+        }
         self.push_undo();
         self.ocr_texts.retain(|existing| existing.page != layer.page);
         self.ocr_texts.push(layer);
@@ -2827,6 +2915,10 @@ pub struct Document {
     password: Option<String>,
     /// How the file is protected, `None` if it is not.
     protection: Option<pdf_write::Protection>,
+    /// What it allows with the password it was opened with.
+    allowed: pdf_core::Allowed,
+    /// The permissions password was given afterwards.
+    unlocked: bool,
     /// Digital signatures found and validated once at open.
     signatures: Vec<pdf_core::SignatureField>,
     /// Whether the document has fillable form fields (detected at open).
@@ -2843,6 +2935,29 @@ pub struct Document {
 struct EditedCopy {
     copy: pdf_write::Scratch,
     edits: Vec<pdf_core::TextEdit>,
+}
+
+/// What a document allows, being protected like that: some things only qpdf tells.
+fn allowed_by(pdf: &PopplerDocument, protection: Option<pdf_write::Protection>) -> pdf_core::Allowed {
+    let mut allowed = pdf.allowed();
+    if let Some(protection) = protection {
+        if protection.owner {
+            allowed = pdf_core::Allowed::EVERYTHING;
+        } else if protection.four_permissions {
+            allowed.pages = allowed.change;
+            allowed.fill_forms = allowed.comment;
+        }
+    }
+    allowed
+}
+
+/// What the file allows, `None` if it can't be read without a password.
+pub fn allowed_in(path: &Path) -> Option<pdf_core::Allowed> {
+    let protection = pdf_write::protection(path, None).ok()?;
+    if protection.is_none() {
+        return Some(pdf_core::Allowed::EVERYTHING);
+    }
+    Some(allowed_by(&PopplerDocument::open(path).ok()?, protection))
 }
 
 impl Document {
@@ -2873,6 +2988,41 @@ impl Document {
     /// on what may be done with it. `None` if it is not.
     pub fn protection(&self) -> Option<pdf_write::Protection> {
         self.protection
+    }
+
+    /// What the document allows now.
+    pub fn allowed(&self) -> pdf_core::Allowed {
+        if self.unlocked { pdf_core::Allowed::EVERYTHING } else { self.allowed }
+    }
+
+    /// Whether the permissions password was given after opening it.
+    pub fn is_unlocked(&self) -> bool {
+        self.unlocked
+    }
+
+    /// Lifts the limits, for a new version of a document that was unlocked.
+    pub fn keep_unlocked(&mut self) {
+        self.unlocked = true;
+    }
+
+    /// Lifts the limits if `password` is the one of the permissions, and says
+    /// whether it is. The document stays as it is on screen.
+    pub fn unlock(&mut self, password: &str) -> Result<bool, AppError> {
+        let opened = match PopplerDocument::open_with_password(&self.path, password) {
+            Ok(opened) => opened,
+            Err(pdf_core::PdfError::PasswordRequired) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        // The one to open is no use here, and only qpdf always tells them apart.
+        self.unlocked = match pdf_write::protection(&self.path, Some(password)) {
+            Ok(protection) => protection.is_none_or(|protection| protection.owner),
+            Err(error) => {
+                eprintln!("could not tell which password it is: {error}");
+                pdf_core::Allowed { print_sharp: true, ..opened.allowed() } == pdf_core::Allowed::EVERYTHING
+                    && self.allowed != pdf_core::Allowed { print_sharp: false, ..pdf_core::Allowed::EVERYTHING }
+            }
+        };
+        Ok(self.unlocked)
     }
 
     /// Caches everything the app reads repeatedly (sizes, outline, image-only
@@ -2909,8 +3059,9 @@ impl Document {
         let has_form_fields = pdf.has_form_fields();
         let protection = pdf_write::protection(path, password.as_deref()).unwrap_or_else(|error| {
             eprintln!("could not read how the document is protected: {error}");
-            Some(pdf_write::Protection { weak: false })
+            Some(pdf_write::Protection { weak: false, four_permissions: false, owner: false })
         });
+        let allowed = allowed_by(&pdf, protection);
         Ok(Self {
             path: path.to_path_buf(),
             pdf: Box::new(pdf),
@@ -2919,6 +3070,8 @@ impl Document {
             image_only,
             password,
             protection,
+            allowed,
+            unlocked: false,
             signatures,
             has_form_fields,
             links: std::cell::RefCell::new(std::collections::HashMap::new()),

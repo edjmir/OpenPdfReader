@@ -32,6 +32,7 @@ use crate::signature_stamps;
 use crate::text_draft::{word_around, TextDraft};
 use crate::outputs::Output;
 use crate::print::{PrintOutcome, Printed};
+use crate::restrictions::Need;
 use crate::text_fonts::{TextFonts, BUILT_IN_FONT_NAME};
 use crate::text_looks::{cleaned, font_name, restyled, CommonLook, Lack, LookChange};
 use crate::resize_handles::{handle_at, handles, resized_stamp, resized_text_box, Handle};
@@ -567,6 +568,7 @@ fn wire_all(
     wire_page_edits(window, state.clone(), cache.clone());
     wire_extract(window, state.clone(), cache.clone());
     wire_encrypt(window, state.clone(), cache.clone());
+    wire_restrictions(window, state.clone(), cache.clone());
     wire_signatures(window, state.clone());
     wire_signature_stamps(window, state.clone(), cache.clone());
     wire_forms(window, state.clone(), cache.clone());
@@ -729,12 +731,86 @@ fn leave_now(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache
 /// Opens `path`, a copy or a new version of the open document, which may have
 /// its password.
 fn open_saved(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, path: &Path) {
-    let password = state.borrow().document().and_then(|document| document.password().map(str::to_owned));
-    if let Some(document) = password.and_then(|password| Document::open_with_password(path, &password).ok()) {
-        install_document(window, state, cache, document);
-        return;
+    let (password, unlocked) = state
+        .borrow()
+        .document()
+        .map(|document| (document.password().map(str::to_owned), document.is_unlocked()))
+        .unwrap_or_default();
+    let opened = match &password {
+        Some(password) => Document::open_with_password(path, password),
+        None => Document::open(path),
+    };
+    match opened {
+        Ok(mut document) => {
+            if unlocked {
+                document.keep_unlocked();
+            }
+            install_document(window, state, cache, document);
+        }
+        Err(_) => open_document_at(window, state, cache, path),
     }
-    open_document_at(window, state, cache, path);
+}
+
+/// Whether the open document does not allow something, which the user is told.
+fn refused(window: &AppWindow, state: &SharedAppState, need: Need) -> bool {
+    let allowed = state.borrow().may(need);
+    if !allowed {
+        window.invoke_refuse(need as i32);
+    }
+    !allowed
+}
+
+/// Shows what the open document allows now.
+fn refresh_restrictions(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let allowed = state.borrow().allowed();
+    let limits = window.global::<crate::Restrictions>();
+    limits.set_no_print(!Need::Print.met_by(&allowed));
+    limits.set_coarse_print(allowed.print && !allowed.print_sharp);
+    limits.set_no_copy(!Need::Copy.met_by(&allowed));
+    limits.set_no_change(!Need::Change.met_by(&allowed));
+    limits.set_no_pages(!Need::Pages.met_by(&allowed));
+    limits.set_no_comment(!Need::Comment.met_by(&allowed));
+    limits.set_no_forms(!Need::FillForms.met_by(&allowed));
+    limits.set_limited(!Need::Everything.met_by(&allowed));
+    let tool = state.borrow().tool();
+    if needs_comment(tool) && !allowed.comment {
+        select_tool(window, state, cache, Tool::SelectText);
+    }
+}
+
+/// The password that lifts the limits, and the choice of ignoring them.
+fn wire_restrictions(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
+    state.borrow_mut().respect_restrictions(window.get_respect_restrictions());
+    let weak = window.as_weak();
+    let (state_unlock, cache_unlock) = (state.clone(), cache.clone());
+    window.on_unlock_submitted(move |password| {
+        let Some(window) = weak.upgrade() else { return };
+        let unlocked = state_unlock.borrow_mut().unlock(&password);
+        match unlocked {
+            Ok(true) => {
+                window.set_unlock_prompt(false);
+                window.set_unlock_error(false);
+                refresh_restrictions(&window, &state_unlock, &cache_unlock);
+                refresh_annotation_selection(&window, &state_unlock, &cache_unlock);
+                window.notify(texts(&window).invoke_unlocked());
+            }
+            Ok(false) => window.set_unlock_error(true),
+            Err(error) => {
+                window.set_unlock_prompt(false);
+                window.notify_error(reason(&texts(&window), &error));
+            }
+        }
+    });
+
+    let weak = window.as_weak();
+    window.on_restrictions_changed(move || {
+        let Some(window) = weak.upgrade() else { return };
+        // A box being typed was allowed when it was started.
+        commit_text_box(&window, &state, &cache);
+        state.borrow_mut().respect_restrictions(window.get_respect_restrictions());
+        refresh_restrictions(&window, &state, &cache);
+        refresh_annotation_selection(&window, &state, &cache);
+    });
 }
 
 /// Opens `path` and, on success, resets the whole view to its first page.
@@ -865,6 +941,9 @@ fn install_document(
     clear_link_hover(window, cache);
     refresh_link_history(window, cache);
     state.borrow_mut().set_document(document);
+    window.set_unlock_prompt(false);
+    window.set_unlock_error(false);
+    refresh_restrictions(window, state, cache);
     window.set_scroll_y(0.0);
     window.set_thumbs_scroll_y(0.0);
     refresh_view(window, state, cache);
@@ -925,7 +1004,7 @@ fn install_document(
 fn offer_ocr(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
     let state_ref = state.borrow();
     let offer = match state_ref.document() {
-        Some(document) if document.image_only_count() > 0 => {
+        Some(document) if document.image_only_count() > 0 && state_ref.may(Need::Change) => {
             cache
                 .borrow_mut()
                 .ocr_offered
@@ -1110,7 +1189,7 @@ fn refresh_annotation_selection(window: &AppWindow, state: &SharedAppState, cach
     // markup can be recoloured (its kind's palette), a text box re-edited.
     let kind = state_ref
         .selected_annotation()
-        .filter(|_| !rects.is_empty())
+        .filter(|_| !rects.is_empty() && state_ref.may(Need::Comment))
         .and_then(|target| state_ref.annotation_kind(target));
     let (kind_index, swatches, color_index) = match kind {
         Some(pdf_core::AnnotationKind::Markup(markup_kind)) => {
@@ -1235,7 +1314,7 @@ fn text_box_move_pressed(window: &AppWindow, state: &SharedAppState, cache: &Sha
 /// be resized, and whether it only has corner handles: a pending stamp, or a
 /// text box this computer can write.
 fn resizable_annotation(state: &AppState, cache: &ViewCache) -> Option<(pdf_core::PageRect, bool)> {
-    let target = state.selected_annotation()?;
+    let target = state.selected_annotation().filter(|_| state.may(Need::Comment))?;
     let corners_only = match target {
         AnnotationTarget::PendingStamp(_) => true,
         _ => {
@@ -1404,6 +1483,9 @@ fn reedit_selected_text_box(window: &AppWindow, state: &SharedAppState, cache: &
         if state_ref.annotation_kind(target) != Some(pdf_core::AnnotationKind::FreeText) {
             return;
         }
+        if refused(window, state, Need::Comment) {
+            return;
+        }
         let Some(free_text) = state_ref.free_text_of(target) else {
             drop(state_ref);
             window.notify(texts(window).invoke_fixed_text_box());
@@ -1543,6 +1625,9 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: Share
     let cache_resize = cache.clone();
     window.on_stamp_resize_requested(move |steps| {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_resize, Need::Comment) {
+            return;
+        }
         if state_resize.borrow_mut().resize_selected_stamp(STAMP_RESIZE_STEP.powi(steps)) {
             rebuild_stamp_overlay(&window, &state_resize, &cache_resize);
             refresh_annotation_selection(&window, &state_resize, &cache_resize);
@@ -2071,6 +2156,9 @@ fn wire_forms(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
     let cache_check = cache.clone();
     window.on_form_checkbox_toggled(move |name, checked| {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_check, Need::FillForms) {
+            return;
+        }
         state_check
             .borrow_mut()
             .set_form_value(name.as_str(), pdf_core::FormValue::Checkbox(checked));
@@ -2082,6 +2170,9 @@ fn wire_forms(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
     let cache_choice = cache.clone();
     window.on_form_choice_selected(move |name, value| {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_choice, Need::FillForms) {
+            return;
+        }
         state_choice
             .borrow_mut()
             .set_form_value(name.as_str(), pdf_core::FormValue::Choice(value.to_string()));
@@ -2094,6 +2185,9 @@ fn wire_forms(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
     let weak = window.as_weak();
     window.on_form_radio_selected(move |name, on_state| {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state, Need::FillForms) {
+            return;
+        }
         state
             .borrow_mut()
             .set_form_value(name.as_str(), pdf_core::FormValue::Radio(on_state.to_string()));
@@ -2535,8 +2629,12 @@ fn wire_reorder(window: &AppWindow, state: SharedAppState, cache: SharedViewCach
     // coordinates — the same space as the mirrored thumbnail layout.
     let weak = window.as_weak();
     let cache_start = cache.clone();
+    let state_start = state.clone();
     window.on_thumbnail_reorder_started(move |index| {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_start, Need::Pages) {
+            return;
+        }
         if index < 0 {
             return;
         }
@@ -2606,6 +2704,9 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     let cache_slot = cache.clone();
     window.on_thumbnail_delete_requested(move |index| {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_slot, Need::Pages) {
+            return;
+        }
         if index < 0 {
             return;
         }
@@ -2620,6 +2721,9 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     let cache_current = cache.clone();
     window.on_page_delete_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_current, Need::Pages) {
+            return;
+        }
         let position = state_current.borrow().current_page();
         if state_current.borrow_mut().delete_page(position) {
             page_set_changed(&window, &state_current, &cache_current);
@@ -2856,7 +2960,15 @@ fn tool_from_index(index: i32) -> Tool {
 ///
 /// Switching drops whatever the previous tool owned, so both the text
 /// selection and the picked-image overlays are rebuilt.
+/// What this tool makes is an annotation.
+fn needs_comment(tool: Tool) -> bool {
+    matches!(tool, Tool::Markup | Tool::TextBox | Tool::Stamp)
+}
+
 fn select_tool(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, tool: Tool) {
+    if needs_comment(tool) && !state.borrow().may(Need::Comment) {
+        return;
+    }
     // Leaving (or re-picking) a tool finishes the box being typed: the text
     // is never thrown away just because the user reached for something else.
     commit_text_box(window, state, cache);
@@ -2884,6 +2996,9 @@ fn wire_tools(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
     window.on_tool_selected(move |which| {
         let Some(window) = weak.upgrade() else { return };
         let tool = tool_from_index(which);
+        if needs_comment(tool) && refused(&window, &state, Need::Comment) {
+            return;
+        }
         if tool == Tool::Stamp && !choose_default_stamp(&window, &state, &cache) {
             // Nothing to place yet: the library is where to add it.
             window.invoke_stamps_requested();
@@ -3070,6 +3185,9 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     let state_copy = state.clone();
     window.on_copy_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_copy, Need::Copy) {
+            return;
+        }
         let text = match state_copy.borrow().selection() {
             Some(selection) => selection.text.clone(),
             None => return,
@@ -3674,6 +3792,7 @@ pub fn wire_interface(window: &AppWindow, settings: InterfaceSettings) {
     let size = PageSize::ALL.iter().position(|&size| size == settings.page_size());
     window.set_grid_page_size(size.unwrap_or(1) as i32);
     window.set_single_keys(settings.single_keys());
+    window.set_respect_restrictions(settings.respects_restrictions());
 
     let settings = Rc::new(RefCell::new(settings));
     let weak = window.as_weak();
@@ -3719,6 +3838,15 @@ pub fn wire_interface(window: &AppWindow, settings: InterfaceSettings) {
     window.on_single_keys_changed(move || {
         let Some(window) = weak.upgrade() else { return };
         if let Err(error) = settings_keys.borrow_mut().set_single_keys(window.get_single_keys()) {
+            eprintln!("could not save the interface settings: {error}");
+        }
+    });
+
+    let weak = window.as_weak();
+    let settings_limits = settings.clone();
+    window.on_respect_restrictions_changed(move || {
+        let Some(window) = weak.upgrade() else { return };
+        if let Err(error) = settings_limits.borrow_mut().set_respect_restrictions(window.get_respect_restrictions()) {
             eprintln!("could not save the interface settings: {error}");
         }
     });
@@ -3832,6 +3960,9 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     let cache_delete = cache.clone();
     window.on_annotation_delete_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_delete, Need::Comment) {
+            return;
+        }
         if !state_delete.borrow_mut().delete_selected_annotation() {
             return;
         }
@@ -3878,6 +4009,10 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             Some(_) => 1,
             None => 0,
         };
+        // It can be picked, and no more.
+        if hover == 2 && !state_hover.borrow().may(Need::Comment) {
+            hover = 1;
+        }
         if let Some(Handle { x, y }) = handle {
             hover = match (x, y) {
                 (_, 0) => 6,
@@ -3921,6 +4056,9 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     let cache_color = cache.clone();
     window.on_annotation_color_selected(move |index| {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_color, Need::Comment) {
+            return;
+        }
         let color = {
             let state_ref = state_color.borrow();
             let kind = state_ref
@@ -3944,6 +4082,9 @@ fn wire_text_boxes(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     let cache_kind = cache.clone();
     window.on_annotation_markup_kind_selected(move |index| {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_kind, Need::Comment) {
+            return;
+        }
         let Some(&kind) = usize::try_from(index).ok().and_then(|index| MARKUP_KINDS.get(index)) else {
             return;
         };
@@ -4641,6 +4782,10 @@ async fn write_protected(
         let Err(AppError::Write(WriteError::ProtectionNotKept { only_method })) = written else {
             return written;
         };
+        if !only_method && output.require(Need::Everything).is_err() {
+            // Without its protection it would lose its limits.
+            return Err(AppError::NotAllowed(Need::Everything));
+        }
         let step = if only_method { LossStep::SaveOtherMethod } else { LossStep::SaveUnprotected };
         output.keep = match ask_loss(window, cache, step, true, false).await {
             1 => Keep::Passwords,
@@ -4895,6 +5040,9 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     let cache_mark = cache.clone();
     window.on_highlight_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_mark, Need::Comment) {
+            return;
+        }
         if !state_mark.borrow_mut().highlight_current_selection() {
             return;
         }
@@ -4909,6 +5057,9 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     let cache_kind = cache.clone();
     window.on_mark_requested(move |index| {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_kind, Need::Comment) {
+            return;
+        }
         let Some(&kind) = usize::try_from(index).ok().and_then(|index| MARKUP_KINDS.get(index)) else {
             return;
         };
@@ -4963,6 +5114,9 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     let cache_save = cache.clone();
     window.on_image_save_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_save, Need::Copy) {
+            return;
+        }
         // Snapshot synchronously: no state borrows may live across await.
         let (page, rect, replacement, directory, suggested) = {
             let state_ref = state_save.borrow();
@@ -5037,6 +5191,9 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     let state_open = state.clone();
     window.on_image_replace_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_open, Need::Change) {
+            return;
+        }
         let Some((detail, warning)) = state_open.borrow().selected_image().map(|image| {
             let detail = texts(&window).invoke_image_detail(
                 image.width as i32,
@@ -5122,6 +5279,9 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     let view_open = view.clone();
     window.on_edit_text_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_open, Need::Change) || refused(&window, &state_open, Need::Copy) {
+            return;
+        }
         let Some(text) = state_open
             .borrow()
             .selection()
@@ -5450,6 +5610,9 @@ fn wire_print(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
     let weak = window.as_weak();
     window.on_print_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state, Need::Print) {
+            return;
+        }
         // A box still being typed belongs on the printout.
         commit_text_box(&window, &state, &cache);
         // Snapshot synchronously: no state borrow may live across an await.
@@ -5577,6 +5740,9 @@ fn wire_extract(window: &AppWindow, state: SharedAppState, cache: SharedViewCach
     let weak = window.as_weak();
     window.on_extract_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state, Need::Everything) {
+            return;
+        }
         commit_text_box(&window, &state, &cache);
         // Snapshot synchronously: no state borrows may live across await.
         let (label, output, suggested) = {
@@ -5642,6 +5808,7 @@ fn asked_encryption(window: &AppWindow) -> Result<pdf_write::Encryption, slint::
         copy: window.get_encrypt_allow_copy(),
         modify: window.get_encrypt_allow_modify(),
         annotate: window.get_encrypt_allow_annotate(),
+        fill_forms: window.get_encrypt_allow_annotate() || window.get_encrypt_allow_forms(),
     };
     if open != window.get_encrypt_open_confirm().as_str() {
         return Err(words.invoke_open_passwords_differ());
@@ -5676,6 +5843,7 @@ fn show_protection(window: &AppWindow) {
     window.set_encrypt_allow_copy(true);
     window.set_encrypt_allow_modify(true);
     window.set_encrypt_allow_annotate(true);
+    window.set_encrypt_allow_forms(true);
     window.set_encrypt_prompt(true);
 }
 
@@ -5688,6 +5856,9 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState, cache: SharedViewCach
     let state_open = state.clone();
     window.on_encrypt_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_open, Need::Everything) {
+            return;
+        }
         commit_text_box(&window, &state_open, &cache);
         if state_open.borrow().document().is_none() {
             return;
@@ -5768,6 +5939,9 @@ fn wire_ocr(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
     let cache_page = cache.clone();
     window.on_ocr_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_page, Need::Change) {
+            return;
+        }
         let page = {
             let state_ref = state_page.borrow();
             let current = state_ref.original_page(state_ref.current_page());
@@ -5781,6 +5955,9 @@ fn wire_ocr(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
     let cache_batch = cache.clone();
     window.on_ocr_batch_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_batch, Need::Change) {
+            return;
+        }
         let candidates = state_batch.borrow().ocr_candidates();
         start_ocr(&window, &state_batch, &cache_batch, candidates);
     });
@@ -6019,6 +6196,9 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
     let weak = window.as_weak();
     window.on_merge_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state, Need::Everything) {
+            return;
+        }
         commit_text_box(&window, &state, &cache);
         // Snapshot synchronously: no state borrows may live across await.
         let (output, suggested) = {
@@ -6047,6 +6227,10 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
                 return;
             }
             let count = files.len();
+            if let Err(error) = output.may_be_followed_by(&files) {
+                window.notify_error(reason(&words, &error));
+                return;
+            }
             let (mut protection, mut signatures) = {
                 let state_ref = state.borrow();
                 let document = state_ref.document();
@@ -6108,6 +6292,9 @@ fn wire_export(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
     let weak = window.as_weak();
     window.on_export_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state, Need::Copy) {
+            return;
+        }
         commit_text_box(&window, &state, &cache);
         // Snapshot synchronously: no state borrows may live across await.
         // The page is pinned at click time — "export *this* page". The
@@ -6332,12 +6519,18 @@ fn wire_rotation(window: &AppWindow, state: SharedAppState, cache: SharedViewCac
     let cache_cw = cache.clone();
     window.on_rotate_clockwise_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_cw, Need::Pages) {
+            return;
+        }
         rotate_target_pages(&window, &state_cw, &cache_cw, true);
     });
 
     let weak = window.as_weak();
     window.on_rotate_counter_clockwise_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state, Need::Pages) {
+            return;
+        }
         rotate_target_pages(&window, &state, &cache, false);
     });
 }
@@ -6502,6 +6695,9 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     let state_start = state.clone();
     window.on_grid_reorder_started(move |index| {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_start, Need::Pages) {
+            return;
+        }
         if index < 0 {
             return;
         }
@@ -6616,6 +6812,9 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     let cache_delete = cache.clone();
     window.on_organizer_delete_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_delete, Need::Pages) {
+            return;
+        }
         let (selected, pages) = {
             let state_ref = state_delete.borrow();
             (state_ref.organizer_selection().len(), state_ref.page_count())
@@ -6640,6 +6839,9 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     let cache_move_to = cache.clone();
     window.on_organizer_move_to_requested(move |first| {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state_move, Need::Pages) {
+            return;
+        }
         let moved = {
             let mut state_ref = state_move.borrow_mut();
             let moved = state_ref.move_selection_to(usize::try_from(first - 1).unwrap_or(0));
@@ -6764,6 +6966,9 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState, cache: Shar
     let weak = window.as_weak();
     window.on_organizer_extract_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        if refused(&window, &state, Need::Everything) {
+            return;
+        }
         commit_text_box(&window, &state, &cache);
         // Snapshot synchronously: no state borrows may live across await.
         let (output, count, suggested) = {
@@ -8778,11 +8983,15 @@ mod tests {
     fn with_any_limit_the_permissions_password_is_the_owner_of_the_file() {
         let (window, _state) = open_headless("text.pdf");
         type Allow = fn(&AppWindow, bool);
-        let limits: [(&str, Allow, &str); 4] = [
+        let limits: [(&str, Allow, &str); 5] = [
             ("print", |window, on| window.set_encrypt_allow_print(on), "print low resolution: not allowed"),
             ("copy", |window, on| window.set_encrypt_allow_copy(on), "extract for any purpose: not allowed"),
             ("modify", |window, on| window.set_encrypt_allow_modify(on), "modify other: not allowed"),
             ("annotate", |window, on| window.set_encrypt_allow_annotate(on), "modify annotations: not allowed"),
+            ("forms", |window, on| {
+                window.set_encrypt_allow_annotate(on);
+                window.set_encrypt_allow_forms(on);
+            }, "modify forms: not allowed"),
         ];
         // With a password to open, and without.
         for open in ["abrir", ""] {

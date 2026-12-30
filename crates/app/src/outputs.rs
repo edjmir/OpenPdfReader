@@ -8,13 +8,14 @@
 
 use std::path::{Path, PathBuf};
 
-use pdf_core::{PdfDocument, RenderedPage, Rotation};
+use pdf_core::{Allowed, PdfDocument, RenderedPage, Rotation};
 use pdf_render::PopplerDocument;
 use pdf_write::{Edits, Encryption, Keep, Scratch};
 
-use crate::app::AppState;
+use crate::app::{allowed_in, AppState};
 use crate::error::AppError;
 use crate::export::export_scale;
+use crate::restrictions::Need;
 
 /// The open document and its pending changes, taken at one moment.
 #[derive(Clone)]
@@ -25,6 +26,10 @@ pub struct Output {
     changed: bool,
     /// How much of the protection of the document its saved copy must have.
     pub keep: Keep,
+    /// What the document allows.
+    pub allowed: Allowed,
+    /// The limits of other documents count too.
+    respectful: bool,
 }
 
 impl Output {
@@ -52,6 +57,8 @@ impl Output {
             edits,
             changed: state.has_unsaved_edits(),
             keep: Keep::Everything,
+            allowed: state.allowed(),
+            respectful: state.respects_restrictions(),
         })
     }
 
@@ -75,14 +82,33 @@ impl Output {
         self
     }
 
+    pub fn require(&self, need: Need) -> Result<(), AppError> {
+        if need.met_by(&self.allowed) { Ok(()) } else { Err(AppError::NotAllowed(need)) }
+    }
+
+    /// Whether `files` may be taken into another one, where they would have no
+    /// limits. (Those that need a password can't be, and that is said later.)
+    pub fn may_be_followed_by(&self, files: &[PathBuf]) -> Result<(), AppError> {
+        if !self.respectful {
+            return Ok(());
+        }
+        let limited = |file: &&PathBuf| allowed_in(file).is_some_and(|allowed| !Need::Everything.met_by(&allowed));
+        files.iter().find(limited).map_or(Ok(()), |path| Err(AppError::NotAllowedIn { path: path.clone() }))
+    }
+
     /// The document with its changes, protected as it was.
     pub fn save(&self, target: &Path) -> Result<(), AppError> {
+        if self.keep == Keep::Nothing {
+            self.require(Need::Everything)?;
+        }
         Ok(pdf_write::save_keeping_protection(&self.source, target, &self.edits, self.keep)?)
     }
 
     /// As [`Self::save`], without the protection of the document: the parts of
     /// it that are taken elsewhere have none. The user is told before.
     pub fn save_open(&self, target: &Path) -> Result<(), AppError> {
+        self.require(Need::Everything)?;
+        self.may_be_followed_by(&self.edits.merge_with)?;
         Ok(pdf_write::save_with_edits(&self.source, target, &self.edits)?)
     }
 
@@ -115,6 +141,7 @@ impl Output {
     }
 
     pub fn save_protected(&self, target: &Path, encryption: &Encryption) -> Result<(), AppError> {
+        self.require(Need::Everything)?;
         self.refuse_source(target)?;
         Ok(pdf_write::save_encrypted(&self.source, target, &self.edits, encryption)?)
     }
@@ -130,6 +157,7 @@ impl Output {
     /// The picture of `page` (as numbered in the file), to export it. It is
     /// drawn from a copy with the changes, so it is what the saved file shows.
     pub fn picture(self, page: usize) -> Result<RenderedPage, AppError> {
+        self.require(Need::Copy)?;
         if !self.changed {
             let document = match &self.edits.source_password {
                 Some(password) => PopplerDocument::open_with_password(&self.source, password)?,
@@ -403,7 +431,7 @@ mod tests {
         Encryption {
             user_password: password.to_owned(),
             owner_password: password.to_owned(),
-            permissions: Permissions { print: true, copy: true, modify: true, annotate: true },
+            permissions: Permissions::default(),
         }
     }
 
@@ -457,7 +485,7 @@ mod tests {
         let encryption = Encryption {
             user_password: "abrir".to_owned(),
             owner_password: "permisos".to_owned(),
-            permissions: Permissions { print: false, copy: true, modify: false, annotate: true },
+            permissions: Permissions { print: false, modify: false, ..Permissions::default() },
         };
         output().save_protected(&protected, &encryption).unwrap();
         assert!(Document::open(&protected).is_err());

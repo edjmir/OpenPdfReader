@@ -1,6 +1,7 @@
 // The tools, down the left side: a page is tall and a screen is wide, so this
 // is the room to spare. They never move.
 
+import { Restrictions } from "restrictions.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Icon, Pressable } from "controls.slint";
@@ -24,12 +25,14 @@ component RailButton inherits Pressable {
     border-color: Theme.accent;
 
     Icon {
+        opacity: root.enabled ? 1 : 0.45;
         y: 7px;
         width: 20px;
         height: 20px;
         source: root.icon;
     }
     Text {
+        opacity: root.enabled ? 1 : 0.45;
         y: 31px;
         width: 100%;
         text: root.text;
@@ -71,7 +74,8 @@ export component ToolRail inherits Rectangle {
         RailButton {
             icon: Icons.highlighter;
             text: @tr("Markup");
-            tip: root.single-keys ? @tr("Markup (H, U, K)") : @tr("Markup");
+            tip: Restrictions.tip("tool-markup", root.single-keys ? @tr("Markup (H, U, K)") : @tr("Markup"));
+            enabled: Restrictions.reason("tool-markup") == 0;
             in-sight: root.in-sight;
             active: root.tool == 1;
             clicked => { root.tool-selected(1); }
@@ -79,7 +83,8 @@ export component ToolRail inherits Rectangle {
         RailButton {
             icon: Icons.type;
             text: @tr("Text");
-            tip: root.single-keys ? @tr("Text (T)") : @tr("Text");
+            tip: Restrictions.tip("tool-text", root.single-keys ? @tr("Text (T)") : @tr("Text"));
+            enabled: Restrictions.reason("tool-text") == 0;
             in-sight: root.in-sight;
             active: root.tool == 3;
             clicked => { root.tool-selected(3); }
@@ -87,7 +92,8 @@ export component ToolRail inherits Rectangle {
         RailButton {
             icon: Icons.image;
             text: @tr("Image");
-            tip: root.single-keys ? @tr("Image (I)") : @tr("Image");
+            tip: Restrictions.tip("tool-image", root.single-keys ? @tr("Image (I)") : @tr("Image"));
+            enabled: Restrictions.reason("tool-image") == 0;
             in-sight: root.in-sight;
             active: root.tool == 2;
             clicked => { root.tool-selected(2); }
@@ -95,7 +101,8 @@ export component ToolRail inherits Rectangle {
         RailButton {
             icon: Icons.stamp;
             text: @tr("Stamp");
-            tip: root.single-keys ? @tr("Stamp (S)") : @tr("Stamp");
+            tip: Restrictions.tip("tool-stamp", root.single-keys ? @tr("Stamp (S)") : @tr("Stamp"));
+            enabled: Restrictions.reason("tool-stamp") == 0;
             in-sight: root.in-sight;
             active: root.tool == 4;
             clicked => { root.tool-selected(4); }

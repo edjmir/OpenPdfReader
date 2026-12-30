@@ -7,6 +7,11 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- The limits of a document are respected: printing, copying, changing, moving pages,
+  commenting and filling in forms, each on its own. What isn't allowed is disabled and
+  says why. The permissions password unlocks it without opening it again, and
+  Preferences has an option to ignore the limits.
+- "Protect" can allow filling in forms without allowing comments.
 - "Replace text" chooses the font by what it looks like when the original one lacks a
   letter: another copy of it in the document, the same one installed, a known equivalent
   (Latin Modern for the Computer Modern of LaTeX, at the same design size), or the most

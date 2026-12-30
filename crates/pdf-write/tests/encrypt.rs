@@ -121,8 +121,7 @@ fn restrictions_are_written_into_the_encryption_dictionary() {
         permissions: Permissions {
             print: false,
             copy: false,
-            modify: true,
-            annotate: true,
+            ..Permissions::default()
         },
     };
     save_encrypted(&corpus("text.pdf"), &target, &Edits::default(), &encryption).unwrap();
@@ -138,6 +137,34 @@ fn restrictions_are_written_into_the_encryption_dictionary() {
     let document = PopplerDocument::open_with_password(&target, "open").unwrap();
     assert_eq!(document.page_count(), 2);
 
+    std::fs::remove_file(target).unwrap();
+}
+
+#[test]
+fn each_permission_is_taken_away_on_its_own() {
+    if !qpdf_available() {
+        eprintln!("skipping: qpdf not installed");
+        return;
+    }
+    let target = temp_target("one-by-one");
+    let all = Permissions::default();
+    let everything = pdf_core::Allowed::EVERYTHING;
+    let no_comment = pdf_core::Allowed { comment: false, ..everything };
+    for (permissions, expected) in [
+        (Permissions { print: false, ..all }, pdf_core::Allowed { print: false, print_sharp: false, ..everything }),
+        (Permissions { copy: false, ..all }, pdf_core::Allowed { copy: false, ..everything }),
+        (Permissions { modify: false, ..all }, pdf_core::Allowed { change: false, pages: false, ..everything }),
+        (Permissions { annotate: false, ..all }, no_comment),
+        (
+            Permissions { annotate: false, fill_forms: false, ..all },
+            pdf_core::Allowed { fill_forms: false, ..no_comment },
+        ),
+    ] {
+        let encryption =
+            Encryption { user_password: String::new(), owner_password: "owner".to_owned(), permissions };
+        save_encrypted(&corpus("form.pdf"), &target, &Edits::default(), &encryption).unwrap();
+        assert_eq!(PopplerDocument::open(&target).unwrap().allowed(), expected, "{permissions:?}");
+    }
     std::fs::remove_file(target).unwrap();
 }
 

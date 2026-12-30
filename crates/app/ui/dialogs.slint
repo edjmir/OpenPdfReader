@@ -1,6 +1,8 @@
 // The dialogs that only show something, and Preferences. The ones that lead to
 // a write to disk are in `app.slint`.
 
+import { Texts } from "texts.slint";
+import { Restrictions } from "restrictions.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
@@ -52,8 +54,19 @@ export component PropertiesDialog inherits Dialog {
         spacing: 12px;
         Fact { name: @tr("File"); value: root.name; }
         Fact { name: @tr("Folder"); value: root.folder; }
-        Fact { name: @tr("Size"); value: root.size; }
-        Fact { name: @tr("Pages"); value: root.page-count; }
+        HorizontalLayout {
+            Fact { width: 50%; name: @tr("Size"); value: root.size; }
+            Fact { name: @tr("Pages"); value: root.page-count; }
+        }
+        if Restrictions.limited: VerticalLayout {
+            if Restrictions.no-print: DialogText { text: Texts.not-allowed(1); }
+            if Restrictions.coarse-print: DialogText { text: @tr("This document only allows printing with low resolution."); }
+            if Restrictions.no-copy: DialogText { text: Texts.not-allowed(2); }
+            if Restrictions.no-change: DialogText { text: Texts.not-allowed(3); }
+            if Restrictions.no-pages: DialogText { text: Texts.not-allowed(4); }
+            if Restrictions.no-comment: DialogText { text: Texts.not-allowed(5); }
+            if Restrictions.no-forms: DialogText { text: Texts.not-allowed(6); }
+        }
         if root.message != "": DialogText { text: root.message; tone: 2; }
         HorizontalLayout {
             spacing: 8px;
@@ -198,6 +211,8 @@ export component PreferencesDialog inherits Dialog {
     in property <[OcrLanguage]> languages;
     in-out property <bool> single-keys;
     callback single-keys-toggled();
+    in-out property <bool> restrictions;
+    callback restrictions-toggled();
     callback theme-selected(int);
     callback language-toggled(string);
     callback closed();
@@ -205,73 +220,101 @@ export component PreferencesDialog inherits Dialog {
     icon: Icons.settings;
     title: @tr("Preferences");
     own-focus: true;
-    panel-width: 460px;
+    panel-width: 860px;
 
     VerticalLayout {
         spacing: 16px;
-        VerticalLayout {
-            spacing: 6px;
-            DialogText { text: @tr("Theme"); font-weight: Theme.strong; }
-            HorizontalLayout {
-                spacing: 20px;
+        // Two columns: with one, it would not fit in the smallest window.
+        HorizontalLayout {
+            spacing: 32px;
+            VerticalLayout {
+                width: 420px;
+                spacing: 16px;
                 alignment: start;
-                for index in 3: RadioRow {
-                    // Not a list of names: they change with the language, and
-                    // the rows would be made anew and lose the focus.
-                    text: index == 0 ? @tr("Same as the system") : index == 1 ? @tr("Light") : @tr("Dark");
-                    accessible-label: @tr("Theme: {}", self.text);
-                    active: root.theme == index;
-                    init => { if (self.active) { self.focus(); } }
-                    clicked => { root.theme-selected(index); }
+                VerticalLayout {
+                    spacing: 6px;
+                    DialogText { text: @tr("Theme"); font-weight: Theme.strong; }
+                    HorizontalLayout {
+                        spacing: 20px;
+                        alignment: start;
+                        for index in 3: RadioRow {
+                            // Not a list of names: they change with the language, and
+                            // the rows would be made anew and lose the focus.
+                            text: index == 0 ? @tr("Same as the system") : index == 1 ? @tr("Light") : @tr("Dark");
+                            accessible-label: @tr("Theme: {}", self.text);
+                            active: root.theme == index;
+                            init => { if (self.active) { self.focus(); } }
+                            clicked => { root.theme-selected(index); }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    DialogText { text: @tr("Language"); font-weight: Theme.strong; }
+                    // Each language in its own words, for who does not read the other.
+                    HorizontalLayout {
+                        spacing: 20px;
+                        alignment: start;
+                        for index in 3: RadioRow {
+                            text: index == 0 ? @tr("Same as the system") : index == 1 ? "English" : "Español";
+                            accessible-label: @tr("Language: {}", self.text);
+                            active: root.interface-language == index;
+                            clicked => { root.interface-language-selected(index); }
+                        }
+                    }
+                    DialogText {
+                        text: @tr("It changes at once. The dialogs of the system use the language of the system.");
+                        tone: 1;
+                        font-size: Theme.small-text-size;
+                    }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    DialogText { text: @tr("Keyboard"); font-weight: Theme.strong; }
+                    CheckBox {
+                        text: @tr("Use single-key shortcuts");
+                        accessible-description: about-keys.text;
+                        checked <=> root.single-keys;
+                        toggled => { root.single-keys-toggled(); }
+                    }
+                    about-keys := DialogText {
+                        text: @tr("Letters such as V, H or T, and + and -, without Ctrl or Alt. They never act while you type.");
+                        tone: 1;
+                        font-size: Theme.small-text-size;
+                    }
                 }
             }
-        }
-        VerticalLayout {
-            spacing: 6px;
-            DialogText { text: @tr("Language"); font-weight: Theme.strong; }
-            // Each language in its own words, for who does not read the other.
-            HorizontalLayout {
-                spacing: 20px;
+            VerticalLayout {
+                spacing: 16px;
                 alignment: start;
-                for index in 3: RadioRow {
-                    text: index == 0 ? @tr("Same as the system") : index == 1 ? "English" : "Español";
-                    accessible-label: @tr("Language: {}", self.text);
-                    active: root.interface-language == index;
-                    clicked => { root.interface-language-selected(index); }
+                VerticalLayout {
+                    spacing: 6px;
+                    DialogText { text: @tr("Documents"); font-weight: Theme.strong; }
+                    CheckBox {
+                        text: @tr("Respect the limits of documents");
+                        accessible-description: about-limits.text;
+                        checked <=> root.restrictions;
+                        toggled => { root.restrictions-toggled(); }
+                    }
+                    about-limits := DialogText {
+                        text: @tr("What a document doesn't allow, such as printing or copying, can't be done until it is unlocked.");
+                        tone: 1;
+                        font-size: Theme.small-text-size;
+                    }
                 }
-            }
-            DialogText {
-                text: @tr("It changes at once. The dialogs of the system use the language of the system.");
-                tone: 1;
-                font-size: Theme.small-text-size;
-            }
-        }
-        VerticalLayout {
-            spacing: 6px;
-            DialogText { text: @tr("Keyboard"); font-weight: Theme.strong; }
-            CheckBox {
-                text: @tr("Use single-key shortcuts");
-                accessible-description: about-keys.text;
-                checked <=> root.single-keys;
-                toggled => { root.single-keys-toggled(); }
-            }
-            about-keys := DialogText {
-                text: @tr("Letters such as V, H or T, and + and -, without Ctrl or Alt. They never act while you type.");
-                tone: 1;
-                font-size: Theme.small-text-size;
-            }
-        }
-        VerticalLayout {
-            spacing: 6px;
-            DialogText { text: @tr("Languages to recognize in scanned pages"); font-weight: Theme.strong; }
-            for language in root.languages: CheckBox {
-                text: LanguageNames.name(language.code);
-                checked: language.selected;
-                toggled => { root.language-toggled(language.code); }
-            }
-            if root.languages.length == 0: DialogText {
-                text: @tr("No language packs found. Install one for Tesseract, for example tesseract-langpack-spa.");
-                tone: 1;
+                VerticalLayout {
+                    spacing: 6px;
+                    DialogText { text: @tr("Languages to recognize in scanned pages"); font-weight: Theme.strong; }
+                    for language in root.languages: CheckBox {
+                        text: LanguageNames.name(language.code);
+                        checked: language.selected;
+                        toggled => { root.language-toggled(language.code); }
+                    }
+                    if root.languages.length == 0: DialogText {
+                        text: @tr("No language packs found. Install one for Tesseract, for example tesseract-langpack-spa.");
+                        tone: 1;
+                    }
+                }
             }
         }
         CloseRow { takes-focus: false; clicked => { root.closed(); } }

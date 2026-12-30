@@ -5,6 +5,7 @@
 // A text box being typed stays open while the keyboard is here: Tab goes from
 // the box to the first control and back from the last.
 
+import { Restrictions } from "restrictions.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ActiveColorName, ColorButton, Divider, PaletteColor, Swatch, ToolButton } from "controls.slint";
@@ -338,13 +339,15 @@ export component OptionsBar inherits Rectangle {
         if !root.organizer && root.tool == 2 && !root.textbox-editing && root.image-selected: ToolButton {
             icon: Icons.image-up;
             text: @tr("Replace…");
-            tip: @tr("Replace the image…");
+            tip: Restrictions.tip("replace-image", @tr("Replace the image…"));
+            enabled: Restrictions.reason("replace-image") == 0;
             clicked => { root.command("replace-image"); }
         }
         if !root.organizer && root.tool == 2 && !root.textbox-editing && root.image-selected: ToolButton {
             icon: Icons.download;
             text: @tr("Save…");
-            tip: @tr("Save the image…");
+            tip: Restrictions.tip("save-image", @tr("Save the image…"));
+            enabled: Restrictions.reason("save-image") == 0;
             clicked => { root.command("save-image"); }
         }
         if !root.organizer && root.tool == 2 && !root.textbox-editing && !root.image-selected: Hint {
@@ -430,34 +433,37 @@ export component OptionsBar inherits Rectangle {
         if root.organizer && root.selected-pages > 0: ToolButton {
             icon: Icons.rotate-ccw;
             text: root.spacious ? @tr("Rotate left") : "";
-            tip: @tr("Rotate left (Ctrl+←)");
+            tip: Restrictions.tip("rotate-left", @tr("Rotate left (Ctrl+←)"));
+            enabled: Restrictions.reason("rotate-left") == 0;
             clicked => { root.command("rotate-left"); }
         }
         if root.organizer && root.selected-pages > 0: ToolButton {
             icon: Icons.rotate-cw;
             text: root.spacious ? @tr("Rotate right") : "";
-            tip: @tr("Rotate right (Ctrl+→)");
+            tip: Restrictions.tip("rotate-right", @tr("Rotate right (Ctrl+→)"));
+            enabled: Restrictions.reason("rotate-right") == 0;
             clicked => { root.command("rotate-right"); }
         }
         if root.organizer && root.selected-pages > 0: ToolButton {
             icon: Icons.move-horizontal;
             text: root.page-words ? @tr("Move to…") : "";
-            tip: @tr("Move to…");
-            enabled: root.selected-pages < root.page-count;
+            tip: Restrictions.tip("move-pages", @tr("Move to…"));
+            enabled: root.selected-pages < root.page-count && Restrictions.reason("move-pages") == 0;
             clicked => { root.command("move-pages"); }
         }
         if root.organizer && root.selected-pages > 0: ToolButton {
             icon: Icons.file-output;
             text: root.page-words ? @tr("Extract…") : "";
-            tip: @tr("Extract as PDF…");
+            tip: Restrictions.tip("extract", @tr("Extract as PDF…"));
+            enabled: Restrictions.reason("extract") == 0;
             clicked => { root.command("extract"); }
         }
         if root.organizer && root.selected-pages > 0: ToolButton {
             icon: Icons.trash-2;
             text: root.page-words ? @tr("Delete") : "";
-            tip: root.selected-pages < root.page-count ? @tr("Delete the selected pages (Delete)")
-                : @tr("A document must keep at least one page");
-            enabled: root.selected-pages < root.page-count;
+            tip: Restrictions.tip("delete-page", root.selected-pages < root.page-count ? @tr("Delete the selected pages (Delete)")
+                : @tr("A document must keep at least one page"));
+            enabled: root.selected-pages < root.page-count && Restrictions.reason("delete-page") == 0;
             clicked => { root.command("delete-page"); }
         }
 
@@ -467,13 +473,15 @@ export component OptionsBar inherits Rectangle {
         if root.selecting == false && !root.organizer && !root.textbox-editing && root.annotation-selected && root.annotation-kind == 2: ToolButton {
             icon: Icons.pen-line;
             text: root.end-words ? @tr("Edit text") : "";
-            tip: @tr("Edit this text box (double click)");
+            tip: Restrictions.tip("edit-annotation", @tr("Edit this text box (double click)"));
+            enabled: Restrictions.reason("edit-annotation") == 0;
             clicked => { root.command("edit-annotation"); }
         }
         if !root.organizer && !root.textbox-editing && root.annotation-selected: ToolButton {
             icon: Icons.trash-2;
             text: (root.stamping ? root.width >= root.stamp-size : root.end-words) ? @tr("Delete") : "";
-            tip: @tr("Delete annotation (Delete)");
+            tip: Restrictions.tip("delete-annotation", @tr("Delete annotation (Delete)"));
+            enabled: Restrictions.reason("delete-annotation") == 0;
             clicked => { root.command("delete-annotation"); }
         }
         if root.organizer: ToolButton {

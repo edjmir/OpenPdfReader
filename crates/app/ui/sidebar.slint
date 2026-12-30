@@ -2,6 +2,7 @@
 // one tab each. Structure/style only — thumbnail rendering and outline data
 // live in Rust.
 
+import { Restrictions } from "restrictions.slint";
 import { ScrollView } from "std-widgets.slint";
 import { PageSlot } from "canvas.slint";
 import { Theme } from "theme.slint";
@@ -335,7 +336,7 @@ export component Sidebar inherits Rectangle {
                         tip: @tr("Delete page");
                         focusable: false;
                         visible: (touch.has-hover || self.has-hover)
-                            && root.thumbnails.length > 1;
+                            && root.thumbnails.length > 1 && Restrictions.reason("delete-page") == 0;
                         clicked => { root.page-deleted(index); }
                     }
                 }
