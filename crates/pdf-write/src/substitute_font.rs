@@ -1,8 +1,8 @@
 //! The substitute fonts a text edit draws its replacement with.
 //!
 //! When a replacement cannot be encoded in the run's own font, it is drawn
-//! with a substitute: the **installed system font** the run's `/BaseFont`
-//! names, or — when none genuinely matches — a base-14 approximation.
+//! with a substitute: an **installed font** that [`crate::font_choice`] picks,
+//! or, when there is none, a base-14 approximation.
 //!
 //! **The system substitute is a Type0 / Identity-H CID font.** It cannot be
 //! a simple `/TrueType` + `/WinAnsiEncoding` font, because [`subsetter`]
@@ -33,9 +33,10 @@ use std::sync::Arc;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use subsetter::GlyphRemapper;
 
+use crate::font_choice::{self, plain_name, FontLook, Wanted};
 use crate::font_facts::{standard_advance, FontFacts};
 use crate::free_text::win_ansi;
-use crate::system_font::{self, FontIdentity, SystemFont};
+use crate::system_font::{self, FontIdentity, Installed, SystemFont};
 use crate::WriteError;
 
 /// Prefix of every substitute resource name. Unusual on purpose so it
@@ -61,6 +62,8 @@ pub(crate) struct Substitute {
     pub(crate) text: Object,
     /// How far each character moves the pen, in thousandths of an em.
     pub(crate) advances: Vec<f64>,
+    /// The name people know the font by.
+    pub(crate) family: String,
 }
 
 /// An embedded, subsetted system font: Type0/Identity-H, text written as
@@ -98,9 +101,11 @@ enum Entry {
 /// edits is subset to the union of their glyphs.
 #[derive(Default)]
 pub(crate) struct SubstituteFonts {
-    /// fc-match answers memoized by the requested `/BaseFont`, misses
-    /// included, so an unmatchable name is asked about exactly once.
-    resolved: HashMap<String, Option<usize>>,
+    list: Option<Vec<Installed>>,
+    /// The fonts looked for in it, misses included.
+    resolved: HashMap<Wanted, Option<Arc<SystemFont>>>,
+    /// The fonts chosen for how they look.
+    alike: Vec<(FontLook, Arc<SystemFont>)>,
     /// One entry per distinct font *file*: "Arial" and "ArialMT" share it.
     by_file: HashMap<FontIdentity, usize>,
     /// One entry per distinct base-14 name.
@@ -109,35 +114,65 @@ pub(crate) struct SubstituteFonts {
 }
 
 impl SubstituteFonts {
-    /// Picks the substitute for one edit and reserves its objects.
-    ///
-    /// The system font wins only when fontconfig genuinely matches the run's
-    /// `/BaseFont` **and** the face has a real glyph for every replacement
-    /// character; otherwise the base-14 approximation, whose bytes and
-    /// object are exactly what this code produced before.
+    /// Draws `text` with the best installed font there is for it, or with one of
+    /// the standard ones that every viewer has. `None` when no font has it all.
     pub(crate) fn resolve(
         &mut self,
         document: &mut Document,
         base_font: Option<&str>,
-        base14: &'static str,
-        replacement: &str,
-    ) -> Substitute {
-        if let Some(substitute) = self.resolve_system(document, base_font, replacement) {
-            return substitute;
+        look: &FontLook,
+        text: &str,
+    ) -> Option<Substitute> {
+        let base14 = fallback_base14(base_font);
+        let writable = text.chars().all(|character| win_ansi(character).is_some());
+        // It is that very font, only with more letters at hand.
+        if writable && base_font.is_some_and(|name| plain_name(name) == base14) {
+            return Some(self.resolve_base14(document, base14, text));
         }
-        self.resolve_base14(document, base14, replacement)
+        if let Some(base_font) = base_font {
+            for wanted in font_choice::same(base_font, look) {
+                let font = self.installed(wanted);
+                if let Some(substitute) = font.and_then(|font| self.draw(document, &font, text)) {
+                    return Some(substitute);
+                }
+            }
+            let equals: Vec<Arc<SystemFont>> =
+                font_choice::equivalents(base_font, look).into_iter().filter_map(|wanted| self.installed(wanted)).collect();
+            if let Some(substitute) =
+                font_choice::best_equal(base_font, look, text, &equals).and_then(|font| self.draw(document, &font, text))
+            {
+                return Some(substitute);
+            }
+        }
+        // Any that was already found for a text like this will do for the next.
+        let alike = self.alike.iter().find(|(known, font)| known == look && system_font::glyph_ids(font, text).is_some());
+        let font = match alike {
+            Some((_, font)) => Some(font.clone()),
+            None => {
+                let font = font_choice::most_alike(self.list(), look, text).map(Arc::new);
+                self.alike.extend(font.iter().map(|font| (look.clone(), font.clone())));
+                font
+            }
+        };
+        if let Some(substitute) = font.and_then(|font| self.draw(document, &font, text)) {
+            return Some(substitute);
+        }
+        writable.then(|| self.resolve_base14(document, base14, text))
     }
 
-    /// The system-font path, or `None` to fall back to base-14.
-    fn resolve_system(
-        &mut self,
-        document: &mut Document,
-        base_font: Option<&str>,
-        replacement: &str,
-    ) -> Option<Substitute> {
-        let base_font = base_font?;
-        let index = self.system_entry(document, base_font)?;
-        self.encode(index, replacement)
+    /// What is installed.
+    fn list(&mut self) -> &[Installed] {
+        self.list.get_or_insert_with(Installed::all)
+    }
+
+    /// The font that is `wanted`, if it is installed. Asked and read only once.
+    fn installed(&mut self, wanted: Wanted) -> Option<Arc<SystemFont>> {
+        if let Some(known) = self.resolved.get(&wanted) {
+            return known.clone();
+        }
+        let font = system_font::find(self.list(), &wanted).map(Arc::new);
+        self.resolved.insert(wanted, font.clone());
+        font
     }
 
     /// `text` drawn in an already loaded font — the typeface a text box was
@@ -179,21 +214,8 @@ impl SubstituteFonts {
             // is what every Identity-H producer writes.
             text: Object::String(text, StringFormat::Hexadecimal),
             advances,
+            family: entry.font.family.clone(),
         })
-    }
-
-    /// Index of the entry for `base_font`, resolving and reserving objects
-    /// on first sight. `None` when no installed font genuinely matches.
-    fn system_entry(&mut self, document: &mut Document, base_font: &str) -> Option<usize> {
-        if let Some(&cached) = self.resolved.get(base_font) {
-            return cached;
-        }
-        // One fc-match spawn and one file read per distinct /BaseFont, miss
-        // or hit — the previous code did both on *every* edit.
-        let found = system_font::find_system_font(base_font);
-        let index = found.map(|font| self.entry_of(document, Arc::new(font)));
-        self.resolved.insert(base_font.to_owned(), index);
-        index
     }
 
     /// Index of the entry for `font`, reserving its objects on first sight.
@@ -265,6 +287,7 @@ impl SubstituteFonts {
                 .chars()
                 .map(|character| standard_advance(base14, character).unwrap_or(0.0))
                 .collect(),
+            family: base14.split('-').next().unwrap_or(base14).to_owned(),
         }
     }
 
@@ -344,8 +367,9 @@ fn materialize(document: &mut Document, entry: SystemEntry) -> Result<(), WriteE
     let (program, cid_to_gid, subsetted) =
         match subset {
             Ok(subset) => (subset, Object::Name(b"Identity".to_vec()), true),
-            // The whole file would draw its default weight, not the bold.
-            Err(error) if font.weight.is_some() => {
+            // The whole file would draw its default weight, not the bold; and one
+            // with CFF outlines has no such map.
+            Err(error) if font.weight.is_some() || font.compact => {
                 return Err(WriteError::Malformed(format!(
                     "the font {} cannot be embedded: {error}",
                     font.postscript_name
@@ -366,17 +390,23 @@ fn materialize(document: &mut Document, entry: SystemEntry) -> Result<(), WriteE
     };
     let base_name = Object::Name(base_name.into_bytes());
 
-    let mut font_file = Stream::new(
-        dictionary! { "Length1" => Object::Integer(program.len() as i64) },
-        program,
-    );
+    // Of a font with CFF outlines, only the table that has them. The subset has
+    // numbered its glyphs as the codes are.
+    let mut font_file = if font.compact {
+        let table = ttf_parser::RawFace::parse(&program, 0)
+            .ok()
+            .and_then(|face| face.table(ttf_parser::Tag::from_bytes(b"CFF ")))
+            .ok_or_else(|| WriteError::Malformed(format!("the font {} cannot be embedded", font.postscript_name)))?;
+        Stream::new(dictionary! { "Subtype" => Object::Name(b"CIDFontType0C".to_vec()) }, table.to_vec())
+    } else {
+        Stream::new(dictionary! { "Length1" => Object::Integer(program.len() as i64) }, program)
+    };
     // /Length1 is the *uncompressed* length per spec; compress() only
     // touches /Length. Best-effort: an uncompressed program is still valid.
     let _ = font_file.compress();
     document.set_object(font_file_id, font_file);
 
-    document.set_object(
-        descriptor_id,
+    let mut descriptor =
         dictionary! {
             "Type" => Object::Name(b"FontDescriptor".to_vec()),
             "FontName" => base_name.clone(),
@@ -392,15 +422,15 @@ fn materialize(document: &mut Document, entry: SystemEntry) -> Result<(), WriteE
             "Descent" => Object::Integer(font.descent),
             "CapHeight" => Object::Integer(font.cap_height),
             "StemV" => Object::Integer(font.stem_v),
-            "FontFile2" => Object::Reference(font_file_id),
-        },
-    );
+        };
+    descriptor.set(if font.compact { "FontFile3" } else { "FontFile2" }, Object::Reference(font_file_id));
+    document.set_object(descriptor_id, descriptor);
 
-    document.set_object(
-        cid_font_id,
+    let kind: &[u8] = if font.compact { b"CIDFontType0" } else { b"CIDFontType2" };
+    let mut cid_font =
         dictionary! {
             "Type" => Object::Name(b"Font".to_vec()),
-            "Subtype" => Object::Name(b"CIDFontType2".to_vec()),
+            "Subtype" => Object::Name(kind.to_vec()),
             "BaseFont" => base_name.clone(),
             "CIDSystemInfo" => dictionary! {
                 "Registry" => Object::string_literal("Adobe"),
@@ -410,9 +440,11 @@ fn materialize(document: &mut Document, entry: SystemEntry) -> Result<(), WriteE
             "FontDescriptor" => Object::Reference(descriptor_id),
             "DW" => Object::Integer(DEFAULT_WIDTH),
             "W" => widths(&font, &remapper),
-            "CIDToGIDMap" => cid_to_gid,
-        },
-    );
+        };
+    if !font.compact {
+        cid_font.set("CIDToGIDMap", cid_to_gid);
+    }
+    document.set_object(cid_font_id, cid_font);
 
     document.set_object(
         to_unicode_id,
@@ -504,6 +536,49 @@ fn to_unicode_cmap(remapper: &GlyphRemapper, unicode: &BTreeMap<u16, char>) -> V
     cmap.into_bytes()
 }
 
+/// Picks the base-14 font that best approximates `base_font` for the
+/// substitute run: family by name substrings, weight/slant by the usual
+/// style markers. Subset prefixes (`ABCDEF+`) are ignored by virtue of
+/// substring matching.
+fn fallback_base14(base_font: Option<&str>) -> &'static str {
+    let name = base_font.unwrap_or("").to_lowercase();
+    let bold = name.contains("bold") || name.contains("black") || name.contains("heavy");
+    let tex = |styles: &[&str]| styles.iter().any(|style| name.rsplit('+').next().unwrap_or("").starts_with(style));
+    let bold = bold || tex(&["cmb", "sfb"]);
+    let italic = name.contains("italic") || name.contains("oblique") || tex(&["cmti", "cmbxti", "sfti", "sfbi"]);
+    if name.contains("courier") || name.contains("mono") {
+        match (bold, italic) {
+            (true, true) => "Courier-BoldOblique",
+            (true, false) => "Courier-Bold",
+            (false, true) => "Courier-Oblique",
+            (false, false) => "Courier",
+        }
+    } else if name.contains("times")
+        || name.contains("roman")
+        || name.contains("serif")
+        || name.contains("georgia")
+        || name.contains("garamond")
+        // The fonts of TeX, which do not say it.
+        || ["cmr", "cmb", "cmti", "cmsl", "sfrm", "sfbx", "sfti", "sfbi", "sfsl"]
+            .iter()
+            .any(|family| name.rsplit('+').next().unwrap_or("").starts_with(family))
+    {
+        match (bold, italic) {
+            (true, true) => "Times-BoldItalic",
+            (true, false) => "Times-Bold",
+            (false, true) => "Times-Italic",
+            (false, false) => "Times-Roman",
+        }
+    } else {
+        match (bold, italic) {
+            (true, true) => "Helvetica-BoldOblique",
+            (true, false) => "Helvetica-Bold",
+            (false, true) => "Helvetica-Oblique",
+            (false, false) => "Helvetica",
+        }
+    }
+}
+
 /// A `/CIDToGIDMap` stream: two big-endian bytes per CID giving the glyph in
 /// the (unsubsetted) program. Only used when subsetting failed.
 fn cid_to_gid_map(remapper: &GlyphRemapper) -> Vec<u8> {
@@ -513,13 +588,9 @@ fn cid_to_gid_map(remapper: &GlyphRemapper) -> Vec<u8> {
         .collect()
 }
 
-/// Resource name of a substitute font.
-///
-/// Derived from the font's *identity*, so that (a) two different fonts can
-/// never share a name on one page — the bug where a second edit's font
-/// silently retypefaced the first edit's text — and (b) re-editing an
-/// already-edited file reuses the name for the *same* font instead of
-/// clobbering it with a different one. A counter would reintroduce (b).
+/// Resource name of a substitute font, from its *identity*: two different fonts
+/// never get the same one. The same font embedded by an earlier save may have it
+/// already: [`crate::text_edit::register_font`] looks before using it.
 fn resource_name(identity: &str) -> String {
     format!("{RESOURCE_PREFIX}{:016X}", fnv1a64(identity.as_bytes()))
 }
@@ -549,6 +620,7 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::fallback_base14;
     use super::*;
 
     #[test]
@@ -617,5 +689,29 @@ mod tests {
         let map = cid_to_gid_map(&remapper);
         // .notdef (0) first, then the remapped glyph.
         assert_eq!(map, vec![0x00, 0x00, 0x01, 0x02]);
+    }
+
+    #[test]
+    fn fallback_font_matches_family_and_style() {
+        assert_eq!(fallback_base14(None), "Helvetica");
+        assert_eq!(fallback_base14(Some("ABCDEF+Arial")), "Helvetica");
+        assert_eq!(fallback_base14(Some("Arial-BoldMT")), "Helvetica-Bold");
+        assert_eq!(fallback_base14(Some("Calibri-Italic")), "Helvetica-Oblique");
+        assert_eq!(
+            fallback_base14(Some("ABCDEF+TimesNewRomanPSMT")),
+            "Times-Roman"
+        );
+        assert_eq!(
+            fallback_base14(Some("TimesNewRoman-BoldItalic")),
+            "Times-BoldItalic"
+        );
+        assert_eq!(fallback_base14(Some("Georgia-Bold")), "Times-Bold");
+        assert_eq!(fallback_base14(Some("ABCDEF+SFRM1200")), "Times-Roman");
+        assert_eq!(fallback_base14(Some("ABCDEF+CMBX12")), "Times-Bold");
+        assert_eq!(fallback_base14(Some("CourierNewPSMT")), "Courier");
+        assert_eq!(
+            fallback_base14(Some("JetBrainsMono-BoldItalic")),
+            "Courier-BoldOblique"
+        );
     }
 }

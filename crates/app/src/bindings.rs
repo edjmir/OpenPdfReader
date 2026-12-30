@@ -4264,6 +4264,16 @@ fn bounds_of(rects: &[SelectionRect]) -> SelectionRect {
 
 /// Recomputes the selection overlay model at the current scale.
 fn rebuild_selection_overlay(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    // The words are not there while others are tried in their place.
+    let rects = if state.borrow().has_trial_text_edit() { Vec::new() } else { selected_rects(state, cache) };
+    // Drives the toolbar's "Highlight" enablement.
+    window.set_selection_bounds(bounds_of(&rects));
+    window.set_selection_active(!rects.is_empty());
+    window.set_selection_rects(ModelRc::from(Rc::new(VecModel::from(rects))));
+}
+
+/// Where the selected words are, or were before others were tried.
+fn selected_rects(state: &SharedAppState, cache: &SharedViewCache) -> Vec<SelectionRect> {
     let state_ref = state.borrow();
     let cache_ref = cache.borrow();
 
@@ -4271,10 +4281,8 @@ fn rebuild_selection_overlay(window: &AppWindow, state: &SharedAppState, cache: 
     // the page still being part of the pending view.
     let position = state_ref
         .selection()
-        // The words are not there while others are tried in their place.
-        .filter(|_| !state_ref.has_trial_text_edit())
         .and_then(|selection| state_ref.order_position(selection.page));
-    let rects: Vec<SelectionRect> = match (state_ref.selection(), state_ref.document(), position) {
+    match (state_ref.selection(), state_ref.document(), position) {
         (Some(selection), Some(document), Some(position)) => {
             let scale = cache_ref.scale;
             let rotation = state_ref.page_rotation(selection.page);
@@ -4299,11 +4307,7 @@ fn rebuild_selection_overlay(window: &AppWindow, state: &SharedAppState, cache: 
                 .unwrap_or_default()
         }
         _ => Vec::new(),
-    };
-    // Drives the toolbar's "Highlight" enablement.
-    window.set_selection_bounds(bounds_of(&rects));
-    window.set_selection_active(!rects.is_empty());
-    window.set_selection_rects(ModelRc::from(Rc::new(VecModel::from(rects))));
+    }
 }
 
 /// Selects the image drawn under a viewport point, or clears the pick when
@@ -5112,6 +5116,10 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     let weak = window.as_weak();
     let state_open = state.clone();
     let quick_open = quick.clone();
+    let cache_open = cache.clone();
+    // Where the page was before the dialog, to go back.
+    let view = Rc::new(std::cell::Cell::new(None::<PagePlace>));
+    let view_open = view.clone();
     window.on_edit_text_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         let Some(text) = state_open
@@ -5136,7 +5144,15 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         let bounds = window.get_selection_bounds();
         let middle = bounds.y + bounds.height / 2.0 + window.get_scroll_y();
         window.set_edit_text_place(if middle > window.get_canvas_height() / 2.0 { 1 } else { 2 });
+        view_open.set(Some(PagePlace::now(&window, &cache_open)));
         window.set_edit_text_prompt(true);
+    });
+
+    let weak = window.as_weak();
+    let (state_resized, cache_resized) = (state.clone(), cache.clone());
+    window.on_edit_text_resized(move || {
+        let Some(window) = weak.upgrade() else { return };
+        uncover_edited_line(&window, &state_resized, &cache_resized);
     });
 
     // The warning and the error were about the text as it was.
@@ -5174,12 +5190,17 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     let weak = window.as_weak();
     let (state_cancel, cache_cancel) = (state.clone(), cache.clone());
     let pause_cancel = pause.clone();
+    let view_cancel = view.clone();
     window.on_edit_text_cancelled(move || {
         let Some(window) = weak.upgrade() else { return };
         pause_cancel.stop();
         window.set_edit_text_prompt(false);
         clear_edit_text_messages(&window);
         show_trial(&window, &state_cancel, &cache_cancel, None);
+        if let Some(place) = view_cancel.take() {
+            place.restore(&window, &cache_cancel);
+        }
+        render_visible(&window, &state_cancel, &cache_cancel);
     });
 
     // Validate and record the edit.
@@ -5190,7 +5211,7 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         let Some(window) = weak.upgrade() else { return };
         pause.stop();
         let Some(asked) = asked_text_edit(&window, &state_submit) else {
-            window.set_edit_text_prompt(false);
+            window.invoke_edit_text_cancelled();
             return;
         };
         // No change: just close.
@@ -5229,6 +5250,9 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         state_submit.borrow_mut().clear_selection();
         window.set_edit_text_prompt(false);
         clear_edit_text_messages(&window);
+        if let Some(place) = view.take() {
+            place.restore(&window, &cache_submit);
+        }
         refresh_view(&window, &state_submit, &cache_submit);
         refresh_edit_state(&window, &state_submit);
     });
@@ -5342,14 +5366,80 @@ fn say_text_edit_review(window: &AppWindow, review: &pdf_write::TextEditReview) 
     possible
 }
 
+/// Moves "Replace text", or the page, so that the line it is about shows.
+fn uncover_edited_line(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let rects = selected_rects(state, cache);
+    if rects.is_empty() || !window.get_edit_text_prompt() {
+        return;
+    }
+    let bounds = bounds_of(&rects);
+    let top = f64::from(window.get_pages_top());
+    let line = top + f64::from(window.get_page_lowered() + window.get_scroll_y() + bounds.y);
+    let height = f64::from(window.window().size().height) / f64::from(window.window().scale_factor());
+    let pages = (top, top + f64::from(window.get_canvas_height()));
+    let place = crate::app::clear_place(
+        (line, line + f64::from(bounds.height)),
+        pages,
+        height,
+        f64::from(window.get_edit_text_height()),
+        window.get_edit_text_place() == 1,
+    );
+    window.set_edit_text_place(if place.at_top { 1 } else { 2 });
+    if place.down != 0.0 {
+        // Up to the start of the document, and the pages lower for the rest.
+        let scroll = -f64::from(window.get_scroll_y());
+        let up = place.down.min(scroll);
+        window.set_page_lowered(window.get_page_lowered() + (place.down - up) as f32);
+        window.set_scroll_y(-(scroll - up) as f32);
+        render_visible(window, state, cache);
+    }
+}
+
+/// Where the page is, to go back there.
+#[derive(Clone, Copy)]
+struct PagePlace {
+    scroll: f32,
+    lowered: f32,
+    scale: f64,
+}
+
+impl PagePlace {
+    fn now(window: &AppWindow, cache: &SharedViewCache) -> Self {
+        Self { scroll: window.get_scroll_y(), lowered: window.get_page_lowered(), scale: cache.borrow().scale }
+    }
+
+    /// Undoes what [`uncover_edited_line`] did.
+    fn restore(self, window: &AppWindow, cache: &SharedViewCache) {
+        window.set_page_lowered(self.lowered);
+        // At another size, it is no longer the same place.
+        if cache.borrow().scale == self.scale {
+            window.set_scroll_y(self.scroll);
+        }
+    }
+}
+
 /// What to warn of before a text edit; `None` for nothing.
 fn set_edit_text_warnings(window: &AppWindow, review: Option<&pdf_write::TextEditReview>) {
     let crowding = review.map(|review| review.crowding).unwrap_or_default();
     window.set_edit_text_fallback_warning(
         review.is_some_and(|review| review.verdict == TextEditability::OkWithFallbackFont),
     );
+    if let Some(used) = review.and_then(|review| review.substitute.as_ref()) {
+        window.set_edit_text_missing(listed_characters(&used.missing).into());
+        window.set_edit_text_font(used.family.as_str().into());
+    }
     window.set_edit_text_margin_warning(crowding.past_margin);
     window.set_edit_text_overlap_warning(crowding.overlaps);
+}
+
+/// `characters` one by one, as many as can be read at a glance.
+fn listed_characters(characters: &str) -> String {
+    const MOST: usize = 12;
+    let mut list: Vec<String> = characters.chars().take(MOST).map(String::from).collect();
+    if characters.chars().count() > MOST {
+        list.push("…".to_owned());
+    }
+    list.join(", ")
 }
 
 /// Wires "Print…" (Ctrl+P): hands the *pending view* — edits and all — to
@@ -7077,7 +7167,9 @@ fn wire_scrolling(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         let new_screen = cache.borrow().pixel_ratio != f64::from(window.window().scale_factor());
         if needs_refresh {
             refresh_view(&window, &state, &cache);
+            uncover_edited_line(&window, &state, &cache);
         } else {
+            uncover_edited_line(&window, &state, &cache);
             render_visible(&window, &state, &cache);
         }
         if new_screen {
@@ -8563,6 +8655,8 @@ mod tests {
         slint::platform::update_timers_and_animations();
         window.invoke_edit_text_submitted();
         assert!(window.get_edit_text_fallback_warning());
+        assert_eq!(window.get_edit_text_missing(), "v, e");
+        assert!(!window.get_edit_text_font().is_empty());
         assert_eq!(state.borrow().pending_text_edits().len(), 0);
 
         // Another text is another question, which nobody has answered yet.
@@ -8577,6 +8671,69 @@ mod tests {
         window.invoke_edit_text_submitted();
         assert_eq!(state.borrow().pending_text_edits().len(), 1);
         assert!(!window.get_edit_text_prompt());
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn the_replace_dialog_never_covers_a_title() {
+        replace_dialog_is_clear_of("letters_classic.pdf", "mina", 0.0);
+    }
+
+    #[test]
+    fn the_replace_dialog_never_covers_a_line_in_the_middle() {
+        replace_dialog_is_clear_of("letters_classic.pdf", "lima", 0.0);
+    }
+
+    #[test]
+    fn the_replace_dialog_never_covers_the_last_line_of_the_document() {
+        replace_dialog_is_clear_of("aligned_pdftex.pdf", "grave", 10_000.0);
+    }
+
+    /// Scrolled `down`, in windows of several sizes.
+    fn replace_dialog_is_clear_of(name: &str, word: &str, down: f32) {
+        let page = 0;
+        let (window, state, cache) = open_with_cache(name);
+        window.show().unwrap();
+        for (width, height) in [(900.0, 480.0), (900.0, 700.0), (1400.0, 900.0)] {
+            let case = format!("{word}, {width}x{height}");
+            window.window().set_size(slint::LogicalSize::new(width, height));
+            slint::platform::update_timers_and_animations();
+            window.invoke_canvas_resized();
+            window.invoke_fit_width_requested();
+            let least = window.get_canvas_height() - window.get_content_height();
+            window.set_scroll_y((-down).max(least.min(0.0)));
+            let rect = state.borrow().document().unwrap().find_text(page, word, Default::default()).unwrap()[0];
+            let middle = rect.y + rect.height / 2.0;
+            let (from, to) = ((rect.x + 0.5, middle), (rect.x + rect.width - 0.5, middle));
+            state.borrow_mut().update_selection(page, from, to).unwrap();
+            let before = (window.get_scroll_y(), window.get_page_lowered());
+
+            // Where the line and the dialog are, from the top of the window.
+            let check = |when: &str| {
+                // The dialog is laid out when the window hears of something.
+                for _ in 0..3 {
+                    let position = slint::LogicalPosition::new(1.0, 1.0);
+                    window.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+                    slint::platform::update_timers_and_animations();
+                }
+                let line = bounds_of(&selected_rects(&state, &cache));
+                let top = window.get_pages_top() + window.get_page_lowered() + window.get_scroll_y() + line.y;
+                let dialog = window.get_edit_text_height();
+                assert!(dialog > 100.0, "{case}, {when}");
+                let from = if window.get_edit_text_place() == 1 { 20.0 } else { height - 20.0 - dialog };
+                let clear = top + line.height <= from || top >= from + dialog;
+                assert!(clear, "{case}, {when}: {top} under {from}, {dialog} tall");
+                assert!(top >= 76.0 && top + line.height <= height, "{case}, {when}: {top} out of sight");
+            };
+            window.invoke_edit_text_requested();
+            check("open");
+            window.set_edit_text_replacement(format!("{word}kg").into());
+            window.invoke_edit_text_alignment_selected(0);
+            assert!(state.borrow().has_trial_text_edit(), "{case}");
+            check("previewed");
+            window.invoke_edit_text_cancelled();
+            assert_eq!((window.get_scroll_y(), window.get_page_lowered()), before, "{case}");
+        }
         window.hide().unwrap();
     }
 

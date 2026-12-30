@@ -7,6 +7,14 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- "Replace text" chooses the font by what it looks like when the original one lacks a
+  letter: another copy of it in the document, the same one installed, a known equivalent
+  (Latin Modern for the Computer Modern of LaTeX, at the same design size), or the most
+  alike. The dialog says which letters are missing and which font will be used.
+- The "Replace text" dialog never covers the line being changed: it moves to the other
+  side or, if there is no room, the page moves.
+- Fonts whose makers don't allow them in documents that can be edited are neither
+  embedded nor offered for text boxes.
 - Saving a document that has a password or limits keeps them, whichever password it was
   opened with. If the protection is old and weak it says so, and if it can't be kept it asks.
 - Extracting, merging or exporting from a protected document warns that the new file will

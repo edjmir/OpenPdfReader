@@ -9,6 +9,7 @@ mod annotations;
 mod content_stream;
 mod encrypt;
 mod field_look;
+mod font_choice;
 mod font_facts;
 mod forms;
 mod free_text;
@@ -44,7 +45,7 @@ pub use text_lines::{Crowding, LineShift};
 pub use text_face::{installed_fonts, InstalledFont, TextFace};
 pub use images::list_images;
 pub use text_edit::{
-    can_replace_text, check_text_edit, normalize_tounicode_streams, review_text_edit, TextEditReview,
+    can_replace_text, check_text_edit, normalize_tounicode_streams, review_text_edit, SubstituteUsed, TextEditReview,
     TextEditability, UnsafeEdit,
 };
 

@@ -53,6 +53,17 @@ pub struct InstalledFont {
 }
 
 impl InstalledFont {
+    /// Only with the faces that may be embedded; `None` without the regular.
+    fn allowed(self) -> Option<Self> {
+        let allowed = |face: &FaceFile| system_font::file_may_be_embedded(&face.path);
+        allowed(&self.regular).then(|| Self {
+            bold: self.bold.filter(allowed),
+            italic: self.italic.filter(allowed),
+            bold_italic: self.bold_italic.filter(allowed),
+            ..self
+        })
+    }
+
     fn face(&self, style: FontStyle) -> Option<&FaceFile> {
         match (style.bold, style.italic) {
             (false, false) => Some(&self.regular),
@@ -64,7 +75,8 @@ impl InstalledFont {
 }
 
 /// The installed families a text box can be written in, sorted by name:
-/// those whose upright regular face is a TrueType font. Empty when
+/// those whose upright regular face is a TrueType font, and may be embedded
+/// in a document that can be edited. Empty when
 /// fontconfig's `fc-list` is not available — Helvetica needs no file.
 pub fn installed_fonts() -> Vec<InstalledFont> {
     Command::new("fc-list")
@@ -74,6 +86,9 @@ pub fn installed_fonts() -> Vec<InstalledFont> {
         .filter(|output| output.status.success())
         .map(|output| parse_font_list(&String::from_utf8_lossy(&output.stdout)))
         .unwrap_or_default()
+        .into_iter()
+        .filter_map(InstalledFont::allowed)
+        .collect()
 }
 
 /// One line of `fc-list`'s answer.
@@ -229,7 +244,8 @@ impl TextFace {
     /// or a licence that forbids it) or its file is gone.
     pub fn load(font: &InstalledFont, style: FontStyle) -> Option<Self> {
         let face = font.face(style)?;
-        let font = system_font::load_file(&face.path, &face.postscript_name, face.weight)?;
+        let font = system_font::load_file(&face.path, &face.postscript_name, face.weight)
+            .filter(|font| !font.compact)?;
         Some(Self { installed: Some(Arc::new(font)), style })
     }
 

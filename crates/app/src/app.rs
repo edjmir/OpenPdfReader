@@ -3127,6 +3127,34 @@ pub fn clear_of_cover(scroll: f64, top: f64, cover_bottom: f64) -> (f64, f64) {
     (scroll - up, hidden - up)
 }
 
+/// Where "Replace text" goes in the window, and how far down the pages must move,
+/// so that it does not cover the line it is about.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClearPlace {
+    pub at_top: bool,
+    pub down: f64,
+}
+
+/// `line` is where the line starts and ends, and `pages` where the pages show, all
+/// from the top of a window of `height`. The dialog, as tall as `dialog`, is at the
+/// top now if `at_top`: it only changes sides if it has to.
+pub fn clear_place(line: (f64, f64), pages: (f64, f64), height: f64, dialog: f64, at_top: bool) -> ClearPlace {
+    /// Between the dialog and the edge of the window, as in `Dialog`.
+    const EDGE: f64 = 20.0;
+    /// Between the dialog and the line.
+    const GAP: f64 = 12.0;
+    let below = (EDGE + dialog + GAP).max(pages.0);
+    let above = height - EDGE - dialog - GAP;
+    let clear = |at_top: bool| if at_top { line.0 >= below } else { line.1 <= above };
+    if let Some(at_top) = [at_top, !at_top].into_iter().find(|&at_top| clear(at_top)) {
+        return ClearPlace { at_top, down: 0.0 };
+    }
+    // There is more room under it, where the pages reach the edge; and they can
+    // always be lowered, but not raised.
+    let lowest = (pages.1 - (line.1 - line.0) - GAP).max(below);
+    ClearPlace { at_top: true, down: line.0.clamp(below, lowest) - line.0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3159,6 +3187,27 @@ mod tests {
         // The top of the document: the pages move down for the rest.
         assert_eq!(clear_of_cover(0.0, 25.0, 60.0), (0.0, 35.0));
         assert_eq!(clear_of_cover(10.0, 25.0, 60.0), (0.0, 35.0));
+    }
+
+    #[test]
+    fn the_dialog_never_covers_the_line_it_is_about() {
+        // A window of 480, with the pages from 116 on.
+        for dialog in [250.0, 330.0, 400.0] {
+            for top in 116..460 {
+                let line = (f64::from(top), f64::from(top) + 14.0);
+                for at_top in [true, false] {
+                    let place = clear_place(line, (116.0, 480.0), 480.0, dialog, at_top);
+                    let (from, to) = if place.at_top { (20.0, 20.0 + dialog) } else { (460.0 - dialog, 460.0) };
+                    let line = (line.0 + place.down, line.1 + place.down);
+                    assert!(line.1 <= from || line.0 >= to, "{line:?} under {from}..{to}");
+                    assert!(line.0 >= 116.0 && line.1 <= 480.0, "{line:?} out of sight");
+                }
+            }
+        }
+        // It stays where it is, and so does the page, if that will do.
+        let place = clear_place((700.0, 715.0), (116.0, 950.0), 950.0, 300.0, true);
+        assert_eq!(place, ClearPlace { at_top: true, down: 0.0 });
+        assert!(!clear_place((200.0, 215.0), (116.0, 950.0), 950.0, 300.0, true).at_top);
     }
 
     #[test]

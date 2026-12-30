@@ -107,7 +107,7 @@ OpenPdfReader/
 │   ├── pdf-render/            ← Poppler-backed reading/rendering
 │   │   └── src/{lib.rs, document.rs, renderer.rs, memory.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
 │   ├── pdf-write/             ← lopdf/qpdf-backed manipulation
-│   │   └── src/{lib.rs, annotations.rs, content_stream.rs, scratch.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, signatures.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, field_look.rs, text_edit.rs, text_lines.rs, text_align.rs, font_facts.rs, system_font.rs, substitute_font.rs, images.rs}
+│   │   └── src/{lib.rs, annotations.rs, content_stream.rs, scratch.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, signatures.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, field_look.rs, text_edit.rs, text_lines.rs, text_align.rs, font_facts.rs, font_choice.rs, system_font.rs, substitute_font.rs, images.rs}
 │   ├── pdf-ocr/               ← Tesseract-backed recognition (leptess)
 │   │   └── src/lib.rs
 │   └── app/                   ← The Slint application
@@ -2746,6 +2746,30 @@ certificate, and reads freed memory if a document of the same signer was closed 
 Draft report outside the repository; nothing published.
 *Later improvement*: analyse text replacements in the background; on big documents
 the dialog blocks the window.
+
+**The font of a replaced text** (2026-12-29, branch `fuente-parecida`; replaces what the
+snapshots above say about substitute fonts, `fc-match` and base-14).
+*Order* (`font_choice.rs`, `SubstituteFonts::resolve`): the run's own font; the same one
+embedded elsewhere in the document with those letters (`embedded_again`, not a substitute);
+the same one installed; a known equivalent (`TexFont`: Computer Modern, cm-super, CMU →
+Latin Modern at the nearest design size; `EQUAL_FAMILIES`); the most alike (`most_alike`,
+by slant, weight, spacing, serif, widths, x-height and stem, measured on the outlines); and
+Helvetica and its like. The whole new word is in one font.
+*Installed fonts* come from one `fc-list` per edit. Never from `fc-match`: it answers with
+something for any name. CFF fonts (`compact`, the `.otf` of Latin Modern) are embedded as
+`/FontFile3 /CIDFontType0C`; text boxes still use TrueType only.
+*Permissions* (`may_be_embedded`): installable or editable, subsets allowed. "Preview and
+print" is refused, for text boxes too. No font comes with the program: adding one needs the
+approval of the user.
+*Resource names*: a page may already have a subset of the same font from an earlier save;
+`register_font` never overwrites it.
+*Dialog*: `TextEditReview.substitute` has the family and the missing letters.
+`uncover_edited_line` keeps the line in sight (`clear_place`, pure); it uses
+`selected_rects`, since the selection on screen goes away with the preview. `PagePlace`
+puts the page back at the end.
+*Tests*: `text_edit_fonts.rs` compares ink and height of the letters with those of before,
+on `letters_*.pdf`, and once more with the TeX fonts hidden (`FONTCONFIG_FILE`).
+*Limits*: without Latin Modern nor CMU installed, a LaTeX word is only similar.
 
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
