@@ -3155,6 +3155,14 @@ pub fn clear_place(line: (f64, f64), pages: (f64, f64), height: f64, dialog: f64
     ClearPlace { at_top: true, down: line.0.clamp(below, lowest) - line.0 }
 }
 
+/// Which file a path leads to. One in memory has the number of an open file for a
+/// name, which another test may get as soon as it is closed.
+#[cfg(all(test, unix))]
+pub(crate) fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|file| (file.dev(), file.ino()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3247,9 +3255,12 @@ mod tests {
             let folder = std::fs::metadata(copy.parent().unwrap()).unwrap();
             assert_eq!(folder.permissions().mode() & 0o077, 0);
         }
+        #[cfg(unix)]
+        let identity = file_identity(&copy);
         assert!(document.show_text_edits(Vec::new()).unwrap());
         assert_eq!(found(&document, "Hello"), hellos);
-        assert!(!copy.exists());
+        #[cfg(unix)]
+        assert!(identity.is_some() && file_identity(&copy) != identity);
     }
 
     #[test]

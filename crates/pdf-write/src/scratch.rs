@@ -130,6 +130,14 @@ impl Drop for Replacement {
     }
 }
 
+/// Which file a path leads to. One in memory has the number of an open file for a
+/// name, which another test may get as soon as it is closed.
+#[cfg(all(test, unix))]
+fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|file| (file.dev(), file.ino()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,8 +152,11 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert!(!std::fs::read_link(scratch.path()).unwrap().exists());
         let path = scratch.path().to_path_buf();
+        #[cfg(unix)]
+        let identity = file_identity(&path);
         let mut file = scratch.into_file().unwrap();
-        assert!(!path.exists());
+        #[cfg(unix)]
+        assert!(identity.is_some() && file_identity(&path) != identity);
         let mut left = String::new();
         file.read_to_string(&mut left).unwrap();
         assert_eq!(left, "second");
