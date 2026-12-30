@@ -185,9 +185,8 @@ update-desktop-database ~/.local/share/applications 2>/dev/null || true
 ## Contributing
 
 OpenPdfReader is GPL v3 — read it, run it, change it, share it. Issues and
-merge requests are welcome. Before submitting code, please make
-`cargo clippy --workspace --all-targets -- -D warnings` and
-`cargo test --workspace` pass. The architecture, conventions and roadmap are
+pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says how to work
+and how to write the commits. The architecture, conventions and roadmap are
 documented in [CLAUDE.md](CLAUDE.md).
 
 ---

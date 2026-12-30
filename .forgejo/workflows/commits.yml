@@ -1,0 +1,31 @@
+# Checks the messages of the new commits with the same script as the local hook,
+# since a hook only runs where somebody turned it on. See CONTRIBUTING.md.
+# Like ci.yml, it waits for a registered Forgejo Runner (docs/CI.md).
+name: Commits
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  messages:
+    name: Commit messages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://github.com/actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the format
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          commits=$(git rev-list --no-merges --reverse "$BASE..$HEAD")
+          failed=0
+          for commit in $commits; do
+            git log -1 --format=%B "$commit" > "$RUNNER_TEMP/message"
+            .githooks/commit-msg "$RUNNER_TEMP/message" || failed=1
+          done
+          exit "$failed"

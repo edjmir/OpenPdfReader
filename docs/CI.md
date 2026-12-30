@@ -3,7 +3,7 @@
 `.forgejo/workflows/ci.yml` builds, lints and tests the project on every push
 to `main` and on every pull request. Forgejo does not run it by itself: a
 **runner** — a small program on some machine — picks the jobs up and runs them
-in containers. This is how to set one up. Commands are for Linux.
+in containers. `commits.yml`, beside it, checks the commit messages. This is how to set one up. Commands are for Linux.
 
 ## What you need
 
@@ -109,8 +109,7 @@ sudo systemctl status forgejo-runner
 
 - **Site administration → Actions → Runners** should list `edjmir-runner` as
   *Idle*.
-- Push any commit to `main` (or `git commit --allow-empty -m "Test CI" && git
-  push`). The repository's **Actions** tab shows the run.
+- Open a pull request (see [CONTRIBUTING.md](../CONTRIBUTING.md)). The repository's **Actions** tab shows the run.
 - The first run compiles everything from scratch and takes a while; later runs
   reuse the cache and are much faster.
 

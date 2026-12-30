@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Checks that a commit message follows CONTRIBUTING.md:
+#
+#   type(PDF #N): Description that starts with a capital letter
+#
+# git runs it with the file that holds the message. To turn it on in a clone:
+#   git config core.hooksPath .githooks
+# Forgejo Actions runs this same file on every commit (commits.yml).
+export LC_ALL=C.UTF-8
+
+# A merge keeps the message that git gives it.
+if git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+    exit 0
+fi
+
+# Like git: without what lies below the scissors, comments and first empty lines.
+message=$(sed -e '/^# -* >8 -*$/,$d' -e '/^#/d' "$1" | sed -e '/[^[:space:]]/,$!d')
+subject=${message%%$'\n'*}
+rest=${message#"$subject"}
+second=${rest#$'\n'}
+second=${second%%$'\n'*}
+
+problems=()
+types='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
+if ! [[ $subject =~ ^($types)\(PDF\ \#[1-9][0-9]*\):\ [[:upper:]] ]]; then
+    problems+=("it must be like: fix(PDF #12): Keep spaces when replacing text"
+        "types: ${types//|/, }")
+fi
+if ((${#subject} > 72)); then
+    problems+=("the first line has ${#subject} characters, and 72 is the maximum")
+fi
+if [[ $subject =~ [.[:space:]]$ ]]; then
+    problems+=("the first line must not end with a period or a space")
+fi
+if [[ -n $second ]]; then
+    problems+=("the second line must be empty")
+fi
+
+if ((${#problems[@]})); then
+    {
+        echo "Commit message refused: $subject"
+        printf '  - %s\n' "${problems[@]}"
+        echo "See CONTRIBUTING.md."
+    } >&2
+    exit 1
+fi

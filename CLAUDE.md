@@ -92,9 +92,10 @@ OpenPdfReader/
 ├── Cargo.toml                 ← Workspace root
 ├── Cargo.lock
 ├── LICENSE                    ← GPL-3.0 text
-├── README.md / CHANGELOG.md
+├── README.md / CHANGELOG.md / CONTRIBUTING.md
+├── .githooks/commit-msg       ← Format of the commit messages
 ├── .cargo/config.toml         ← bindgen clang workaround (see system deps)
-├── .forgejo/workflows/ci.yml  ← Forgejo Actions CI
+├── .forgejo/workflows/        ← Forgejo Actions: ci.yml, commits.yml (messages)
 ├── assets/
 │   └── icons/                 ← App icon; `lucide/` = interface icons (ISC, licence beside them)
 ├── docs/redesign/             ← Specification of Phase 17
@@ -999,8 +1000,8 @@ fit scales derive from the *current* page, so mixed-size documents shift
 slightly when the anchor page changes.
 Git: `main` is pushed to a self-hosted **Forgejo** remote
 (`ssh://git@edjmir.com/edjmir/OpenPdfReader.git` — **always the ssh URL**, the
-user's standing preference); the user commits/pushes their own work between
-sessions. **Release history (2026-11-15):** the repository was *restarted with
+user's standing preference); changes go in by pull request (see "How we
+work"). **Release history (2026-11-15):** the repository was *restarted with
 one clean commit* before going public, because the early history contained a
 third-party paper that cannot be redistributed. The complete development
 history lives in the **private** repo `…/OpenPdfReaderPrivate` (never make it
@@ -2809,10 +2810,19 @@ macOS/Windows CI jobs before *claiming* either. (`v0.1.0` itself is done.)
 ---
 
 ## How we work (workflow)
-- **One active branch at a time** (rule of the user, 2026-12-29): short, merged into `main`
-  and deleted, here and in `origin`, when it is done and before the next one starts.
-  Merging needs all the tests, clippy and the release build to pass, and the user's
-  approval. Delete with `git branch -d`, never by force; keep the tags.
+- **Rules shared with the other contributors** (decision of the user, 2026-12-30; they
+  replace "one active branch at a time" and merging straight into `main`).
+  `CONTRIBUTING.md` has them whole:
+  - Every piece of work starts with an issue, and has a short branch of its own:
+    `fix/12-espacios-al-editar`.
+  - Commits: `type(PDF #N): Description`, checked by `.githooks/commit-msg` and
+    `commits.yml`.
+  - Changes reach `main` only through a pull request reviewed by the other person, with a
+    merge commit. All the tests, clippy and the release build pass before. The branch is
+    deleted on merging, never by force; the tags stay.
+  - **The history of `main` is not rewritten again.** It was once, on 2026-12-30, only the
+    messages, to link each commit to its issue: hashes written down before then no longer
+    exist.
 - **One task per session.** Each Claude Code session tackles exactly one module or feature.
 - **This file is the source of truth.** After each session, update "Current phase"
   and check off completed items. Claude has no memory between sessions — this file
