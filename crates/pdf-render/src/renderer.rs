@@ -178,3 +178,39 @@ pub fn rasterize_into<B: AsMut<[u8]> + 'static>(
 
     Ok((width as u32, height as u32, buffer))
 }
+
+/// A PDF with the pages of `document` as pictures.
+pub fn as_pictures(document: &poppler::Document, dpi: f64) -> Result<Vec<u8>, PdfError> {
+    let failed = |error: cairo::Error| PdfError::Open(error.to_string());
+    let surface = cairo::PdfSurface::for_stream(1.0, 1.0, Vec::new()).map_err(failed)?;
+    let context = cairo::Context::new(&surface).map_err(failed)?;
+    for number in 0..document.n_pages() {
+        let index = usize::try_from(number).unwrap_or_default();
+        let page = document.page(number).ok_or(PdfError::PageOutOfBounds(index))?;
+        let render_error = |error: cairo::Error| PdfError::Render { index, reason: error.to_string() };
+        let (width, height) = page.size();
+        let scale = dpi / 72.0;
+        let size = |points: f64| (points * scale).ceil().max(1.0) as i32;
+        let picture = cairo::ImageSurface::create(cairo::Format::Rgb24, size(width), size(height)).map_err(render_error)?;
+        {
+            let context = cairo::Context::new(&picture).map_err(render_error)?;
+            context.set_source_rgb(1.0, 1.0, 1.0);
+            context.paint().map_err(render_error)?;
+            context.scale(scale, scale);
+            page.render_for_printing(&context);
+        }
+        surface.set_size(width, height).map_err(render_error)?;
+        context.save().map_err(render_error)?;
+        context.scale(1.0 / scale, 1.0 / scale);
+        context.set_source_surface(&picture, 0.0, 0.0).map_err(render_error)?;
+        context.paint().map_err(render_error)?;
+        context.restore().map_err(render_error)?;
+        context.show_page().map_err(render_error)?;
+    }
+    drop(context);
+    let stream = surface.finish_output_stream().map_err(|error| PdfError::Open(error.to_string()))?;
+    stream
+        .downcast::<Vec<u8>>()
+        .map(|bytes| *bytes)
+        .map_err(|_| PdfError::Open("the pictures were lost".to_owned()))
+}

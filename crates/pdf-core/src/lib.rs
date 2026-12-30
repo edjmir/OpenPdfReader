@@ -632,8 +632,42 @@ pub struct PageText {
     pub words: Vec<OcrWord>,
 }
 
+/// What a document allows. The permission to take its text for accessibility is
+/// not here on purpose: nothing may keep a document from a screen reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Allowed {
+    pub print: bool,
+    /// Printing as it is, and not only as pictures of low resolution.
+    pub print_sharp: bool,
+    /// Copying text and pictures.
+    pub copy: bool,
+    /// Changing what the pages have.
+    pub change: bool,
+    /// Rotating, moving and deleting pages.
+    pub pages: bool,
+    /// Adding annotations and changing them.
+    pub comment: bool,
+    pub fill_forms: bool,
+}
+
+impl Allowed {
+    pub const EVERYTHING: Self = Self {
+        print: true,
+        print_sharp: true,
+        copy: true,
+        change: true,
+        pages: true,
+        comment: true,
+        fill_forms: true,
+    };
+}
+
 /// Read/render access to an open PDF document (the Poppler-backed read path).
 pub trait PdfDocument {
+    /// What the document allows whoever opened it like this. Everything, for the
+    /// one that is not protected, or was opened with its permissions password.
+    fn allowed(&self) -> Allowed;
+
     /// Total number of pages (at least 1 for any valid document).
     fn page_count(&self) -> usize;
 
