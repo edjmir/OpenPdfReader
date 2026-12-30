@@ -75,7 +75,8 @@ def with_entry(dictionary: bytes, key: bytes, value: bytes) -> bytes:
     return dictionary[:-2] + key + b" [ " + value + b" ] >>"
 
 
-def sign(pdf: bytes, name: str, start: int = -1, end: int = 3650, gap: bytes = b"") -> bytes:
+def sign(pdf: bytes, name: str, start: int = -1, end: int = 3650, gap: bytes = b"",
+         identity: tuple[str, str] | None = None) -> bytes:
     size = max(int(n) for n in re.findall(rb"/Size (\d+)", pdf))
     root = int(re.findall(rb"/Root (\d+)", pdf)[-1])
     catalog = shown(pdf, str(root))
@@ -105,7 +106,7 @@ def sign(pdf: bytes, name: str, start: int = -1, end: int = 3650, gap: bytes = b
     closing = opening + ROOM + 2 + len(gap)
     out = out.replace(ranges, b"[%010d %010d %010d %010d]" % (0, opening, closing, len(out) - closing))
     with tempfile.TemporaryDirectory() as folder:
-        key, cert = certificate(folder, name, start, end)
+        key, cert = identity or certificate(folder, name, start, end)
         blob = run("openssl", "cms", "-sign", "-binary", "-outform", "DER", "-md", "sha256",
                    "-signer", cert, "-inkey", key, data=out[:opening] + out[closing:])
     digits = blob.hex().encode()
