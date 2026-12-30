@@ -74,7 +74,7 @@ fn layer_text_is_searchable_and_the_scan_still_shows() {
 }
 
 #[test]
-fn latin1_text_survives_and_unmappable_glyphs_drop_quietly() {
+fn latin1_text_and_specials_survive() {
     let target = temp_target("encoding");
     let _ = std::fs::remove_file(&target);
 
@@ -83,7 +83,6 @@ fn latin1_text_survives_and_unmappable_glyphs_drop_quietly() {
         words: vec![
             // Spanish diacritics are Latin-1: they must round-trip.
             word("añejo", 20.0, 20.0, 40.0, 10.0),
-            // € is beyond Latin-1 → dropped; the digits stay findable.
             word("€100", 20.0, 50.0, 40.0, 10.0),
             // Literal-string specials must be escaped, not corrupting.
             word("a(b)c", 20.0, 70.0, 40.0, 10.0),
@@ -137,4 +136,37 @@ fn out_of_bounds_layer_page_fails_and_leaves_no_target() {
         Err(pdf_write::WriteError::PageOutOfBounds(9))
     ));
     assert!(!target.exists());
+}
+
+#[test]
+fn every_alphabet_is_found_selected_and_nothing_is_drawn() {
+    let target = temp_target("alphabets");
+    let words = ["Ελληνικά", "русский", "€100", "naïveté—œuvre", "漢字かな", "한국어", "हिन्दी", "𝒳y", "עברית", "العربية"];
+    let mut placed: Vec<OcrWord> =
+        words.iter().zip(0..).map(|(text, row)| word(text, 20.0, 5.0 + 9.0 * f64::from(row), 60.0, 8.0)).collect();
+    // More characters than one font holds.
+    let many: Vec<char> = (0x4E00..0x4E00 + 600).filter_map(char::from_u32).collect();
+    for (row, part) in many.chunks(60).enumerate() {
+        placed.push(word(&part.iter().collect::<String>(), 100.0, 5.0 + 9.0 * row as f64, 95.0, 8.0));
+    }
+    let layer = PageText { page: 0, words: placed.clone() };
+    save_with_edits(&corpus("scan.pdf"), &target, &layer_edits(vec![layer])).unwrap();
+
+    let document = PopplerDocument::open(&target).unwrap();
+    for word in &placed {
+        let hits = document.find_text(0, &word.text).unwrap();
+        assert_eq!(hits.len(), 1, "{}", word.text);
+        assert!((hits[0].x - word.rect.x).abs() < 2.0 && (hits[0].width - word.rect.width).abs() < 4.0, "{hits:?}");
+        let middle = word.rect.y + word.rect.height / 2.0;
+        assert!(hits[0].y < middle && middle < hits[0].y + hits[0].height, "{word:?} {hits:?}");
+        let (text, _) = document
+            .select_text(0, (word.rect.x + 0.5, middle), (word.rect.x + word.rect.width - 0.2, middle))
+            .unwrap();
+        // Poppler wraps what is read from right to left in direction marks.
+        assert_eq!(text.trim().trim_matches(['\u{202b}', '\u{202c}']), word.text);
+    }
+    let plain = PopplerDocument::open(&corpus("scan.pdf")).unwrap();
+    let pixels = |document: &PopplerDocument| document.render_page(0, 2.0, Rotation::R0).unwrap().pixels;
+    assert!(pixels(&document) == pixels(&plain));
+    std::fs::remove_file(target).unwrap();
 }

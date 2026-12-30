@@ -30,7 +30,7 @@ use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use pdf_core::{ImageEdit, ImageId, PageRect, PdfImage};
 
 use crate::annotations::page_box_top_left;
-use crate::WriteError;
+use crate::{Change, WriteError};
 
 /// How deep `Do` chains are followed (page → Form XObject → nested …).
 const MAX_XOBJECT_DEPTH: usize = 4;
@@ -297,10 +297,14 @@ pub(crate) fn replace_images(
             document.get_object(id).and_then(Object::as_stream),
             Ok(stream) if matches!(stream.dict.get(b"Subtype"), Ok(Object::Name(kind)) if kind == b"Image")
         ) {
-            continue; // not an image object: quiet no-op
+            return Err(not_included(&edit.replacement));
         }
         let aspect = frames.get(&id).copied().unwrap_or(1.0);
-        let (stream, smask) = encode_replacement(&edit.replacement, aspect)?;
+        let (stream, smask) = encode_replacement(&edit.replacement, aspect)
+            .map_err(|error| {
+                eprintln!("{error}");
+                not_included(&edit.replacement)
+            })?;
         // The soft mask is a separate object; the image points at it.
         let mut stream = stream;
         match smask {
@@ -315,6 +319,10 @@ pub(crate) fn replace_images(
         document.set_object(id, stream);
     }
     Ok(())
+}
+
+fn not_included(replacement: &Path) -> WriteError {
+    WriteError::NotIncluded(Change::Image(replacement.to_path_buf()))
 }
 
 /// Width ÷ height of the frame each image object is drawn into, taken from

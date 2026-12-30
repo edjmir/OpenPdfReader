@@ -5,6 +5,7 @@
 //! box, turned by the page's `/Rotate`); [`PageFrame`] maps them into PDF
 //! space (bottom-left origin of the unrotated crop/media box).
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
@@ -15,7 +16,7 @@ use pdf_core::{
 
 use crate::rich_text::{look_from_style, runs_from_rich_text};
 use crate::rotation::inherited_rotation;
-use crate::WriteError;
+use crate::{Change, WriteError};
 
 /// Annotation flag bit 3: print the annotation along with the page.
 pub(crate) const FLAG_PRINT: i64 = 4;
@@ -31,12 +32,10 @@ pub(crate) fn add_markups(document: &mut Document, markups: &[Markup]) -> Result
             .get(markup.page)
             .ok_or(WriteError::PageOutOfBounds(markup.page))?;
         let mut annotation = build_annotation(document, page_id, markup)?;
-        if markup.kind == MarkupKind::Highlight {
-            let appearance = document.add_object(highlight_appearance(&annotation, markup.color));
-            let mut states = Dictionary::new();
-            states.set("N", Object::Reference(appearance));
-            annotation.set("AP", Object::Dictionary(states));
-        }
+        let appearance = document.add_object(markup_appearance(&annotation, markup.kind, markup.color));
+        let mut states = Dictionary::new();
+        states.set("N", Object::Reference(appearance));
+        annotation.set("AP", Object::Dictionary(states));
         let annotation_id = document.add_object(annotation);
         attach_to_page(document, page_id, annotation_id)?;
     }
@@ -208,18 +207,24 @@ fn free_text_content(
 /// `/Helv 12 Tf 0.898 0.224 0.208 rg`: the operand before `Tf`, and the
 /// operands of the last `rg` (RGB) or `g` (gray).
 fn parse_default_appearance(bytes: &[u8]) -> (f64, Rgb) {
+    let (size, color) = declared_size_and_color(bytes);
+    (size.unwrap_or(DEFAULT_FREE_TEXT_SIZE), color)
+}
+
+/// The same, with no size when it says none or 0, "auto".
+pub(crate) fn declared_size_and_color(bytes: &[u8]) -> (Option<f64>, Rgb) {
     let text = String::from_utf8_lossy(bytes);
     let tokens: Vec<&str> = text.split_ascii_whitespace().collect();
     let number = |index: usize| tokens.get(index).and_then(|token| token.parse::<f64>().ok());
     let channel = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
 
-    let mut size = DEFAULT_FREE_TEXT_SIZE;
+    let mut size = None;
     let mut color = Rgb::new(0, 0, 0);
     for (index, token) in tokens.iter().enumerate() {
         match *token {
             "Tf" if index >= 1 => {
                 if let Some(value) = number(index - 1).filter(|value| *value > 0.0) {
-                    size = value;
+                    size = Some(value);
                 }
             }
             "rg" if index >= 3 => {
@@ -242,13 +247,19 @@ fn parse_default_appearance(bytes: &[u8]) -> (f64, Rgb) {
 
 /// Removes the listed annotations from `document` (in memory): each one's
 /// reference leaves its page's `/Annots` — together with any pop-up that
-/// belongs to it — and the objects are dropped. Unknown ids are ignored.
+/// belongs to it — and the objects are dropped. One that is not there fails:
+/// it would stay in the file without a word.
 pub(crate) fn delete_annotations(document: &mut Document, ids: &[AnnotationId]) -> Result<(), WriteError> {
     if ids.is_empty() {
         return Ok(());
     }
     let doomed: Vec<ObjectId> = ids.iter().map(|id| (id.number, id.generation)).collect();
     let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
+    let listed: HashSet<ObjectId> =
+        pages.iter().flat_map(|&page_id| annotation_refs(document, page_id)).collect();
+    if doomed.iter().any(|id| !listed.contains(id)) {
+        return Err(WriteError::NotIncluded(Change::DeletedAnnotation));
+    }
     for page_id in pages {
         let refs = annotation_refs(document, page_id);
         let removed: Vec<ObjectId> = refs
@@ -385,31 +396,61 @@ fn build_annotation(
     Ok(annotation)
 }
 
-/// How a highlight looks: its quadrilaterals filled with its colour, which
-/// multiplies with the page, so that the text under it stays as dark as it
-/// is. Without this, each viewer would choose a look of its own.
-fn highlight_appearance(annotation: &Dictionary, color: Rgb) -> Stream {
+/// How thick an underline or a strike-through is, as a part of the height of
+/// the line, and at least, in points.
+const LINE_THICKNESS: f32 = 0.07;
+const LEAST_THICKNESS: f32 = 0.75;
+
+/// How a markup looks. Without this each reader would choose a look of its
+/// own, and what prints through the system would not have it at all.
+///
+/// A highlight fills its quadrilaterals with its colour, which multiplies with
+/// the page, so that the text under it stays as dark as it is. The two lines
+/// fill a strip of them.
+fn markup_appearance(annotation: &Dictionary, kind: MarkupKind, color: Rgb) -> Stream {
     let [red, green, blue] = color.components();
-    let mut content = format!("/Multiply gs {red} {green} {blue} rg");
+    let mut content = format!("{red} {green} {blue} rg");
+    let mut resources = Dictionary::new();
+    if kind == MarkupKind::Highlight {
+        content.insert_str(0, "/Multiply gs ");
+        let state = dictionary! { "Type" => "ExtGState", "BM" => "Multiply" };
+        resources.set("ExtGState", dictionary! { "Multiply" => state });
+    }
     let corners: Vec<f32> = annotation
         .get(b"QuadPoints")
         .and_then(Object::as_array)
         .map(|numbers| numbers.iter().filter_map(|number| number.as_float().ok()).collect())
         .unwrap_or_default();
     for quad in corners.chunks_exact(8) {
-        // Around the text: top left, top right, bottom right, bottom left.
-        for (corner, operator) in [(0, "m"), (2, "l"), (6, "l"), (4, "l")] {
-            content.push_str(&format!(" {} {} {operator}", quad[corner], quad[corner + 1]));
+        // As they were written: top left, top right, bottom left, bottom right.
+        let height = (quad[0] - quad[4]).hypot(quad[1] - quad[5]).max(f32::EPSILON);
+        let thickness = ((height * LINE_THICKNESS).max(LEAST_THICKNESS) / height).min(1.0);
+        // The part that is painted, from the bottom (0) to the top (1).
+        let (low, high) = match kind {
+            MarkupKind::Highlight => (0.0, 1.0),
+            MarkupKind::Underline => (0.0, thickness),
+            MarkupKind::StrikeOut => (0.5 - thickness / 2.0, 0.5 + thickness / 2.0),
+        };
+        let at = |side: usize, part: f32| {
+            let (top, bottom) = (side * 2, side * 2 + 4);
+            (
+                quad[bottom] + (quad[top] - quad[bottom]) * part,
+                quad[bottom + 1] + (quad[top + 1] - quad[bottom + 1]) * part,
+            )
+        };
+        for ((x, y), operator) in
+            [(at(0, high), "m"), (at(1, high), "l"), (at(1, low), "l"), (at(0, low), "l")]
+        {
+            content.push_str(&format!(" {x} {y} {operator}"));
         }
         content.push_str(" h");
     }
     content.push_str(" f");
 
-    let state = dictionary! { "Type" => "ExtGState", "BM" => "Multiply" };
     let mut form = dictionary! {
         "Type" => "XObject",
         "Subtype" => "Form",
-        "Resources" => dictionary! { "ExtGState" => dictionary! { "Multiply" => state } },
+        "Resources" => resources,
     };
     // Same space as the page: the box is the annotation's own.
     if let Ok(rect) = annotation.get(b"Rect") {

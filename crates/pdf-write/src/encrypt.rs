@@ -95,6 +95,56 @@ pub fn save_encrypted(
     result
 }
 
+/// Makes annotations and filled fields part of the pages of the file at
+/// `path`, those meant to be printed; the others go away.
+///
+/// For a copy on its way to the printer. The printing filters of the system
+/// would do it themselves, and some versions leave part of it out (seen with
+/// libcupsfilters 2.2.1).
+pub fn flatten_for_printing(path: &Path) -> Result<(), WriteError> {
+    if !draws_annotations(path)? {
+        return Ok(());
+    }
+    let flat = temp_path(path);
+    let arguments = [
+        "--generate-appearances".to_owned(),
+        "--flatten-annotations=print".to_owned(),
+        path.to_string_lossy().into_owned(),
+        flat.to_string_lossy().into_owned(),
+    ];
+    let done = run_qpdf(&arguments)
+        .map_err(|error| match error {
+            WriteError::Encrypt(why) => WriteError::Malformed(why),
+            other => other,
+        })
+        .and_then(|()| std::fs::rename(&flat, path).map_err(|error| WriteError::Save(error.to_string())));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&flat);
+    }
+    done
+}
+
+/// Whether some page has an annotation, or a field, that a printer would draw:
+/// links and pop-ups are not. Without any there is nothing to flatten.
+fn draws_annotations(path: &Path) -> Result<bool, WriteError> {
+    let document = lopdf::Document::load(path).map_err(|error| WriteError::Load(error.to_string()))?;
+    let drawn = |object: &lopdf::Object| {
+        let subtype = crate::forms::deref(&document, object)
+            .and_then(|annotation| annotation.as_dict().ok())
+            .and_then(|annotation| annotation.get(b"Subtype").ok())
+            .and_then(|subtype| subtype.as_name().ok());
+        !matches!(subtype, Some(b"Link" | b"Popup"))
+    };
+    Ok(document.get_pages().into_values().any(|page| {
+        document
+            .get_dictionary(page)
+            .ok()
+            .and_then(|page| page.get(b"Annots").ok())
+            .and_then(|annotations| crate::forms::deref_array(&document, annotations))
+            .is_some_and(|annotations| annotations.iter().any(drawn))
+    }))
+}
+
 /// A sibling of `target` for the plain (pre-encryption) intermediate. Kept
 /// distinct from [`temp_path`], which names the encrypted temp.
 fn staging_path(target: &Path) -> PathBuf {
@@ -237,7 +287,7 @@ fn build_encrypt_args(input: &Path, output: &Path, encryption: &Encryption) -> V
 }
 
 /// Runs `qpdf @-`, feeding the arguments (one per line) through stdin so
-/// passwords never appear in the process list. Fails on a non-zero exit.
+/// passwords never appear in the process list. Fails if qpdf does.
 fn run_qpdf(arg_lines: &[String]) -> Result<(), WriteError> {
     let mut child = Command::new("qpdf")
         .arg("@-") // read the arguments (below) from stdin
@@ -245,7 +295,10 @@ fn run_qpdf(arg_lines: &[String]) -> Result<(), WriteError> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| WriteError::Encrypt(spawn_message(&error)))?;
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => WriteError::NoQpdf,
+            _ => WriteError::Encrypt(format!("could not run qpdf: {error}")),
+        })?;
 
     // Feed the arguments through stdin, then close it so qpdf sees EOF.
     let mut stdin = child
@@ -260,21 +313,13 @@ fn run_qpdf(arg_lines: &[String]) -> Result<(), WriteError> {
     let output = child
         .wait_with_output()
         .map_err(|error| WriteError::Encrypt(error.to_string()))?;
-    if !output.status.success() {
+    // 3: done, with warnings about flaws of the document.
+    if !output.status.success() && output.status.code() != Some(3) {
         return Err(WriteError::Encrypt(qpdf_error(&String::from_utf8_lossy(
             &output.stderr,
         ))));
     }
     Ok(())
-}
-
-/// A friendlier message when the qpdf binary is missing.
-fn spawn_message(error: &std::io::Error) -> String {
-    if error.kind() == std::io::ErrorKind::NotFound {
-        "qpdf is not installed or not on PATH (needed for encryption)".to_owned()
-    } else {
-        format!("could not run qpdf: {error}")
-    }
 }
 
 /// Trims qpdf's stderr to a single user-facing line.

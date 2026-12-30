@@ -13,7 +13,7 @@ use pdf_core::{
     Rotation,
 };
 use pdf_render::PopplerDocument;
-use pdf_write::{list_annotations, save_with_edits, Edits};
+use pdf_write::{list_annotations, save_with_edits, Change, Edits, WriteError};
 
 fn corpus(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -200,12 +200,15 @@ fn deleting_removes_only_the_named_annotation_from_the_file() {
     assert!(red > 20);
 
     // Deleting the last one drops /Annots altogether; an id that names
-    // nothing is ignored; and a delete combines with new annotations.
+    // nothing fails; and a delete combines with new annotations.
     let emptied = temp_target("delete-all");
     let _ = std::fs::remove_file(&emptied);
     let ghost = pdf_core::AnnotationId { number: 9999, generation: 0 };
     let again = Markup { page: 0, rects: vec![TEXT_RECT], kind: MarkupKind::StrikeOut, color: RED };
-    save_with_edits(&target, &emptied, &Edits { deleted_annotations: vec![left[0].id, ghost], ..Edits::default() }).unwrap();
+    let result = save_with_edits(&target, &emptied, &Edits { deleted_annotations: vec![left[0].id, ghost], ..Edits::default() });
+    assert!(matches!(result, Err(WriteError::NotIncluded(Change::DeletedAnnotation))));
+    assert!(!emptied.exists());
+    save_with_edits(&target, &emptied, &Edits { deleted_annotations: vec![left[0].id], ..Edits::default() }).unwrap();
     assert!(list_annotations(&emptied, None).unwrap().is_empty());
     let written = Document::load(&emptied).unwrap();
     assert!(written.get_dictionary(written.get_pages()[&1]).unwrap().get(b"Annots").is_err());

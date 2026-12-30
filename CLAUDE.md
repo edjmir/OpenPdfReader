@@ -107,7 +107,7 @@ OpenPdfReader/
 │   ├── pdf-render/            ← Poppler-backed reading/rendering
 │   │   └── src/{lib.rs, document.rs, renderer.rs, memory.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
 │   ├── pdf-write/             ← lopdf/qpdf-backed manipulation
-│   │   └── src/{lib.rs, annotations.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, signatures.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
+│   │   └── src/{lib.rs, annotations.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, signatures.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, field_look.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
 │   ├── pdf-ocr/               ← Tesseract-backed recognition (leptess)
 │   │   └── src/lib.rs
 │   └── app/                   ← The Slint application
@@ -149,6 +149,7 @@ OpenPdfReader/
 │           ├── render_worker.rs ← Background page rendering (own Poppler document, own thread)
 │           ├── background.rs ← Writing files off the UI thread
 │           ├── multiply.rs   ← Highlights multiplied into the page picture
+│           ├── outputs.rs     ← What every copy, print and export is made from
 │           ├── print.rs       ← System print dialog (XDG portal) + spooling
 │           ├── accessibility_tests.rs ← Names, states, Tab and F6 order, single keys
 │           └── error.rs       ← Unified error types (thiserror)
@@ -2611,9 +2612,45 @@ in `pdf-render/signatures.rs`.
 right or bottom edge as seen.
 *Menu*: `letters` of a `MenuRow` are its single keys, shown after the shortcut.
 *Protect*: `LabeledField` keeps its name above. The permissions password is the
-owner's (`asked_encryption`, checked with qpdf). **Known gap: the protected copy
-leaves out filled forms, replaced text and replaced images that are not saved yet.**
+owner's (`asked_encryption`, checked with qpdf).
 *The page does not jump* is now a test, at the start, middle and end.
+
+**Complete copies** (2026-12-29, branch `corregir-copias-incompletas`; replaces what
+the snapshots above say about edits that are "quiet no-ops" and about
+`build_pending_edits`).
+*One source*: `outputs.rs::Output` is **the only place that lists the pending
+changes**; save, protect, extract, merge, print and export all start from it. Never
+build `pdf_write::Edits` anywhere else in the app. Export draws a page of a temporary
+copy, in a `PrivateFolder` (0700). Every output commits the box being typed first.
+Its tests make one change of each kind and check each output: extend them with every
+new kind of change.
+*Nothing is left out in silence*: the writer fails with `WriteError::NotIncluded(Change)`
+and leaves no file; `texts.rs::not_included` says which change and what to do.
+*Looks* (`field_look.rs`): filled fields, underlines and strike-throughs carry an `/AP`,
+because printing filters draw nothing else. `/NeedAppearances` is only left on for what
+could not be drawn. A field whose value did not change keeps its look.
+*Printing*: `flatten_for_printing` (qpdf) makes annotations part of the page, since
+libcupsfilters 2.2.1 loses some. qpdf's exit code 3 means done, with warnings.
+*Dates of signatures* are all in local time.
+*Leaving a document*: `leave_document` asks about unsaved changes, for closing and for
+opening another one; **every new way of opening a document must go through it**. What it
+is left for waits in `ViewCache.leaving` and `go_on` goes there once the file is written.
+Files can't be dropped on the window: Slint 1.17 takes no drops from other programs.
+Links to other PDFs are not followed. The system opens a new window for each file.
+*Signed documents*: any save writes the file anew and spoils its signatures, so
+`ask_save`, `ask_save_as` and "Protect" warn first (`SignedStep`) if one is still good.
+"Save As…" with nothing changed is a copy byte by byte (`copy_exactly`). A signature whose
+bytes are not in the file (`SignatureCoverage::Mismatch`) is said to be not valid.
+*OCR layer*: words beyond Latin-1 use Type 3 fonts that draw nothing (`BlankFonts`), so
+every alphabet is kept; right-to-left words are written backwards, as they are seen.
+*qpdf missing*: `WriteError::NoQpdf`; printing stops if there is something to flatten.
+*Leaving the program*: dropping `RenderWorker` waits for its thread, or Poppler could go
+away under it and crash. Nothing may keep the window's closures alive after it.
+*Known gaps*: merging and extracting from a signed document give no warning. Saving
+changes to a document opened with a password writes it without one, with no warning.
+After several documents of the same signer, two of them open at once (as while opening
+the next), NSS may say `SEC_ERROR_REUSED_ISSUER_AND_SERIAL`, and the certificate is shown
+as not checked. Never seen with one at a time: tests of signed files must do that.
 
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a

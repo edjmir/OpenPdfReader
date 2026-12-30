@@ -16,6 +16,7 @@ mod links;
 mod markup_settings;
 mod multiply;
 mod ocr_languages;
+mod outputs;
 mod print;
 mod recent;
 mod render_worker;

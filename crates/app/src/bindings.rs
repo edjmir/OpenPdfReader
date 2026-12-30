@@ -29,6 +29,7 @@ use crate::interface_settings::{LanguageChoice, InterfaceSettings, PageSize, Sid
 use crate::markup_settings::{color_name, palette, LINE_PALETTE, MARKUP_KINDS};
 use crate::signature_stamps;
 use crate::text_draft::{word_around, TextDraft};
+use crate::outputs::Output;
 use crate::print::{PrintOutcome, Printed};
 use crate::text_fonts::{TextFonts, BUILT_IN_FONT_NAME};
 use crate::text_looks::{cleaned, font_name, restyled, CommonLook, Lack, LookChange};
@@ -38,7 +39,7 @@ use crate::multiply::Ink;
 use crate::render_worker::{Picture, RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
 use crate::{
     AppWindow, MenuKeys, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PagePatch, PageSlot, RecentEntry,
-    SearchHighlight, SelectionRect, SignatureRow, StampRow, TextEditRect,
+    SearchHighlight, SelectionRect, SignatureRow, SignedStep, StampRow, TextEditRect,
     CopyKind, PaletteColor, ResizeHandle, StampProblem, Texts,
 };
 
@@ -447,6 +448,9 @@ struct ViewCache {
     // the render thread's) — the preview of pending deletions. Compared
     // with the app state's list to find what to hide or show next.
     hidden_annotations: HashSet<pdf_core::AnnotationId>,
+    /// What the question about the unsaved changes was asked for, until the
+    /// document is left or stays.
+    leaving: Option<Leaving>,
 }
 
 impl ViewCache {
@@ -461,6 +465,14 @@ type SharedViewCache = Rc<RefCell<ViewCache>>;
 
 /// Connects every `AppWindow` callback to its Rust handler.
 pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<std::path::PathBuf>) {
+    wire_all(window, state, initial_document);
+}
+
+fn wire_all(
+    window: &AppWindow,
+    state: SharedAppState,
+    initial_document: Option<std::path::PathBuf>,
+) -> SharedViewCache {
     let slots = Rc::new(VecModel::default());
     window.set_page_slots(ModelRc::from(slots.clone()));
     let thumbs = Rc::new(VecModel::default());
@@ -510,6 +522,7 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
         ocr_offered: HashSet::new(),
         preview_images: HashMap::new(),
         hidden_annotations: HashSet::new(),
+        leaving: None,
         grid_layout: GridLayout::default(),
         grid_rendered: HashSet::new(),
         grid,
@@ -541,8 +554,8 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     wire_thumbnails(window, state.clone(), cache.clone());
     wire_reorder(window, state.clone(), cache.clone());
     wire_page_edits(window, state.clone(), cache.clone());
-    wire_extract(window, state.clone());
-    wire_encrypt(window, state.clone());
+    wire_extract(window, state.clone(), cache.clone());
+    wire_encrypt(window, state.clone(), cache.clone());
     wire_signatures(window, state.clone());
     wire_signature_stamps(window, state.clone(), cache.clone());
     wire_forms(window, state.clone(), cache.clone());
@@ -569,8 +582,9 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     wire_text_boxes(window, state.clone(), cache.clone());
     wire_links(window, state.clone(), cache.clone());
     wire_close(window, state.clone(), cache.clone());
+    wire_signed_warning(window, state.clone(), cache.clone());
     wire_redo(window, state.clone(), cache.clone());
-    wire_export(window, state.clone());
+    wire_export(window, state.clone(), cache.clone());
     wire_presentation(window, state.clone(), cache.clone());
     wire_organizer(window, state.clone(), cache.clone());
     wire_spread(window, state.clone(), cache.clone());
@@ -587,6 +601,7 @@ pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<
     if let Some(path) = initial_document {
         open_document_at(window, &state, &cache, &path);
     }
+    cache
 }
 
 /// The next menu row after `from` (-1: none yet), going round, whose title
@@ -620,7 +635,7 @@ fn wire_recent_files(window: &AppWindow, state: SharedAppState, cache: SharedVie
         else {
             return;
         };
-        open_document_at(&window, &state_open, &cache, &path);
+        leave_document(&window, &state_open, &cache, Leaving::Open(path));
     });
 
     // Offered with the error when a recent file is no longer there.
@@ -654,8 +669,65 @@ fn wire_recent_files(window: &AppWindow, state: SharedAppState, cache: SharedVie
     });
 }
 
+/// What the open document is left for.
+#[derive(Clone, Debug, PartialEq)]
+enum Leaving {
+    Close,
+    /// For another document.
+    Open(std::path::PathBuf),
+}
+
+/// Leaves the open document, after asking what to do with changes that are
+/// not saved yet. **Every way of opening a document goes through here**,
+/// except for the copy that a save has just made.
+fn leave_document(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, leaving: Leaving) {
+    // A document chosen while this one is being written waits for that.
+    if !window.get_writing().is_empty() {
+        let (weak, state, cache) = (window.as_weak(), state.clone(), cache.clone());
+        Timer::single_shot(BATCH_OCR_POLL, move || {
+            if let Some(window) = weak.upgrade() {
+                leave_document(&window, &state, &cache, leaving);
+            }
+        });
+        return;
+    }
+    // What is being typed is a change too.
+    commit_text_box(window, state, cache);
+    if !state.borrow().has_unsaved_edits() {
+        leave_now(window, state, cache, leaving);
+        return;
+    }
+    window.set_close_next(match &leaving {
+        Leaving::Close => Default::default(),
+        Leaving::Open(path) => file_name_of(path).into(),
+    });
+    cache.borrow_mut().leaving = Some(leaving);
+    window.set_close_prompt(true);
+}
+
+fn leave_now(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, leaving: Leaving) {
+    match leaving {
+        Leaving::Close => {
+            let _ = window.hide();
+        }
+        // Until the other one is open, this one stays, with its changes.
+        Leaving::Open(path) => open_document_at(window, state, cache, &path),
+    }
+}
+
+/// Opens `path`, a copy or a new version of the open document, which may have
+/// its password.
+fn open_saved(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, path: &Path) {
+    let password = state.borrow().document().and_then(|document| document.password().map(str::to_owned));
+    if let Some(document) = password.and_then(|password| Document::open_with_password(path, &password).ok()) {
+        install_document(window, state, cache, document);
+        return;
+    }
+    open_document_at(window, state, cache, path);
+}
+
 /// Opens `path` and, on success, resets the whole view to its first page.
-/// Shared by the file dialog, the recent-files list, and future entry points.
+/// The changes of the open document are gone: see [`leave_document`].
 fn open_document_at(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, path: &Path) {
     match Document::open(path) {
         Ok(document) => install_document(window, state, cache, document),
@@ -2142,7 +2214,7 @@ fn wire_open_dialog(window: &AppWindow, state: SharedAppState, cache: SharedView
                 return; // dialog cancelled, or window already closed
             };
 
-            open_document_at(&window, &state, &cache, picked.path());
+            leave_document(&window, &state, &cache, Leaving::Open(picked.path().to_path_buf()));
         };
         // Detach: the task finishes on its own; nothing awaits its result.
         if let Err(error) = slint::spawn_local(dialog) {
@@ -4315,32 +4387,6 @@ fn rebuild_image_previews(window: &AppWindow, state: &SharedAppState, cache: &Sh
     window.set_image_previews(ModelRc::from(Rc::new(VecModel::from(previews))));
 }
 
-/// Snapshots the current pending edits as a [`pdf_write::Edits`] plus the
-/// source path. `None` when no document is open. Shared by Save, Save As
-/// and the close-time save.
-fn build_pending_edits(state_ref: &AppState) -> Option<(std::path::PathBuf, pdf_write::Edits)> {
-    let document = state_ref.document()?;
-    let edits = pdf_write::Edits {
-        markups: state_ref.pending_markups().to_vec(),
-                free_texts: state_ref.pending_free_texts().to_vec(),
-                stamps: state_ref.pending_stamps().to_vec(),
-                deleted_annotations: state_ref.pending_deleted_annotations().to_vec(),
-        rotations: state_ref.page_rotations_edit(),
-        page_order: if state_ref.pages_edited() {
-            state_ref.page_order().to_vec()
-        } else {
-            Vec::new()
-        },
-        merge_with: Vec::new(), // merging has its own flow
-        ocr_text: state_ref.pending_ocr_text().to_vec(),
-        source_password: document.password().map(str::to_owned),
-        form_values: state_ref.pending_form_values(),
-        text_edits: state_ref.pending_text_edits(),
-        image_edits: state_ref.image_edits().to_vec(),
-    };
-    Some((document.path().to_path_buf(), edits))
-}
-
 /// Runs `work`, which writes a document, off the UI thread. Meanwhile the
 /// window answers and shows `text`, but takes no changes: they would not be
 /// in the file. It does not close either, see [`leave_after_writing`].
@@ -4393,56 +4439,231 @@ fn stem_of(window: &AppWindow, path: &Path) -> slint::SharedString {
 
 /// A failure to write: `why`, and that there is no file.
 fn notify_nothing_written(window: &AppWindow, error: &AppError) {
-    window.notify_error(texts(window).invoke_nothing_written(reason(&texts(window), error)));
+    let why = reason(&texts(window), error);
+    window.notify_error(if left_out(error) {
+        texts(window).invoke_nothing_saved(why)
+    } else {
+        texts(window).invoke_nothing_written(why)
+    });
+}
+
+/// Whether nothing was written because it would have lacked a change, or for
+/// lack of qpdf. Then the
+/// name and the folder have nothing to do with it.
+fn left_out(error: &AppError) -> bool {
+    use pdf_write::WriteError;
+    matches!(error, AppError::Write(WriteError::NotIncluded(_) | WriteError::NoQpdf))
 }
 
 fn file_name_of(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
+/// Runs a task that takes its time, on this thread.
+fn spawn(task: impl std::future::Future<Output = ()> + 'static) {
+    if let Err(error) = slint::spawn_local(task) {
+        eprintln!("failed to spawn a task: {error}");
+    }
+}
+
+/// Goes where the document was being left for, now that its changes are in a
+/// file, and says whether it did. After a failure it stays.
+fn go_on(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, written: bool) -> bool {
+    let leaving = cache.borrow_mut().leaving.take();
+    if leave_after_writing(window, written, true) {
+        return true;
+    }
+    match leaving {
+        Some(leaving) if written => {
+            leave_now(window, state, cache, leaving);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Raises the warning that `step` will spoil the digital signatures. The
+/// question about the changes, if there is one, waits behind.
+fn warn_signed(window: &AppWindow, step: SignedStep) {
+    window.set_signed_step(step);
+}
+
+fn signatures_to_lose(state: &SharedAppState) -> bool {
+    state.borrow().document().is_some_and(Document::has_signatures_to_lose)
+}
+
 /// Writes the pending edits back onto the open file, then reopens it: the
 /// edits are now part of the file and the pending state resets, so that
 /// saving again never applies them twice.
-fn save_in_place(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
-    let (source, edits) = {
+async fn save_in_place(window: AppWindow, state: SharedAppState, cache: SharedViewCache) {
+    let output = {
         let state_ref = state.borrow();
-        if !state_ref.has_unsaved_edits() {
-            return;
-        }
-        let Some(snapshot) = build_pending_edits(&state_ref) else { return };
-        snapshot
+        Output::of(&state_ref).filter(|_| state_ref.has_unsaved_edits())
     };
-    let weak = window.as_weak();
-    let state = state.clone();
-    let cache = cache.clone();
-    let job = async move {
-        let Some(window) = weak.upgrade() else { return };
-        let target = source.clone();
-        let written = write_in_background(&window, texts(&window).invoke_saving(file_name_of(&source).into()), move || {
-            pdf_write::save_with_edits(&target, &target, &edits)
-        })
-        .await;
-        if leave_after_writing(&window, written.is_ok(), true) {
-            return;
-        }
-        match written {
-            Ok(()) => {
-                // The file has the pages as they are on screen now, so the
-                // view stays where it is.
-                let place = window.get_scroll_y();
-                open_document_at(&window, &state, &cache, &source);
-                window.set_scroll_y(place);
-                render_visible(&window, &state, &cache);
-                window.notify(texts(&window).invoke_saved(shown(&source)));
-            }
-            Err(error) => {
-                window.notify_error(texts(&window).invoke_not_saved(reason(&texts(&window), &error)));
-            }
-        }
+    let Some(output) = output else {
+        go_on(&window, &state, &cache, true);
+        return;
     };
-    if let Err(error) = slint::spawn_local(job) {
-        eprintln!("failed to spawn save task: {error}");
+    let source = output.source.clone();
+    let target = source.clone();
+    let text = texts(&window).invoke_saving(file_name_of(&source).into());
+    let written = write_in_background(&window, text, move || output.save(&target)).await;
+    if go_on(&window, &state, &cache, written.is_ok()) {
+        return;
     }
+    match written {
+        Ok(()) => {
+            // The file has the pages as they are on screen now, so the
+            // view stays where it is.
+            let place = window.get_scroll_y();
+            open_saved(&window, &state, &cache, &source);
+            window.set_scroll_y(place);
+            render_visible(&window, &state, &cache);
+            window.notify(texts(&window).invoke_saved(shown(&source)));
+        }
+        Err(error) if left_out(&error) => notify_nothing_written(&window, &error),
+        Err(error) => {
+            window.notify_error(texts(&window).invoke_not_saved(reason(&texts(&window), &error)));
+        }
+    }
+}
+
+/// The name offered for a copy, which says what it has that the document has
+/// not.
+fn copy_name(window: &AppWindow, state: &AppState, output: &Output) -> String {
+    let edits = &output.edits;
+    let kind = if !state.has_unsaved_edits() {
+        CopyKind::Copy
+    } else if !edits.form_values.is_empty() {
+        CopyKind::Filled
+    } else if !edits.ocr_text.is_empty() {
+        CopyKind::Searchable
+    } else if edits.markups.iter().all(|markup| markup.kind == pdf_core::MarkupKind::Highlight)
+        && !edits.markups.is_empty()
+    {
+        CopyKind::Highlighted
+    } else if !edits.markups.is_empty() {
+        CopyKind::Marked
+    } else if !edits.free_texts.is_empty() {
+        CopyKind::Annotated
+    } else if !edits.stamps.is_empty() {
+        CopyKind::Stamped
+    } else if !edits.rotations.is_empty() {
+        CopyKind::Rotated
+    } else if !edits.image_edits.is_empty() {
+        CopyKind::Images
+    } else if !edits.text_edits.is_empty()
+        || !edits.deleted_annotations.is_empty()
+        || state.pages_deleted()
+    {
+        CopyKind::Edited
+    } else {
+        CopyKind::Reordered
+    };
+    format!("{}.pdf", texts(window).invoke_copy_name(kind, stem_of(window, &output.source)))
+}
+
+/// "Save As…": asks where, and writes a copy there. Not saving leaves the
+/// document as it was.
+async fn save_as(window: AppWindow, state: SharedAppState, cache: SharedViewCache) {
+    let suggested = {
+        let state_ref = state.borrow();
+        Output::of(&state_ref).map(|output| (copy_name(&window, &state_ref, &output), output.source))
+    };
+    let Some((suggested, source)) = suggested else { return };
+    let words = texts(&window);
+    let mut picker = rfd::AsyncFileDialog::new()
+        .set_title(match cache.borrow().leaving {
+            Some(_) => words.invoke_save_closing_title(),
+            None => words.invoke_save_copy_title(),
+        })
+        .add_filter(words.invoke_pdf_files(), &["pdf"])
+        .set_file_name(&suggested);
+    if let Some(directory) = source.parent() {
+        picker = picker.set_directory(directory);
+    }
+    let picked = picker.save_file().await;
+    // Another document may have been opened meanwhile.
+    let same = state.borrow().document().is_some_and(|document| document.path() == source);
+    match picked {
+        Some(picked) if same => save_copy(window, state, cache, picked.path().to_path_buf()).await,
+        _ => cache.borrow_mut().leaving = None,
+    }
+}
+
+/// Writes the document as it is on screen now to `target`, and goes on
+/// reading there.
+async fn save_copy(window: AppWindow, state: SharedAppState, cache: SharedViewCache, target: std::path::PathBuf) {
+    commit_text_box(&window, &state, &cache);
+    let Some(output) = Output::of(&state.borrow()) else { return };
+    let signed = state.borrow().has_unsaved_edits() && signatures_to_lose(&state);
+    let text = texts(&window).invoke_saving(file_name_of(&target).into());
+    let copy = target.clone();
+    let written = write_in_background(&window, text, move || {
+        // The signed original is to stay as it is.
+        if signed { output.save_apart(&copy) } else { output.save_copy(&copy) }
+    })
+    .await;
+    if go_on(&window, &state, &cache, written.is_ok()) {
+        return;
+    }
+    match written {
+        Ok(()) => {
+            // Both edits show natively there, and the pending state resets.
+            open_saved(&window, &state, &cache, &target);
+            window.notify(texts(&window).invoke_saved(shown(&target)));
+        }
+        Err(error) => notify_nothing_written(&window, &error),
+    }
+}
+
+/// "Save", from anywhere: warns first if it would spoil a signature.
+fn ask_save(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    if state.borrow().has_unsaved_edits() && signatures_to_lose(state) {
+        warn_signed(window, SignedStep::Save);
+    } else {
+        spawn(save_in_place(window.clone_strong(), state.clone(), cache.clone()));
+    }
+}
+
+/// "Save As…", from anywhere.
+fn ask_save_as(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    if state.borrow().has_unsaved_edits() && signatures_to_lose(state) {
+        warn_signed(window, SignedStep::SaveAs);
+    } else {
+        spawn(save_as(window.clone_strong(), state.clone(), cache.clone()));
+    }
+}
+
+/// The answers to the warning about the digital signatures.
+fn wire_signed_warning(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
+    let weak = window.as_weak();
+    let (state_copy, cache_copy) = (state.clone(), cache.clone());
+    window.on_signed_copy(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let step = window.get_signed_step();
+        window.set_signed_step(SignedStep::None);
+        match step {
+            SignedStep::None => {}
+            SignedStep::Save | SignedStep::SaveAs => {
+                spawn(save_as(window, state_copy.clone(), cache_copy.clone()));
+            }
+            SignedStep::Protect => show_protection(&window),
+        }
+    });
+    let weak = window.as_weak();
+    let cache_replace = cache.clone();
+    window.on_signed_replace(move || {
+        let Some(window) = weak.upgrade() else { return };
+        window.set_signed_step(SignedStep::None);
+        spawn(save_in_place(window, state.clone(), cache_replace.clone()));
+    });
+    let weak = window.as_weak();
+    window.on_signed_cancel(move || {
+        let Some(window) = weak.upgrade() else { return };
+        window.set_signed_step(SignedStep::None);
+        cache.borrow_mut().leaving = None;
+    });
 }
 
 fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
@@ -4454,7 +4675,7 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         let Some(window) = weak.upgrade() else { return };
         // A box still being typed is part of what is being saved.
         commit_text_box(&window, &state_save, &cache_save);
-        save_in_place(&window, &state_save, &cache_save);
+        ask_save(&window, &state_save, &cache_save);
     });
 
     // The markup tool's settings: its kind, and a palette swatch for the
@@ -4520,86 +4741,29 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
     window.on_save_as_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         commit_text_box(&window, &state, &cache);
-        // Snapshot synchronously: no state borrows may live across await.
-        let (source, edits, suggested) = {
-            let state_ref = state.borrow();
-            // Always available: with no edits this saves a plain copy.
-            let Some((source, edits)) = build_pending_edits(&state_ref) else {
-                return;
-            };
-            let stem = stem_of(&window, &source);
-            let kind = if !state_ref.has_unsaved_edits() {
-                CopyKind::Copy
-            } else if !edits.form_values.is_empty() {
-                CopyKind::Filled
-            } else if !edits.ocr_text.is_empty() {
-                CopyKind::Searchable
-            } else if edits.markups.iter().all(|markup| markup.kind == pdf_core::MarkupKind::Highlight)
-                && !edits.markups.is_empty()
-            {
-                CopyKind::Highlighted
-            } else if !edits.markups.is_empty() {
-                CopyKind::Marked
-            } else if !edits.free_texts.is_empty() {
-                CopyKind::Annotated
-            } else if !edits.stamps.is_empty() {
-                CopyKind::Stamped
-            } else if !edits.rotations.is_empty() {
-                CopyKind::Rotated
-            } else if !edits.image_edits.is_empty() {
-                CopyKind::Images
-            } else if !edits.text_edits.is_empty()
-                || !edits.deleted_annotations.is_empty()
-                || state_ref.pages_deleted()
-            {
-                CopyKind::Edited
-            } else {
-                CopyKind::Reordered
-            };
-            (source, edits, format!("{}.pdf", texts(&window).invoke_copy_name(kind, stem)))
-        };
-
-        let weak = window.as_weak();
-        let state = state.clone();
-        let cache = cache.clone();
-        let dialog = async move {
-            let Some(window) = weak.upgrade() else { return };
-            let words = texts(&window);
-            let mut picker = rfd::AsyncFileDialog::new()
-                .set_title(words.invoke_save_copy_title())
-                .add_filter(words.invoke_pdf_files(), &["pdf"])
-                .set_file_name(&suggested);
-            if let Some(directory) = source.parent() {
-                picker = picker.set_directory(directory);
-            }
-            let picked = picker.save_file().await;
-            let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
-                return; // dialog cancelled, or window already closed
-            };
-
-            let target = picked.path().to_path_buf();
-            let text = texts(&window).invoke_saving(file_name_of(&target).into());
-            let written = write_in_background(&window, text, move || {
-                pdf_write::save_with_edits(&source, &target, &edits)
-            })
-            .await;
-            if leave_after_writing(&window, written.is_ok(), true) {
-                return;
-            }
-            match written {
-                Ok(()) => {
-                    // Continue reading in the saved copy: both edits show
-                    // natively there, and the pending state resets.
-                    open_document_at(&window, &state, &cache, picked.path());
-                    window.notify(texts(&window).invoke_saved(shown(picked.path())));
-                }
-                Err(error) => notify_nothing_written(&window, &error),
-            }
-        };
-        if let Err(error) = slint::spawn_local(dialog) {
-            eprintln!("failed to spawn save dialog task: {error}");
-        }
+        ask_save_as(&window, &state, &cache);
     });
+}
+
+/// Writes the image drawn at `rect` of `page`, or the one that replaces it.
+fn save_image(
+    document: &Document,
+    page: usize,
+    rect: pdf_core::PageRect,
+    replacement: Option<&Path>,
+    target: &Path,
+    format: export::ExportFormat,
+) -> Result<(), AppError> {
+    let picture = match replacement {
+        Some(path) => {
+            let pixels = image::open(path)
+                .map_err(|error| AppError::Picture { path: path.to_path_buf(), reason: error.to_string() })?
+                .to_rgba8();
+            pdf_core::RenderedPage { width: pixels.width(), height: pixels.height(), pixels: pixels.into_raw() }
+        }
+        None => document.extract_image(page, rect)?,
+    };
+    export::export_page(picture, target, format)
 }
 
 /// Wires the "Replace image…" flow: the picked picture is confirmed in a
@@ -4608,30 +4772,40 @@ fn wire_highlights(window: &AppWindow, state: SharedAppState, cache: SharedViewC
 /// stages the swap.
 fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
     // "Save image…": the picked picture, as stored in the file — its own
-    // pixels, not the size it happens to be drawn at — to a PNG or JPEG.
-    // (A replacement staged for it is not what gets saved: that file is
-    // already on disk.)
+    // pixels, not the size it happens to be drawn at — to a PNG or JPEG. If
+    // it was replaced, the one that is seen now.
     let weak = window.as_weak();
     let state_save = state.clone();
     window.on_image_save_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         // Snapshot synchronously: no state borrows may live across await.
-        let (page, rect, directory, suggested) = {
+        let (page, rect, replacement, directory, suggested) = {
             let state_ref = state_save.borrow();
             let (Some(document), Some(image)) = (state_ref.document(), state_ref.selected_image())
             else {
                 return;
             };
             let stem = stem_of(&window, document.path());
+            // What is seen: the image that replaces it, if there is one.
+            let replacement = state_ref
+                .image_edits()
+                .iter()
+                .find(|edit| edit.id == image.id)
+                .map(|edit| edit.replacement.clone());
+            let (width, height) = replacement
+                .as_ref()
+                .and_then(|path| image::image_dimensions(path).ok())
+                .unwrap_or((image.width, image.height));
             // Numbered as the page indicator shows it.
             let shown = state_ref.order_position(image.page).unwrap_or(image.page) + 1;
             (
                 image.page,
                 image.rect,
+                replacement,
                 document.path().parent().map(Path::to_path_buf),
                 format!(
                     "{}.png",
-                    texts(&window).invoke_image_name(stem, shown as i32, image.width as i32, image.height as i32)
+                    texts(&window).invoke_image_name(stem, shown as i32, width as i32, height as i32)
                 ),
             )
         };
@@ -4658,9 +4832,7 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
             let result = {
                 let state_ref = state.borrow();
                 let Some(document) = state_ref.document() else { return };
-                document.extract_image(page, rect).and_then(|picture| {
-                    export::export_page(picture, &target, format)
-                })
+                save_image(document, page, rect, replacement.as_deref(), &target, format)
             };
             match result {
                 Ok(()) => window.notify(texts(&window).invoke_image_saved(shown(&target))),
@@ -4896,16 +5068,13 @@ fn wire_print(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
         // Snapshot synchronously: no state borrow may live across an await.
         let request = {
             let state_ref = state.borrow();
-            let Some((source, edits)) = build_pending_edits(&state_ref) else {
-                return;
-            };
+            let Some(output) = Output::of(&state_ref) else { return };
             crate::print::PrintRequest {
                 title: texts(&window).invoke_printing_title(
                     state_ref.document().map(Document::file_name).unwrap_or_default().into(),
                 )
                 .into(),
-                source,
-                edits,
+                output,
                 page_order: state_ref.page_order().to_vec(),
                 current_position: state_ref.current_page(),
                 selected_positions: state_ref.organizer_selection().iter().copied().collect(),
@@ -4949,9 +5118,13 @@ fn wire_print(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
 /// otherwise closes right away.
 fn wire_close(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
     let weak = window.as_weak();
-    let state_req = state.clone();
+    // Weak: the platform may keep this closure longer than the window, and with
+    // it the document and its thread.
+    let (state_req, cache_req) = (Rc::downgrade(&state), Rc::downgrade(&cache));
     window.window().on_close_requested(move || {
-        let Some(window) = weak.upgrade() else {
+        let (Some(window), Some(state), Some(cache)) =
+            (weak.upgrade(), state_req.upgrade(), cache_req.upgrade())
+        else {
             return slint::CloseRequestResponse::HideWindow;
         };
         // Half a document is worse than a window that takes its time.
@@ -4959,124 +5132,74 @@ fn wire_close(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
             window.set_close_after_writing(true);
             return slint::CloseRequestResponse::KeepWindowShown;
         }
-        if !state_req.borrow().has_unsaved_edits() {
-            return slint::CloseRequestResponse::HideWindow;
-        }
-        window.set_close_prompt(true);
+        // It hides the window itself when there is nothing to ask.
+        leave_document(&window, &state, &cache, Leaving::Close);
         slint::CloseRequestResponse::KeepWindowShown
     });
 
-    // File ▸ Quit (Ctrl+Q): exactly what the window's close button does —
-    // prompt when there are unsaved edits, leave otherwise.
+    // File ▸ Quit (Ctrl+Q): exactly what the window's close button does.
     let weak = window.as_weak();
-    let state_quit = state.clone();
+    let (state_quit, cache_quit) = (state.clone(), cache.clone());
     window.on_quit_requested(move || {
         let Some(window) = weak.upgrade() else { return };
-        if state_quit.borrow().has_unsaved_edits() {
-            window.set_close_prompt(true);
-        } else {
-            let _ = window.hide();
-        }
+        leave_document(&window, &state_quit, &cache_quit, Leaving::Close);
     });
 
-    // Cancel: dismiss the prompt, keep the window open.
+    // Cancel: the document stays, with its changes.
     let weak = window.as_weak();
+    let cache_cancel = cache.clone();
     window.on_close_cancel(move || {
         if let Some(window) = weak.upgrade() {
             window.set_close_prompt(false);
+            cache_cancel.borrow_mut().leaving = None;
         }
     });
 
-    // Discard: close without saving.
     let weak = window.as_weak();
+    let (state_discard, cache_discard) = (state.clone(), cache.clone());
     window.on_close_discard(move || {
-        if let Some(window) = weak.upgrade() {
-            window.set_close_prompt(false);
-            let _ = window.hide();
+        let Some(window) = weak.upgrade() else { return };
+        window.set_close_prompt(false);
+        let leaving = cache_discard.borrow_mut().leaving.take();
+        if let Some(leaving) = leaving {
+            leave_now(&window, &state_discard, &cache_discard, leaving);
         }
     });
 
-    // Save: write in place, then close. On failure, stay open (no data loss).
+    // Save and Save As…: the document is left once it is written, and stays if
+    // that fails or is cancelled.
     let weak = window.as_weak();
-    let state_save = state.clone();
+    let (state_save, cache_save) = (state.clone(), cache.clone());
     window.on_close_save(move || {
         let Some(window) = weak.upgrade() else { return };
         window.set_close_prompt(false);
-        if !state_save.borrow().has_unsaved_edits() {
-            let _ = window.hide();
-            return;
-        }
-        window.set_close_after_writing(true);
-        save_in_place(&window, &state_save, &cache);
+        ask_save(&window, &state_save, &cache_save);
     });
-
-    // Save As…: pick a path, write there, then close (cancel of the file
-    // dialog just leaves the window open).
     let weak = window.as_weak();
     window.on_close_save_as(move || {
         let Some(window) = weak.upgrade() else { return };
         window.set_close_prompt(false);
-        let (source, edits) = {
-            let state_ref = state.borrow();
-            let Some(pair) = build_pending_edits(&state_ref) else { return };
-            pair
-        };
-        let suggested = source
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("{}.pdf", texts(&window).invoke_untitled()));
-
-        let weak = window.as_weak();
-        let dialog = async move {
-            let Some(window) = weak.upgrade() else { return };
-            let words = texts(&window);
-            let mut picker = rfd::AsyncFileDialog::new()
-                .set_title(words.invoke_save_closing_title())
-                .add_filter(words.invoke_pdf_files(), &["pdf"])
-                .set_file_name(&suggested);
-            if let Some(directory) = source.parent() {
-                picker = picker.set_directory(directory);
-            }
-            let picked = picker.save_file().await;
-            let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
-                return; // dialog cancelled, or window already closed
-            };
-            let target = picked.path().to_path_buf();
-            let text = texts(&window).invoke_saving(file_name_of(&target).into());
-            window.set_close_after_writing(true);
-            let written = write_in_background(&window, text, move || {
-                pdf_write::save_with_edits(&source, &target, &edits)
-            })
-            .await;
-            leave_after_writing(&window, written.is_ok(), true);
-            if let Err(error) = written {
-                notify_nothing_written(&window, &error);
-            }
-        };
-        if let Err(error) = slint::spawn_local(dialog) {
-            eprintln!("failed to spawn close save-as task: {error}");
-        }
+        ask_save_as(&window, &state, &cache);
     });
 }
 
-fn wire_extract(window: &AppWindow, state: SharedAppState) {
-    // Toolbar "Extract…": save the current page alone as a new PDF. The
-    // open document and every pending edit stay untouched — extraction is
+fn wire_extract(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
+    // Toolbar "Extract…": save the current page alone, as it is on screen,
+    // as a new PDF. The open document and its pending edits stay untouched — extraction is
     // a side product, so the extracted copy is not opened.
     let weak = window.as_weak();
     window.on_extract_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        commit_text_box(&window, &state, &cache);
         // Snapshot synchronously: no state borrows may live across await.
-        let (label, original, source, password, suggested) = {
+        let (label, output, suggested) = {
             let state_ref = state.borrow();
-            let Some(document) = state_ref.document() else { return };
-            let stem = stem_of(&window, document.path());
+            let Some(output) = Output::of(&state_ref) else { return };
+            let stem = stem_of(&window, &output.source);
             let position = state_ref.current_page();
             (
                 position + 1,
-                state_ref.original_page(position),
-                document.path().to_path_buf(),
-                document.password().map(str::to_owned),
+                output.only(vec![state_ref.original_page(position)]),
                 format!("{}.pdf", texts(&window).invoke_page_name(stem, position as i32 + 1)),
             )
         };
@@ -5089,7 +5212,7 @@ fn wire_extract(window: &AppWindow, state: SharedAppState) {
                 .set_title(words.invoke_extract_title(1))
                 .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
-            if let Some(directory) = source.parent() {
+            if let Some(directory) = output.source.parent() {
                 picker = picker.set_directory(directory);
             }
             let picked = picker.save_file().await;
@@ -5097,16 +5220,10 @@ fn wire_extract(window: &AppWindow, state: SharedAppState) {
                 return; // dialog cancelled, or window already closed
             };
 
-            // A one-page keep-list is an extraction (see pdf-write).
-            let edits = pdf_write::Edits {
-                page_order: vec![original],
-                source_password: password,
-                ..pdf_write::Edits::default()
-            };
             let target = picked.path().to_path_buf();
             let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = write_in_background(&window, text, move || {
-                pdf_write::save_with_edits(&source, &target, &edits)
+                output.save_apart(&target)
             })
             .await;
             leave_after_writing(&window, written.is_ok(), false);
@@ -5157,7 +5274,21 @@ fn asked_encryption(window: &AppWindow) -> Result<pdf_write::Encryption, slint::
     Ok(pdf_write::Encryption { user_password: open, owner_password: owner, permissions })
 }
 
-fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
+fn show_protection(window: &AppWindow) {
+    // Fresh, all-allowed each time the modal opens.
+    window.set_encrypt_error("".into());
+    window.set_encrypt_open_password("".into());
+    window.set_encrypt_open_confirm("".into());
+    window.set_encrypt_owner_password("".into());
+    window.set_encrypt_owner_confirm("".into());
+    window.set_encrypt_allow_print(true);
+    window.set_encrypt_allow_copy(true);
+    window.set_encrypt_allow_modify(true);
+    window.set_encrypt_allow_annotate(true);
+    window.set_encrypt_prompt(true);
+}
+
+fn wire_encrypt(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
     // Toolbar "Protect…": choose an open password and/or permission
     // restrictions (modal), then save an AES-256 protected copy with the
     // pending edits baked in. The copy is not opened — it would only prompt
@@ -5166,20 +5297,15 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
     let state_open = state.clone();
     window.on_encrypt_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        commit_text_box(&window, &state_open, &cache);
         if state_open.borrow().document().is_none() {
             return;
         }
-        // Fresh, all-allowed each time the modal opens.
-        window.set_encrypt_error("".into());
-        window.set_encrypt_open_password("".into());
-        window.set_encrypt_open_confirm("".into());
-        window.set_encrypt_owner_password("".into());
-        window.set_encrypt_owner_confirm("".into());
-        window.set_encrypt_allow_print(true);
-        window.set_encrypt_allow_copy(true);
-        window.set_encrypt_allow_modify(true);
-        window.set_encrypt_allow_annotate(true);
-        window.set_encrypt_prompt(true);
+        if signatures_to_lose(&state_open) {
+            warn_signed(&window, SignedStep::Protect);
+        } else {
+            show_protection(&window);
+        }
     });
 
     let weak = window.as_weak();
@@ -5205,33 +5331,10 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
 
         // Snapshot the source and pending edits synchronously (no borrow
         // may live across the dialog await). Edits mirror "Save As…".
-        let (source, edits, suggested) = {
-            let state_ref = state.borrow();
-            let Some(document) = state_ref.document() else { return };
-            let edits = pdf_write::Edits {
-                markups: state_ref.pending_markups().to_vec(),
-                free_texts: state_ref.pending_free_texts().to_vec(),
-                stamps: state_ref.pending_stamps().to_vec(),
-                deleted_annotations: state_ref.pending_deleted_annotations().to_vec(),
-                rotations: state_ref.page_rotations_edit(),
-                page_order: if state_ref.pages_edited() {
-                    state_ref.page_order().to_vec()
-                } else {
-                    Vec::new()
-                },
-                merge_with: Vec::new(),
-                ocr_text: state_ref.pending_ocr_text().to_vec(),
-                source_password: document.password().map(str::to_owned),
-                form_values: Vec::new(),
-                text_edits: Vec::new(),
-                image_edits: Vec::new(),
-            };
-            let stem = stem_of(&window, document.path());
-            (
-                document.path().to_path_buf(),
-                edits,
-                format!("{}.pdf", texts(&window).invoke_copy_name(CopyKind::Protected, stem)),
-            )
+        let (output, suggested) = {
+            let Some(output) = Output::of(&state.borrow()) else { return };
+            let stem = stem_of(&window, &output.source);
+            (output, format!("{}.pdf", texts(&window).invoke_copy_name(CopyKind::Protected, stem)))
         };
 
         let weak = window.as_weak();
@@ -5242,7 +5345,7 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
                 .set_title(words.invoke_save_protected_title())
                 .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
-            if let Some(directory) = source.parent() {
+            if let Some(directory) = output.source.parent() {
                 picker = picker.set_directory(directory);
             }
             let picked = picker.save_file().await;
@@ -5252,7 +5355,7 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState) {
             let target = picked.path().to_path_buf();
             let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = write_in_background(&window, text, move || {
-                pdf_write::save_encrypted(&source, &target, &edits, &encryption)
+                output.save_protected(&target, &encryption)
             })
             .await;
             leave_after_writing(&window, written.is_ok(), false);
@@ -5525,34 +5628,12 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
     let weak = window.as_weak();
     window.on_merge_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        commit_text_box(&window, &state, &cache);
         // Snapshot synchronously: no state borrows may live across await.
-        let (source, mut edits, suggested) = {
-            let state_ref = state.borrow();
-            let Some(document) = state_ref.document() else { return };
-            let edits = pdf_write::Edits {
-                markups: state_ref.pending_markups().to_vec(),
-                free_texts: state_ref.pending_free_texts().to_vec(),
-                stamps: state_ref.pending_stamps().to_vec(),
-                deleted_annotations: state_ref.pending_deleted_annotations().to_vec(),
-                rotations: state_ref.page_rotations_edit(),
-                page_order: if state_ref.pages_edited() {
-                    state_ref.page_order().to_vec()
-                } else {
-                    Vec::new()
-                },
-                merge_with: Vec::new(), // filled from the picker below
-                ocr_text: state_ref.pending_ocr_text().to_vec(),
-                source_password: document.password().map(str::to_owned),
-                form_values: Vec::new(),
-                text_edits: state_ref.pending_text_edits(),
-                image_edits: state_ref.image_edits().to_vec(),
-            };
-            let stem = stem_of(&window, document.path());
-            (
-                document.path().to_path_buf(),
-                edits,
-                format!("{}.pdf", texts(&window).invoke_copy_name(CopyKind::Merged, stem)),
-            )
+        let (output, suggested) = {
+            let Some(output) = Output::of(&state.borrow()) else { return };
+            let stem = stem_of(&window, &output.source);
+            (output, format!("{}.pdf", texts(&window).invoke_copy_name(CopyKind::Merged, stem)))
         };
 
         let weak = window.as_weak();
@@ -5564,25 +5645,23 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
             let mut picker = rfd::AsyncFileDialog::new()
                 .set_title(words.invoke_merge_title())
                 .add_filter(words.invoke_pdf_files(), &["pdf"]);
-            if let Some(directory) = source.parent() {
+            if let Some(directory) = output.source.parent() {
                 picker = picker.set_directory(directory);
             }
             let Some(picked) = picker.pick_files().await else {
                 return; // dialog cancelled
             };
-            edits.merge_with = picked
-                .iter()
-                .map(|handle| handle.path().to_path_buf())
-                .collect();
-            if edits.merge_with.is_empty() {
+            let files: Vec<_> = picked.iter().map(|handle| handle.path().to_path_buf()).collect();
+            if files.is_empty() {
                 return;
             }
+            let count = files.len();
 
             let mut saver = rfd::AsyncFileDialog::new()
                 .set_title(words.invoke_save_merged_title())
                 .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
-            if let Some(directory) = source.parent() {
+            if let Some(directory) = output.source.parent() {
                 saver = saver.set_directory(directory);
             }
             let target = saver.save_file().await;
@@ -5590,11 +5669,10 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
                 return; // dialog cancelled, or window already closed
             };
 
-            let count = edits.merge_with.len();
             let merged = target.path().to_path_buf();
             let text = texts(&window).invoke_saving(file_name_of(&merged).into());
             let written = write_in_background(&window, text, move || {
-                pdf_write::save_with_edits(&source, &merged, &edits)
+                output.followed_by(files).save(&merged)
             })
             .await;
             if leave_after_writing(&window, written.is_ok(), true) {
@@ -5615,31 +5693,31 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
     });
 }
 
-fn wire_export(window: &AppWindow, state: SharedAppState) {
+fn wire_export(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
     // Toolbar "Export…" / Ctrl+E: save the current page as a PNG/JPEG
-    // image (rotation applied — what you see is what exports).
+    // image, as it is on screen, changes not saved yet included.
     let weak = window.as_weak();
     window.on_export_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        commit_text_box(&window, &state, &cache);
         // Snapshot synchronously: no state borrows may live across await.
         // The page is pinned at click time — "export *this* page". The
         // label uses the display position (what the page indicator shows);
         // the render needs the original index behind it.
-        let (label, original, directory, suggested) = {
+        let (label, original, output, suggested) = {
             let state_ref = state.borrow();
-            let Some(document) = state_ref.document() else { return };
-            let stem = stem_of(&window, document.path());
+            let Some(output) = Output::of(&state_ref) else { return };
+            let stem = stem_of(&window, &output.source);
             let position = state_ref.current_page();
             (
                 position + 1,
                 state_ref.original_page(position),
-                document.path().parent().map(Path::to_path_buf),
+                output,
                 format!("{}.png", texts(&window).invoke_page_name(stem, position as i32 + 1)),
             )
         };
 
         let weak = window.as_weak();
-        let state = state.clone();
         let dialog = async move {
             let Some(window) = weak.upgrade() else { return };
             let words = texts(&window);
@@ -5648,8 +5726,8 @@ fn wire_export(window: &AppWindow, state: SharedAppState) {
                 .add_filter(words.invoke_png_files(), &["png"])
                 .add_filter(words.invoke_jpeg_files(), &["jpg", "jpeg"])
                 .set_file_name(&suggested);
-            if let Some(directory) = directory {
-                picker = picker.set_directory(&directory);
+            if let Some(directory) = output.source.parent() {
+                picker = picker.set_directory(directory);
             }
             let picked = picker.save_file().await;
             let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
@@ -5657,15 +5735,13 @@ fn wire_export(window: &AppWindow, state: SharedAppState) {
             };
 
             let (target, format) = export::resolve_target(picked.path());
-            // Render + encode synchronously on the UI thread, like
-            // rendering (same known simplification).
-            let result = {
-                let state_ref = state.borrow();
-                let Some(document) = state_ref.document() else { return };
-                document
-                    .render_page(original, export::export_scale(), state_ref.page_rotation(original))
-                    .and_then(|rendered| export::export_page(rendered, &target, format))
-            };
+            let text = texts(&window).invoke_saving(file_name_of(&target).into());
+            let written = target.clone();
+            let result = write_in_background(&window, text, move || {
+                output.picture(original).and_then(|page| export::export_page(page, &written, format))
+            })
+            .await;
+            leave_after_writing(&window, result.is_ok(), false);
             match result {
                 Ok(()) => window.notify(texts(&window).invoke_page_exported(label as i32, shown(&target))),
                 Err(error @ AppError::Pdf(pdf_core::PdfError::OutOfMemory { .. })) => window.notify_error(
@@ -6208,6 +6284,7 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     });
 
     // The size of the pages in the grid.
+    let cache_extract = cache.clone();
     let weak = window.as_weak();
     let state_size = state.clone();
     window.on_grid_page_size_changed(move || {
@@ -6217,7 +6294,7 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     });
 
     // "Extract…": save the selected pages (display order) as a new PDF.
-    wire_organizer_extract(window, state);
+    wire_organizer_extract(window, state, cache_extract);
 }
 
 /// The keyboard in the grid: the arrows move over the pages, Space selects,
@@ -6314,14 +6391,15 @@ fn show_grid_cursor(window: &AppWindow, state: &SharedAppState, cache: &SharedVi
 /// Extraction of the organizer selection: the selected pages, in display
 /// order, written as a standalone PDF (the open document is untouched, so
 /// the copy is not opened — like the single-page "Extract…").
-fn wire_organizer_extract(window: &AppWindow, state: SharedAppState) {
+fn wire_organizer_extract(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
     let weak = window.as_weak();
     window.on_organizer_extract_requested(move || {
         let Some(window) = weak.upgrade() else { return };
+        commit_text_box(&window, &state, &cache);
         // Snapshot synchronously: no state borrows may live across await.
-        let (originals, count, source, password, suggested) = {
+        let (output, count, suggested) = {
             let state_ref = state.borrow();
-            let Some(document) = state_ref.document() else { return };
+            let Some(output) = Output::of(&state_ref) else { return };
             let selection = state_ref.organizer_selection();
             if selection.is_empty() {
                 return;
@@ -6331,13 +6409,11 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState) {
                 .iter()
                 .map(|&position| state_ref.original_page(position))
                 .collect();
-            let stem = stem_of(&window, document.path());
+            let stem = stem_of(&window, &output.source);
             let count = originals.len();
             (
-                originals,
+                output.only(originals),
                 count,
-                document.path().to_path_buf(),
-                document.password().map(str::to_owned),
                 format!("{}.pdf", texts(&window).invoke_pages_name(stem, count as i32)),
             )
         };
@@ -6350,7 +6426,7 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState) {
                 .set_title(words.invoke_extract_title(count as i32))
                 .add_filter(words.invoke_pdf_files(), &["pdf"])
                 .set_file_name(&suggested);
-            if let Some(directory) = source.parent() {
+            if let Some(directory) = output.source.parent() {
                 picker = picker.set_directory(directory);
             }
             let picked = picker.save_file().await;
@@ -6358,17 +6434,10 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState) {
                 return; // dialog cancelled, or window already closed
             };
 
-            // The keep-list is the selection, so pdf-write extracts exactly
-            // those pages in that order.
-            let edits = pdf_write::Edits {
-                page_order: originals,
-                source_password: password,
-                ..pdf_write::Edits::default()
-            };
             let target = picked.path().to_path_buf();
             let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = write_in_background(&window, text, move || {
-                pdf_write::save_with_edits(&source, &target, &edits)
+                output.save_apart(&target)
             })
             .await;
             leave_after_writing(&window, written.is_ok(), false);
@@ -7855,6 +7924,11 @@ mod tests {
 
     /// The whole interface with `document` of the corpus open.
     fn open_headless(document: &str) -> (AppWindow, SharedAppState) {
+        let (window, state, _) = open_with_cache(document);
+        (window, state)
+    }
+
+    fn open_with_cache(document: &str) -> (AppWindow, SharedAppState, SharedViewCache) {
         let adapter = slint::platform::software_renderer::MinimalSoftwareWindow::new(
             slint::platform::software_renderer::RepaintBufferType::NewBuffer,
         );
@@ -7877,8 +7951,8 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/corpus")
             .join(document);
-        wire(&window, state.clone(), Some(path));
-        (window, state)
+        let cache = wire_all(&window, state.clone(), Some(path));
+        (window, state, cache)
     }
 
     #[test]
@@ -8162,7 +8236,7 @@ mod tests {
                 let (window, _state) = open_headless(name);
                 window.get_signatures().iter().map(|row| (row.status.into(), row.kind)).collect()
             };
-            std::thread::spawn(read).join().unwrap()
+            with_signatures(read)
         };
         let untrusted = "Certificate not trusted.";
         let same = format!("{untrusted} The document has not changed since it was signed.");
@@ -8176,5 +8250,222 @@ mod tests {
         twice.sort();
         assert_eq!(twice, [(same, 1), (part, 1)]);
         assert_eq!(rows("signed_broken.pdf"), [("The document was changed after it was signed".into(), 2)]);
+    }
+
+    #[test]
+    fn a_closed_window_lets_go_of_its_document_and_its_thread() {
+        let (window, state, cache) = open_with_cache("text.pdf");
+        let (state_left, cache_left) = (Rc::downgrade(&state), Rc::downgrade(&cache));
+        drop((window, state, cache));
+        assert_eq!((state_left.strong_count(), cache_left.strong_count()), (0, 0));
+    }
+
+    /// Runs a test with signed documents. NSS takes only one user at a time,
+    /// and a window goes away, with its document, when its thread ends: that is
+    /// waited for.
+    fn with_signatures<T: Send + 'static>(test: impl FnOnce() -> T + Send + 'static) -> T {
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::thread::spawn(test).join().unwrap()
+    }
+
+    /// Runs a task that waits for work done in the background.
+    fn wait(task: impl std::future::Future<Output = ()>) {
+        struct Unpark(std::thread::Thread);
+        impl std::task::Wake for Unpark {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = std::sync::Arc::new(Unpark(std::thread::current())).into();
+        let mut task = std::pin::pin!(task);
+        while task.as_mut().poll(&mut std::task::Context::from_waker(&waker)).is_pending() {
+            std::thread::park_timeout(std::time::Duration::from_secs(1));
+        }
+    }
+
+    /// The window with a copy of a document of the corpus, in a folder of its
+    /// own that goes away with the first value.
+    fn open_copy(name: &str) -> (crate::outputs::PrivateFolder, std::path::PathBuf, AppWindow, SharedAppState, SharedViewCache) {
+        let (window, state, cache) = open_with_cache("text.pdf");
+        let folder = crate::outputs::PrivateFolder::new("bindings-test").unwrap();
+        let path = folder.file();
+        std::fs::copy(corpus_file(name), &path).unwrap();
+        open_document_at(&window, &state, &cache, &path);
+        (folder, path, window, state, cache)
+    }
+
+    fn corpus_file(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus").join(name)
+    }
+
+    fn open_path(state: &SharedAppState) -> std::path::PathBuf {
+        state.borrow().document().unwrap().path().to_path_buf()
+    }
+
+    #[test]
+    fn opening_another_document_asks_about_the_changes() {
+        let (_folder, path, window, state, cache) = open_copy("text.pdf");
+        let other = corpus_file("outline.pdf").canonicalize().unwrap();
+        let ask = || {
+            window.set_close_prompt(false);
+            leave_document(&window, &state, &cache, Leaving::Open(other.clone()));
+        };
+        let untouched = |why: &str| {
+            assert_eq!(open_path(&state), path, "{why}");
+            assert!(state.borrow().has_unsaved_edits(), "{why}");
+            assert!(cache.borrow().leaving.is_none(), "{why}");
+        };
+
+        // Nothing to lose, nothing to ask.
+        ask();
+        assert!(!window.get_close_prompt());
+        assert_eq!(open_path(&state), other);
+        open_document_at(&window, &state, &cache, &path);
+
+        state.borrow_mut().rotate_pages(&[0], true);
+        ask();
+        assert!(window.get_close_prompt());
+        assert_eq!(window.get_close_next(), "outline.pdf");
+        assert_eq!(open_path(&state), path);
+        cache.borrow_mut().leaving = None;
+        untouched("cancelled");
+
+        // It cannot be written: a folder has its name.
+        ask();
+        let before = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        wait(save_in_place(window.clone_strong(), state.clone(), cache.clone()));
+        untouched("not saved");
+        std::fs::write(&path, &before).unwrap();
+        ask();
+        wait(save_copy(window.clone_strong(), state.clone(), cache.clone(), path.join("no/copy.pdf")));
+        untouched("no copy");
+
+        // Discarded for one that does not open: there is nothing to discard for.
+        leave_now(&window, &state, &cache, Leaving::Open(path.with_file_name("gone.pdf")));
+        untouched("the other one is gone");
+
+        // Saved, and then the other one.
+        ask();
+        wait(save_in_place(window.clone_strong(), state.clone(), cache.clone()));
+        assert_eq!(open_path(&state), other);
+        assert_ne!(std::fs::read(&path).unwrap(), before);
+
+        // Saved somewhere else.
+        open_document_at(&window, &state, &cache, &path);
+        state.borrow_mut().rotate_pages(&[0], true);
+        let saved = std::fs::read(&path).unwrap();
+        let copy = path.with_file_name("other-copy.pdf");
+        ask();
+        wait(save_copy(window.clone_strong(), state.clone(), cache.clone(), copy.clone()));
+        assert_eq!(open_path(&state), other);
+        assert!(copy.exists() && std::fs::read(&path).unwrap() == saved);
+    }
+
+    #[test]
+    fn the_question_is_asked_from_the_recent_list_and_answered_with_its_buttons() {
+        let (window, state) = open_headless("text.pdf");
+        let click = || window.invoke_recent_file_clicked(0);
+        state.borrow_mut().rotate_pages(&[0], true);
+        click();
+        assert!(window.get_close_prompt());
+        window.invoke_close_cancel();
+        assert!(!window.get_close_prompt() && state.borrow().has_unsaved_edits());
+        click();
+        window.invoke_close_discard();
+        assert!(!window.get_close_prompt() && !state.borrow().has_unsaved_edits());
+    }
+
+    #[test]
+    fn what_would_spoil_a_signature_warns_first() {
+        with_signatures(what_would_spoil_a_signature_warns);
+    }
+
+    fn what_would_spoil_a_signature_warns() {
+        let (_folder, path, window, state, cache) = open_copy("signed.pdf");
+        let before = std::fs::read(&path).unwrap();
+        let statuses = |window: &AppWindow| -> Vec<String> {
+            window.get_signatures().iter().map(|row| row.status.into()).collect()
+        };
+        let valid = statuses(&window);
+        assert!(valid[0].contains("has not changed"), "{valid:?}");
+
+        // Not changed: the copy is the same file, and the signature holds.
+        let copy = path.with_file_name("same.pdf");
+        wait(save_copy(window.clone_strong(), state.clone(), cache.clone(), copy.clone()));
+        assert_eq!(std::fs::read(&copy).unwrap(), before);
+        assert_eq!((open_path(&state), statuses(&window)), (copy, valid));
+
+        open_document_at(&window, &state, &cache, &path);
+        state.borrow_mut().rotate_pages(&[0], true);
+        for (ask, step) in [(ask_save as fn(&AppWindow, &SharedAppState, &SharedViewCache), SignedStep::Save), (ask_save_as, SignedStep::SaveAs)] {
+            ask(&window, &state, &cache);
+            assert_eq!(window.get_signed_step(), step);
+            window.set_signed_step(SignedStep::None);
+        }
+        // A copy, but not over the signed original.
+        wait(save_copy(window.clone_strong(), state.clone(), cache.clone(), path.clone()));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(state.borrow().has_unsaved_edits());
+        let changed = path.with_file_name("changed.pdf");
+        wait(save_copy(window.clone_strong(), state.clone(), cache.clone(), changed.clone()));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(open_path(&state), changed);
+        assert_eq!(statuses(&window), ["The signature is not valid"]);
+
+        // Nothing left to lose.
+        state.borrow_mut().rotate_pages(&[0], true);
+        assert!(!signatures_to_lose(&state));
+    }
+
+    #[test]
+    fn protecting_a_signed_document_warns_first() {
+        with_signatures(protecting_a_signed_document_warns);
+    }
+
+    fn protecting_a_signed_document_warns() {
+        let (window, _state) = open_headless("signed.pdf");
+        window.invoke_encrypt_requested();
+        assert_eq!(window.get_signed_step(), SignedStep::Protect);
+        assert!(!window.get_encrypt_prompt());
+        window.invoke_signed_cancel();
+        assert!(window.get_signed_step() == SignedStep::None && !window.get_encrypt_prompt());
+        window.invoke_encrypt_requested();
+        window.invoke_signed_copy();
+        assert!(window.get_signed_step() == SignedStep::None && window.get_encrypt_prompt());
+    }
+
+    #[test]
+    fn a_plain_copy_of_a_protected_document_is_as_protected() {
+        let (_folder, path, window, state, cache) = open_copy("encrypted.pdf");
+        install_document(&window, &state, &cache, Document::open_with_password(&path, "secret").unwrap());
+        let copy = path.with_file_name("same.pdf");
+        wait(save_copy(window.clone_strong(), state.clone(), cache.clone(), copy.clone()));
+        assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&path).unwrap());
+        assert_eq!(open_path(&state), copy);
+    }
+
+    #[test]
+    fn the_image_saved_is_the_one_that_is_seen() {
+        let folder = crate::outputs::PrivateFolder::new("image-test").unwrap();
+        let document = Document::open(&corpus_file("images.pdf")).unwrap();
+        let picture = pdf_write::list_images(document.path(), None).unwrap().remove(0);
+        let new = folder.file().with_file_name("new.png");
+        // Half red, half see-through.
+        image::RgbaImage::from_fn(6, 4, |x, _| if x < 3 { image::Rgba([200, 0, 0, 255]) } else { image::Rgba([0, 0, 0, 0]) })
+            .save(&new)
+            .unwrap();
+        let save = |replacement: Option<&Path>, name: &str| {
+            let (target, format) = export::resolve_target(&folder.file().with_file_name(name));
+            save_image(&document, picture.page, picture.rect, replacement, &target, format).unwrap();
+            image::open(target).unwrap().to_rgba8()
+        };
+        let old = save(None, "old.png");
+        assert_eq!(old.dimensions(), (picture.width, picture.height));
+        assert!(save(Some(&new), "seen.png") == image::open(&new).unwrap().to_rgba8());
+        // On paper, which is white, where there is no transparency.
+        let jpeg = save(Some(&new), "seen.jpg");
+        assert!(jpeg.get_pixel(0, 1)[0] > 150 && jpeg.get_pixel(5, 1).0.iter().all(|&value| value > 200));
     }
 }

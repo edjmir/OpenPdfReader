@@ -21,7 +21,7 @@ use crate::text_face::{installed_fonts, InstalledFont, TextFace};
 use crate::rich_text::{rich_text, style_of};
 use crate::text_layer::escape_literal;
 use crate::text_layout::TextLayout;
-use crate::WriteError;
+use crate::{Change, WriteError};
 
 /// Space between the box's edge and its text, on every side, in points.
 pub const FREE_TEXT_PADDING: f64 = 2.0;
@@ -120,17 +120,30 @@ pub(crate) fn add_free_texts(document: &mut Document, boxes: &[FreeText]) -> Res
         let &page_id = pages
             .get(free_text.page)
             .ok_or(WriteError::PageOutOfBounds(free_text.page))?;
-        let annotation = build_annotation(document, page_id, &mut faces, free_text)?;
+        let annotation = build_annotation(document, page_id, &mut faces, free_text)
+            .map_err(|error| not_included(error, free_text))?;
         let annotation_id = document.add_object(annotation);
         attach_to_page(document, page_id, annotation_id)?;
     }
-    faces.embedded.finish(document)
+    faces.finish(document)
+}
+
+/// A box that cannot be drawn as it was typed is one the user can do something
+/// about.
+fn not_included(error: WriteError, free_text: &FreeText) -> WriteError {
+    match error {
+        WriteError::Malformed(reason) => {
+            eprintln!("{reason}");
+            WriteError::NotIncluded(Change::TextBox(free_text.text.clone()))
+        }
+        other => other,
+    }
 }
 
 /// The fonts one save writes its text boxes in: each resolved once, shared
 /// by every box that uses it and embedded with just the glyphs they draw.
 #[derive(Default)]
-struct BoxFonts {
+pub(crate) struct BoxFonts {
     /// `fc-list`'s answer, asked for by the first box that names a family.
     installed: Option<Vec<InstalledFont>>,
     faces: HashMap<(String, FontStyle), TextFace>,
@@ -139,6 +152,15 @@ struct BoxFonts {
 }
 
 impl BoxFonts {
+    pub(crate) fn installed(&mut self) -> &[InstalledFont] {
+        self.installed.get_or_insert_with(installed_fonts)
+    }
+
+    /// Writes the embedded fonts, once everything is drawn.
+    pub(crate) fn finish(self, document: &mut Document) -> Result<(), WriteError> {
+        self.embedded.finish(document)
+    }
+
     fn face(&mut self, family: Option<&str>, style: FontStyle) -> Result<TextFace, WriteError> {
         let Some(family) = family else {
             return Ok(TextFace::built_in(style));
@@ -148,8 +170,7 @@ impl BoxFonts {
             return Ok(face.clone());
         }
         let face = self
-            .installed
-            .get_or_insert_with(installed_fonts)
+            .installed()
             .iter()
             .find(|font| font.family == family)
             .and_then(|font| TextFace::load(font, style))
@@ -162,7 +183,7 @@ impl BoxFonts {
 
     /// The resource name and font object to draw `face` with, and `text` as
     /// a `Tj` operand.
-    fn encode(
+    pub(crate) fn encode(
         &mut self,
         document: &mut Document,
         face: &TextFace,
@@ -346,12 +367,12 @@ fn appearance_content(
     content
 }
 
-fn real(value: f64) -> Object {
+pub(crate) fn real(value: f64) -> Object {
     Object::Real(value as f32)
 }
 
 /// A number as written in a content stream: fixed-point, no exponent.
-fn number(value: f64) -> String {
+pub(crate) fn number(value: f64) -> String {
     let text = format!("{value:.3}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }

@@ -1865,6 +1865,34 @@ msgid "{} Nothing was saved: try another name or folder."
 msgstr "{} No se guardó nada: prueba con otro nombre u otra carpeta."
 
 #: ui/texts.slint
+msgid "That is the open document, and a copy can't replace it."
+msgstr "Ese es el documento abierto y una copia no puede reemplazarlo."
+
+#: ui/texts.slint
+msgid "Nothing was saved. {}"
+msgstr "No se guardó nada. {}"
+
+#: ui/texts.slint
+msgid "The change of “{}” to “{}” can't be included. Undo it with Ctrl+Z, or replace a shorter piece of text, and try again."
+msgstr "No se puede incluir el cambio de «{}» a «{}». Deshazlo con Ctrl+Z, o reemplaza un fragmento más corto, e inténtalo de nuevo."
+
+#: ui/texts.slint
+msgid "The new image “{}” can't be read. Put the file back where it was, or replace the image with another one, and try again."
+msgstr "No se puede leer la imagen nueva «{}». Devuelve el archivo a su lugar, o reemplaza la imagen por otra, e inténtalo de nuevo."
+
+#: ui/texts.slint
+msgid "The form field “{}” can't be filled in. Undo that change with Ctrl+Z and try again."
+msgstr "No se puede rellenar el campo «{}» del formulario. Deshaz ese cambio con Ctrl+Z e inténtalo de nuevo."
+
+#: ui/texts.slint
+msgid "The text box “{}” can't be drawn. Choose another font for it and try again."
+msgstr "No se puede dibujar el cuadro de texto «{}». Elige otra fuente para él e inténtalo de nuevo."
+
+#: ui/texts.slint
+msgid "An annotation can't be deleted. Undo that change with Ctrl+Z and try again."
+msgstr "No se puede eliminar una anotación. Deshaz ese cambio con Ctrl+Z e inténtalo de nuevo."
+
+#: ui/texts.slint
 msgid "Page {} was not exported. {}"
 msgstr "No se exportó la página {}. {}"
 
@@ -2477,8 +2505,8 @@ msgid "Unknown signer"
 msgstr "Firmante desconocido"
 
 #: ui/texts.slint
-msgid "Signed: {}"
-msgstr "Fecha de firma: {}"
+msgid "Signing date (by the signer's clock): {}"
+msgstr "Fecha de firma (según el reloj de quien firmó): {}"
 
 #: ui/texts.slint
 msgid "Issued by: {}"
@@ -2511,3 +2539,39 @@ msgstr "Imagen (I)"
 #: ui/tool_rail.slint
 msgid "Stamp (S)"
 msgstr "Sello (S)"
+
+#: ui/app.slint
+msgid "Save your changes before opening “{}”?"
+msgstr "¿Guardar los cambios antes de abrir «{}»?"
+
+#: ui/app.slint
+msgid "This document has digital signatures"
+msgstr "Este documento tiene firmas digitales"
+
+#: ui/app.slint
+msgid "Protecting it changes the file: its signatures will not be valid in the new one. The signed original stays as it is."
+msgstr "Protegerlo cambia el archivo: sus firmas no serán válidas en el nuevo. El original firmado se queda como está."
+
+#: ui/app.slint
+msgid "With your changes, its signatures will not be valid in the file you save. Save a copy to keep the signed original as it is."
+msgstr "Con tus cambios, sus firmas no serán válidas en el archivo que guardes. Guarda una copia para conservar intacto el original firmado."
+
+#: ui/app.slint
+msgid "With your changes, its signatures will not be valid in the new file. The signed original stays as it is."
+msgstr "Con tus cambios, sus firmas no serán válidas en el archivo nuevo. El original firmado se queda como está."
+
+#: ui/app.slint
+msgid "Replace the original"
+msgstr "Reemplazar el original"
+
+#: ui/app.slint
+msgid "Save a copy…"
+msgstr "Guardar una copia…"
+
+#: ui/app.slint
+msgid "Protect a copy…"
+msgstr "Proteger una copia…"
+
+#: ui/texts.slint
+msgid "The program “qpdf” is missing, and this can't be done without it. Install it and try again."
+msgstr "Falta el programa «qpdf» y sin él no se puede hacer esto. Instálalo e inténtalo de nuevo."

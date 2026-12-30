@@ -100,11 +100,14 @@ fn encode_to(mut page: RenderedPage, path: &Path, format: ExportFormat) -> Resul
             .write_image(&page.pixels, page.width, page.height, ExtendedColorType::Rgba8)
             .map_err(|error| error.to_string())?,
         ExportFormat::Jpeg => {
-            // JPEG carries no alpha; pages are opaque (white background is
-            // painted at render time), so dropping the channel is lossless.
+            // JPEG has no transparency: what shows through is the paper.
             let pixels = page.pixels.len() / 4;
             for pixel in 0..pixels {
-                page.pixels.copy_within(pixel * 4..pixel * 4 + 3, pixel * 3);
+                let alpha = u32::from(page.pixels[pixel * 4 + 3]);
+                for channel in 0..3 {
+                    let value = u32::from(page.pixels[pixel * 4 + channel]);
+                    page.pixels[pixel * 3 + channel] = ((value * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
+                }
             }
             page.pixels.truncate(pixels * 3);
             JpegEncoder::new_with_quality(&mut writer, JPEG_QUALITY)

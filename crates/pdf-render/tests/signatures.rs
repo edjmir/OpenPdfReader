@@ -1,7 +1,5 @@
 //! Signature reading. A document with no signature fields yields an empty
-//! list (the common case). Validating a real signed PDF is exercised by a
-//! corpus fixture when present (see tests/corpus/signed.pdf); the plain
-//! corpus files pin the no-signature path.
+//! list (the common case); tests/corpus/signed.pdf is a signed one.
 
 use std::path::{Path, PathBuf};
 
@@ -38,14 +36,8 @@ fn documents_without_signatures_report_none() {
 
 #[test]
 fn a_self_signed_fixture_validates_as_valid_but_untrusted() {
-    // Optional: only runs once the fixture is generated (needs signing
-    // tooling — see tests/corpus/generate_signed.sh). Also needs Poppler
-    // built with a crypto backend (NSS/GnuTLS).
+    // Needs Poppler built with a crypto backend (NSS/GnuTLS).
     let path = corpus("signed.pdf");
-    if !path.exists() {
-        eprintln!("skipping: tests/corpus/signed.pdf not generated");
-        return;
-    }
     let document = PopplerDocument::open(&path).unwrap();
     let signatures = document.signatures();
     assert_eq!(signatures.len(), 1, "expected one signature");

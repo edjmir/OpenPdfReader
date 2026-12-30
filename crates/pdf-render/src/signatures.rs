@@ -177,8 +177,15 @@ fn summarize_certificate(info: poppler::CertificateInfo) -> CertificateSummary {
     }
 }
 
+/// A date in the time of this computer. Poppler gives the one of the signature
+/// so, but those of the certificate in UTC; and 1970 when there is none.
 fn format_datetime(datetime: glib::DateTime) -> Option<String> {
+    if datetime.to_unix() == 0 {
+        return None;
+    }
     datetime
+        .to_local()
+        .ok()?
         .format("%Y-%m-%d %H:%M")
         .ok()
         .map(|formatted| formatted.to_string())

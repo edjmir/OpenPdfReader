@@ -2851,6 +2851,7 @@ impl Document {
         let image_only = (0..pdf.page_count())
             .map(|index| pdf.is_image_only(index))
             .collect::<Result<Vec<_>, _>>()?;
+        use pdf_core::SignatureStatus as Status;
         let mut signatures = pdf.signatures();
         if !signatures.is_empty() {
             let coverage = pdf_write::signature_coverage(path, password.as_deref())
@@ -2859,6 +2860,12 @@ impl Document {
             for signature in &mut signatures {
                 let known = signature.field_name.as_ref().and_then(|name| coverage.get(name));
                 signature.coverage = known.copied().unwrap_or(pdf_core::SignatureCoverage::Unknown);
+                // The engine only says that it could not check it.
+                if signature.coverage == pdf_core::SignatureCoverage::Mismatch
+                    && !matches!(signature.signature_status, Status::Valid | Status::DigestMismatch | Status::NotFound)
+                {
+                    signature.signature_status = Status::Invalid;
+                }
             }
         }
         let has_form_fields = pdf.has_form_fields();
@@ -2933,6 +2940,15 @@ impl Document {
         rotation: Rotation,
     ) -> Result<RenderedPage, AppError> {
         Ok(self.pdf.render_page(index, scale, rotation)?)
+    }
+
+    /// Whether there is a digital signature that writing the file anew would
+    /// spoil: one that was not already.
+    pub fn has_signatures_to_lose(&self) -> bool {
+        use pdf_core::SignatureStatus as Status;
+        self.signatures.iter().any(|signature| {
+            !matches!(signature.signature_status, Status::NotFound | Status::Invalid | Status::DigestMismatch)
+        })
     }
 
     /// The picture drawn at `rect` on page `index`, at its stored

@@ -146,6 +146,7 @@ impl Shared {
 pub struct RenderWorker {
     shared: Arc<Shared>,
     outcomes: mpsc::Receiver<RenderOutcome>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl RenderWorker {
@@ -162,12 +163,12 @@ impl RenderWorker {
         let spawned = std::thread::Builder::new()
             .name("page-render".to_owned())
             .spawn(move || run(&thread_shared, &sender, &notify));
-        if let Err(error) = spawned {
-            // Nothing will ever be rendered; say so rather than fail later
-            // in silence. Pages stay as placeholders.
-            eprintln!("could not start the page render thread: {error}");
-        }
-        Self { shared, outcomes }
+        // Without it nothing will ever be rendered; say so rather than fail
+        // later in silence. Pages stay as placeholders.
+        let thread = spawned
+            .inspect_err(|error| eprintln!("could not start the page render thread: {error}"))
+            .ok();
+        Self { shared, outcomes, thread }
     }
 
     /// Points the worker at a new document. Renders still queued belong to
@@ -224,6 +225,13 @@ impl Drop for RenderWorker {
     fn drop(&mut self) {
         self.shared.lock().closed = true;
         self.shared.wake.notify_one();
+        // The page it is drawing is waited for: at the end of the program,
+        // Poppler goes away and a thread still using it would crash.
+        if let Some(thread) = self.thread.take() {
+            if thread.join().is_err() {
+                eprintln!("the page render thread stopped halfway");
+            }
+        }
     }
 }
 

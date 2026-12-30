@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use lopdf::{Document, Object};
 use pdf_core::{ImageEdit, PdfDocument};
 use pdf_render::PopplerDocument;
-use pdf_write::{list_images, save_with_edits, Edits};
+use pdf_write::{list_images, save_with_edits, Change, Edits, WriteError};
 
 fn corpus(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -224,7 +224,7 @@ fn replacing_a_shared_image_changes_every_page_that_draws_it() {
 }
 
 #[test]
-fn an_edit_naming_something_that_is_not_an_image_is_a_no_op() {
+fn an_image_that_cannot_be_replaced_writes_no_file() {
     let source = png_fixture("noop", 4, 4);
     let target = temp_target("noop");
     let _ = std::fs::remove_file(&target);
@@ -240,15 +240,21 @@ fn an_edit_naming_something_that_is_not_an_image_is_a_no_op() {
         }],
         ..Edits::default()
     };
-    save_with_edits(&corpus("images.pdf"), &target, &edits).unwrap();
+    let left_out = |edits: &Edits| {
+        let result = save_with_edits(&corpus("images.pdf"), &target, edits);
+        assert!(
+            matches!(&result, Err(WriteError::NotIncluded(Change::Image(path))) if *path == source),
+            "{result:?}"
+        );
+        assert!(!target.exists());
+    };
+    left_out(&edits);
 
-    // Everything is untouched and the file still opens.
-    let listed = list_images(&target, None).unwrap();
-    assert_eq!(listed.len(), 3);
-    assert!(PopplerDocument::open(&target).is_ok());
-
-    std::fs::remove_file(target).unwrap();
-    std::fs::remove_file(source).unwrap();
+    // The new picture was deleted before saving.
+    std::fs::remove_file(&source).unwrap();
+    let mut edits = edits;
+    edits.image_edits[0].id = list_images(&corpus("images.pdf"), None).unwrap()[0].id;
+    left_out(&edits);
 }
 
 #[test]

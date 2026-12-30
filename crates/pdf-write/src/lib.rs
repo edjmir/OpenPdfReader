@@ -7,6 +7,7 @@
 
 mod annotations;
 mod encrypt;
+mod field_look;
 mod forms;
 mod free_text;
 mod stamps;
@@ -23,7 +24,7 @@ mod text_face;
 mod text_layer;
 mod text_layout;
 
-pub use encrypt::{save_encrypted, Encryption, Permissions};
+pub use encrypt::{flatten_for_printing, save_encrypted, Encryption, Permissions};
 pub use annotations::list_annotations;
 pub use forms::list_fields;
 pub use signatures::signature_coverage;
@@ -64,6 +65,45 @@ pub enum WriteError {
 
     #[error("Could not encrypt document: {0}")]
     Encrypt(String),
+
+    #[error("qpdf is not installed or not on PATH")]
+    NoQpdf,
+
+    /// Nothing is written then: a copy that lacks a change without saying so
+    /// is worse than none.
+    #[error("A change cannot be included: {0:?}")]
+    NotIncluded(Change),
+}
+
+/// A change that cannot be written, as far as it can be told to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// The text of the page is not there, or no font at hand draws the new one.
+    Text { original: String, replacement: String },
+    /// The file with the new image is gone or is not an image.
+    Image(PathBuf),
+    /// The full name of the field.
+    Field(String),
+    /// What the text box says.
+    TextBox(String),
+    DeletedAnnotation,
+}
+
+/// Copies `source` to `target` byte by byte: what is signed stays signed, what
+/// is protected stays protected.
+pub fn copy_exactly(source: &Path, target: &Path) -> Result<(), WriteError> {
+    let temp = temp_path(target);
+    let copied = std::fs::File::open(source)
+        .and_then(|mut from| {
+            let mut to = std::fs::File::create(&temp)?;
+            std::io::copy(&mut from, &mut to)?;
+            to.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, target));
+    copied.map_err(|error| {
+        let _ = std::fs::remove_file(&temp);
+        WriteError::Save(error.to_string())
+    })
 }
 
 /// The pending edits one save applies, all optional (defaults are no-ops).
