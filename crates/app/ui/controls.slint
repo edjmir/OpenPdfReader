@@ -878,12 +878,15 @@ export component Dialog inherits Rectangle {
     // One of its controls takes the focus by itself; else the first one gets
     // it.
     in property <bool> own-focus: false;
+    // 0 in the middle, 1 at the top, 2 at the bottom: out of the way of what it is
+    // about, which then shows better behind.
+    in property <int> place: 0;
     init => { if (!root.own-focus) { gate.focus(); } }
     public function enter() { gate.focus(); }
 
     width: 100%;
     height: 100%;
-    background: Theme.scrim;
+    background: root.place == 0 ? Theme.scrim : Theme.light-scrim;
 
     // Swallows clicks meant for the document behind.
     TouchArea {}
@@ -891,6 +894,7 @@ export component Dialog inherits Rectangle {
     Rectangle {
         width: min(root.panel-width, root.width - 40px);
         height: min(root.panel-height, root.height - 40px);
+        y: root.place == 1 ? 20px : root.place == 2 ? root.height - self.height - 20px : (root.height - self.height) / 2;
         background: Theme.panel;
         border-radius: Theme.popup-radius;
         border-width: 1px;

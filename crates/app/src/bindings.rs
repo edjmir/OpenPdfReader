@@ -16,12 +16,12 @@ use slint::{
 
 use std::path::Path;
 
-use pdf_core::{FormFill, Rotation, TextLook, TextRun};
+use pdf_core::{FormFill, Rotation, TextAlignment, TextLook, TextRun};
 use pdf_write::{TextEditability, UnsafeEdit};
 
 use crate::app::{
     fit_in_view, is_text_box_click, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout, GridStep,
-    PageLayout, PendingTextEdit, SpreadMode, Tool, ZoomMode, clear_of_cover,
+    PageLayout, SpreadMode, Tool, ZoomMode, clear_of_cover,
     ORGANIZER_NUMBER_HEIGHT, ORGANIZER_SPACING, PAGE_SPACING, nearby_raster_scale, percent_of_scale, raster_scale, scale_for_width, scale_of_percent,
 };
 use crate::error::{AppError, OpenFailure};
@@ -4267,6 +4267,8 @@ fn rebuild_selection_overlay(window: &AppWindow, state: &SharedAppState, cache: 
     // the page still being part of the pending view.
     let position = state_ref
         .selection()
+        // The words are not there while others are tried in their place.
+        .filter(|_| !state_ref.has_trial_text_edit())
         .and_then(|selection| state_ref.order_position(selection.page));
     let rects: Vec<SelectionRect> = match (state_ref.selection(), state_ref.document(), position) {
         (Some(selection), Some(document), Some(position)) => {
@@ -4987,9 +4989,15 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
 /// replaceable text run) and recorded as a pending replacement previewed over
 /// the page. "Save"/"Save As…" bake it via `save_with_edits`.
 fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
+    // Shows the change on the page a moment after the last key.
+    let pause = Rc::new(Timer::default());
+    // Reading the whole document again for each look must not be felt.
+    let quick = Rc::new(std::cell::Cell::new(true));
+
     // Open the modal, seeded from the current selection.
     let weak = window.as_weak();
     let state_open = state.clone();
+    let quick_open = quick.clone();
     window.on_edit_text_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         let Some(text) = state_open
@@ -5001,25 +5009,63 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         };
         window.set_edit_text_original(text.clone().into());
         window.set_edit_text_replacement(text.into());
-        window.set_edit_text_error("".into());
-        set_edit_text_warnings(&window, None);
+        clear_edit_text_messages(&window);
+        // How the line is aligned now.
+        let started = std::time::Instant::now();
+        let alignment = asked_text_edit(&window, &state_open)
+            .map(|asked| asked.review(&state_open).alignment)
+            .unwrap_or_default();
+        quick_open.set(started.elapsed() < SLOW_TEXT_EDIT);
+        window.set_edit_text_preview_off(!quick_open.get());
+        window.set_edit_text_alignment(alignment_index(alignment));
+        // Out of the way of the line.
+        let bounds = window.get_selection_bounds();
+        let middle = bounds.y + bounds.height / 2.0 + window.get_scroll_y();
+        window.set_edit_text_place(if middle > window.get_canvas_height() / 2.0 { 1 } else { 2 });
         window.set_edit_text_prompt(true);
     });
 
     // The warning and the error were about the text as it was.
     let weak = window.as_weak();
+    let (state_changed, cache_changed) = (state.clone(), cache.clone());
+    let (quick_changed, pause_changed) = (quick.clone(), pause.clone());
     window.on_edit_text_changed(move || {
         let Some(window) = weak.upgrade() else { return };
-        window.set_edit_text_error("".into());
-        set_edit_text_warnings(&window, None);
+        clear_edit_text_messages(&window);
+        if !quick_changed.get() {
+            return;
+        }
+        let weak = window.as_weak();
+        let (state, cache) = (state_changed.clone(), cache_changed.clone());
+        pause_changed.start(TimerMode::SingleShot, TEXT_EDIT_PAUSE, move || {
+            if let Some(window) = weak.upgrade() {
+                preview_text_edit(&window, &state, &cache);
+            }
+        });
     });
 
     let weak = window.as_weak();
+    let (state_aligned, cache_aligned) = (state.clone(), cache.clone());
+    let pause_aligned = pause.clone();
+    window.on_edit_text_alignment_selected(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        window.set_edit_text_alignment(index);
+        clear_edit_text_messages(&window);
+        pause_aligned.stop();
+        if quick.get() {
+            preview_text_edit(&window, &state_aligned, &cache_aligned);
+        }
+    });
+
+    let weak = window.as_weak();
+    let (state_cancel, cache_cancel) = (state.clone(), cache.clone());
+    let pause_cancel = pause.clone();
     window.on_edit_text_cancelled(move || {
         let Some(window) = weak.upgrade() else { return };
+        pause_cancel.stop();
         window.set_edit_text_prompt(false);
-        window.set_edit_text_error("".into());
-        set_edit_text_warnings(&window, None);
+        clear_edit_text_messages(&window);
+        show_trial(&window, &state_cancel, &cache_cancel, None);
     });
 
     // Validate and record the edit.
@@ -5028,89 +5074,36 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     let cache_submit = cache.clone();
     window.on_edit_text_submitted(move || {
         let Some(window) = weak.upgrade() else { return };
-        let replacement = window.get_edit_text_replacement().to_string();
-
-        // Snapshot the selection and source before any file I/O.
-        let snapshot = {
-            let state_ref = state_submit.borrow();
-            let selection = state_ref.selection();
-            let document = state_ref.document();
-            match (selection, document) {
-                (Some(selection), Some(document)) => Some((
-                    selection.page,
-                    selection.text.clone(),
-                    selection.rects.clone(),
-                    document.path().to_path_buf(),
-                    document.password().map(str::to_owned),
-                )),
-                _ => None,
-            }
-        };
-        let Some((page, original, rects, source, password)) = snapshot else {
+        pause.stop();
+        let Some(asked) = asked_text_edit(&window, &state_submit) else {
             window.set_edit_text_prompt(false);
             return;
         };
-
         // No change: just close.
-        if replacement == original {
-            window.set_edit_text_prompt(false);
+        if asked.edit.replacement == asked.edit.original {
+            window.invoke_edit_text_cancelled();
             return;
         }
 
-        // The selection must be locatable and encodable on its page. The
-        // anchor picks the occurrence nearest the selection when the same
-        // text appears more than once.
-        let edit = pdf_core::TextEdit {
-            page,
-            original,
-            replacement,
-            anchor: crate::app::rect_union(&rects),
-            ..pdf_core::TextEdit::default()
-        };
         // Anything the reader would notice needs a yes with open eyes: the first
-        // submit warns inside the modal, and only a second one (the button now
-        // says "Replace anyway") makes the edit.
-        let earlier = state_submit.borrow().pending_text_edits();
-        let review = pdf_write::review_text_edit(&source, password.as_deref(), &earlier, &edit);
-        let say = texts(&window);
-        let refusal = match review.verdict {
-            TextEditability::Ok | TextEditability::OkWithFallbackFont => None,
-            TextEditability::NotFound => Some(say.invoke_text_not_found()),
-            TextEditability::UnsupportedChars => Some(say.invoke_text_unsupported()),
-            TextEditability::SharedAcrossPages => Some(say.invoke_text_shared()),
-            TextEditability::UndecodableFont => Some(say.invoke_text_undecodable()),
-            TextEditability::Unsafe(why) => Some(match why {
-                UnsafeEdit::SeveralLines => say.invoke_text_several_lines(),
-                UnsafeEdit::Invisible => say.invoke_text_invisible(),
-                UnsafeEdit::UnknownPlace => say.invoke_text_unknown_place(),
-                UnsafeEdit::Interleaved => say.invoke_text_interleaved(),
-                UnsafeEdit::SpokenText => say.invoke_text_spoken(),
-                UnsafeEdit::Unreadable => say.invoke_text_unreadable(),
-            }),
-        };
-        if let Some(refusal) = refusal {
-            set_edit_text_warnings(&window, None);
-            window.set_edit_text_error(refusal);
-            return;
-        }
-        let allow_fallback_font = review.verdict == TextEditability::OkWithFallbackFont;
+        // submit warns inside the modal, unless the preview did, and only then the
+        // button (that now says "Replace anyway") makes the edit.
         let warned = window.get_edit_text_fallback_warning()
             || window.get_edit_text_margin_warning()
             || window.get_edit_text_overlap_warning();
+        let review = asked.review(&state_submit);
+        if !say_text_edit_review(&window, &review) {
+            show_trial(&window, &state_submit, &cache_submit, None);
+            return;
+        }
+        let allow_fallback_font = review.verdict == TextEditability::OkWithFallbackFont;
         if !warned && (allow_fallback_font || review.crowding != Default::default()) {
-            set_edit_text_warnings(&window, Some(&review));
-            window.set_edit_text_error("".into());
             return;
         }
 
+        state_submit.borrow_mut().set_trial_text_edit(None);
         state_submit.borrow_mut().add_text_edit(
-            PendingTextEdit {
-                page: edit.page,
-                original: edit.original,
-                replacement: edit.replacement,
-                rects,
-                allow_fallback_font,
-            },
+            pdf_core::TextEdit { allow_fallback_font, ..asked.edit },
             review.shift.as_ref(),
         );
         if let Err(error) = sync_text_edits(&window, &state_submit, &cache_submit) {
@@ -5121,11 +5114,117 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         }
         state_submit.borrow_mut().clear_selection();
         window.set_edit_text_prompt(false);
-        window.set_edit_text_error("".into());
-        set_edit_text_warnings(&window, None);
+        clear_edit_text_messages(&window);
         refresh_view(&window, &state_submit, &cache_submit);
         refresh_edit_state(&window, &state_submit);
     });
+}
+
+/// How long to wait after a key before showing the new text on the page.
+const TEXT_EDIT_PAUSE: Duration = Duration::from_millis(400);
+/// With documents that take longer than this to look at, the page only changes
+/// at the end.
+const SLOW_TEXT_EDIT: Duration = Duration::from_millis(300);
+
+/// The order of the dialog.
+const TEXT_ALIGNMENTS: [TextAlignment; 4] =
+    [TextAlignment::Left, TextAlignment::Center, TextAlignment::Right, TextAlignment::Justified];
+
+fn alignment_index(alignment: TextAlignment) -> i32 {
+    TEXT_ALIGNMENTS.iter().position(|&other| other == alignment).unwrap_or(0) as i32
+}
+
+/// What the "Replace text" dialog asks for.
+struct AskedTextEdit {
+    edit: pdf_core::TextEdit,
+    source: std::path::PathBuf,
+    password: Option<String>,
+}
+
+impl AskedTextEdit {
+    fn review(&self, state: &SharedAppState) -> pdf_write::TextEditReview {
+        let earlier = state.borrow().pending_text_edits();
+        pdf_write::review_text_edit(&self.source, self.password.as_deref(), &earlier, &self.edit)
+    }
+}
+
+/// `None` with nothing selected.
+fn asked_text_edit(window: &AppWindow, state: &SharedAppState) -> Option<AskedTextEdit> {
+    let state_ref = state.borrow();
+    let selection = state_ref.selection()?;
+    let document = state_ref.document()?;
+    let alignment = usize::try_from(window.get_edit_text_alignment()).ok();
+    Some(AskedTextEdit {
+        edit: pdf_core::TextEdit {
+            page: selection.page,
+            original: selection.text.clone(),
+            replacement: window.get_edit_text_replacement().to_string(),
+            allow_fallback_font: false,
+            // Of a text that is there twice, the one that was selected.
+            anchor: crate::app::rect_union(&selection.rects),
+            alignment: alignment.and_then(|index| TEXT_ALIGNMENTS.get(index)).copied().unwrap_or_default(),
+        },
+        source: document.path().to_path_buf(),
+        password: document.password().map(str::to_owned),
+    })
+}
+
+/// Shows on the page what the dialog asks for, and says what would be wrong.
+fn preview_text_edit(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
+    let Some(asked) = asked_text_edit(window, state).filter(|_| window.get_edit_text_prompt()) else { return };
+    let mut trial = None;
+    if asked.edit.replacement != asked.edit.original {
+        let review = asked.review(state);
+        if say_text_edit_review(window, &review) {
+            let allow_fallback_font = review.verdict == TextEditability::OkWithFallbackFont;
+            trial = Some(pdf_core::TextEdit { allow_fallback_font, ..asked.edit });
+        }
+    }
+    show_trial(window, state, cache, trial);
+}
+
+/// Puts a text edit that is not made yet on the page, or takes it away.
+fn show_trial(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache, trial: Option<pdf_core::TextEdit>) {
+    if !state.borrow_mut().set_trial_text_edit(trial) {
+        return;
+    }
+    if let Err(error) = sync_text_edits(window, state, cache) {
+        state.borrow_mut().set_trial_text_edit(None);
+        window.set_edit_text_error(reason(&texts(window), &error));
+    }
+    refresh_view(window, state, cache);
+}
+
+fn clear_edit_text_messages(window: &AppWindow) {
+    window.set_edit_text_error("".into());
+    window.set_edit_text_offer_left(false);
+    set_edit_text_warnings(window, None);
+}
+
+/// Says in the dialog what a review found. Returns whether the edit can be made.
+fn say_text_edit_review(window: &AppWindow, review: &pdf_write::TextEditReview) -> bool {
+    let say = texts(window);
+    let refusal = match review.verdict {
+        TextEditability::Ok | TextEditability::OkWithFallbackFont => None,
+        TextEditability::NotFound => Some(say.invoke_text_not_found()),
+        TextEditability::UnsupportedChars => Some(say.invoke_text_unsupported()),
+        TextEditability::SharedAcrossPages => Some(say.invoke_text_shared()),
+        TextEditability::UndecodableFont => Some(say.invoke_text_undecodable()),
+        TextEditability::BadSpacing => Some(say.invoke_text_bad_spacing()),
+        TextEditability::Unsafe(why) => Some(match why {
+            UnsafeEdit::SeveralLines => say.invoke_text_several_lines(),
+            UnsafeEdit::Invisible => say.invoke_text_invisible(),
+            UnsafeEdit::UnknownPlace => say.invoke_text_unknown_place(),
+            UnsafeEdit::Interleaved => say.invoke_text_interleaved(),
+            UnsafeEdit::SpokenText => say.invoke_text_spoken(),
+            UnsafeEdit::Unreadable => say.invoke_text_unreadable(),
+        }),
+    };
+    let possible = refusal.is_none();
+    window.set_edit_text_offer_left(review.verdict == TextEditability::BadSpacing);
+    window.set_edit_text_error(refusal.unwrap_or_default());
+    set_edit_text_warnings(window, possible.then_some(review));
+    possible
 }
 
 /// What to warn of before a text edit; `None` for nothing.
@@ -8211,6 +8310,76 @@ mod tests {
         assert!((mark().x - after.x - gap).abs() < 0.3, "{:?} {after:?}", mark());
         window.invoke_undo_requested();
         assert!((mark().x - before.x - gap).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_alignment_can_be_seen_on_the_page_before_choosing_it() {
+        for file in ["aligned_pdftex.pdf", "aligned_libreoffice.pdf"] {
+            // A thread can only have one window system.
+            std::thread::spawn(move || tries_alignments(file)).join().unwrap();
+        }
+    }
+
+    fn tries_alignments(file: &str) {
+        let (window, state) = open_headless(file);
+        let shown = || state.borrow().document().unwrap().render_page(0, 1.5, Rotation::R0).unwrap().pixels;
+        let original = shown();
+        let select = |text: &str| {
+            let place = state.borrow().document().unwrap().find_text(0, text, Default::default()).unwrap()[0];
+            let middle = place.y + place.height / 2.0;
+            let (from, to) = ((place.x + 0.5, middle), (place.x + place.width - 0.5, middle));
+            state.borrow_mut().update_selection(0, from, to).unwrap();
+            window.invoke_edit_text_requested();
+        };
+        let end = || {
+            let state = state.borrow();
+            let place = state.document().unwrap().find_text(0, "en el centro", Default::default()).unwrap()[0];
+            place.x + place.width
+        };
+
+        // The one it has is chosen already.
+        select("título");
+        assert_eq!(window.get_edit_text_alignment(), 1, "{file}");
+        assert!(!window.get_edit_text_preview_off());
+        window.set_edit_text_replacement("cartel nuevo".into());
+        let before = end();
+        let mut looks = Vec::new();
+        for alignment in [0, 1, 2] {
+            window.invoke_edit_text_alignment_selected(alignment);
+            assert_eq!(window.get_edit_text_alignment(), alignment);
+            looks.push((shown(), end() - before));
+            // Nothing is made yet, nor would be saved.
+            assert!(state.borrow().pending_text_edits().is_empty() && !state.borrow().has_unsaved_edits());
+            assert!(!state.borrow().can_undo());
+        }
+        assert!((looks[1].1 - looks[0].1 / 2.0).abs() < 0.1 && looks[2].1.abs() < 0.1 && looks[0].1 > 10.0, "{file}");
+        window.invoke_edit_text_cancelled();
+        assert!(shown() == original && !window.get_edit_text_prompt(), "{file}");
+
+        // What is made is what was seen.
+        select("título");
+        window.set_edit_text_replacement("cartel nuevo".into());
+        window.invoke_edit_text_submitted();
+        if window.get_edit_text_prompt() {
+            // (In another font.)
+            window.invoke_edit_text_submitted();
+        }
+        assert!(shown() == looks[1].0 && !state.borrow().has_trial_text_edit(), "{file}");
+        assert_eq!(on_screen_and_saved(&state, file).1, looks[1].0, "{file}");
+        window.invoke_undo_requested();
+        assert!(shown() == original, "{file}");
+
+        // Justified it does not fit: the way out is there.
+        select("valles");
+        assert_eq!(window.get_edit_text_alignment(), 3, "{file}");
+        window.set_edit_text_replacement("valles y bosques lejanos".into());
+        window.invoke_edit_text_submitted();
+        assert!(window.get_edit_text_offer_left() && window.get_edit_text_error() != "", "{file}");
+        window.invoke_edit_text_alignment_selected(0);
+        assert!(!window.get_edit_text_offer_left() && window.get_edit_text_error() == "", "{file}");
+        assert!(window.get_edit_text_margin_warning() && shown() != original, "{file}");
+        window.invoke_edit_text_cancelled();
+        assert!(shown() == original, "{file}");
     }
 
     #[test]

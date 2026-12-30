@@ -21,6 +21,7 @@ mod rotation;
 mod signatures;
 mod substitute_font;
 mod system_font;
+mod text_align;
 mod text_edit;
 mod text_face;
 mod text_layer;

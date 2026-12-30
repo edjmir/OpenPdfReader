@@ -30,7 +30,7 @@ use std::path::Path;
 
 use lopdf::content::Operation;
 use lopdf::{Dictionary, Document, Object, ObjectId};
-use pdf_core::TextEdit;
+use pdf_core::{TextAlignment, TextEdit};
 
 use crate::annotations::{shift_annotations, PageFrame};
 use crate::content_stream::ContentStream;
@@ -39,7 +39,7 @@ use crate::free_text::win_ansi;
 use crate::pages::materialize_inherited;
 use crate::substitute_font::SubstituteFonts;
 use crate::text_layer::add_font_resource;
-use crate::text_lines::{Bounds, Crowding, Insertion, Layout, LineChange, LineShift, Part, Place};
+use crate::text_lines::{Bounds, Crowding, EditedLine, Insertion, Layout, LineChange, LineShift, Part, Place};
 use crate::{Change, WriteError};
 
 /// How deep `Do` chains are followed (page → XObject → nested XObject …).
@@ -68,6 +68,8 @@ pub enum TextEditability {
     /// editor cannot decode (symbolic/subset fonts without a usable
     /// encoding) — the selection likely lives in one of those.
     UndecodableFont,
+    /// Justified, the spaces between its words would be too wide or too narrow.
+    BadSpacing,
     /// Changing it could damage the rest of the page.
     Unsafe(UnsafeEdit),
 }
@@ -98,6 +100,9 @@ pub struct TextEditReview {
     pub crowding: Crowding,
     /// How the rest of the line moves, if the change can be made.
     pub shift: Option<LineShift>,
+    /// How the line seems to be aligned, or how it was the last time it was
+    /// edited; whatever the edit asks for.
+    pub alignment: TextAlignment,
 }
 
 /// Works around lopdf CMap-tokenizer quirks: compact serializers
@@ -167,8 +172,9 @@ pub(crate) fn apply_text_edits(
     // end — so a font used by several edits is subset to the union of their
     // glyphs.
     let mut fonts = SubstituteFonts::default();
+    let mut lines = EditedLines::default();
     for edit in edits {
-        change_text(document, edit, &mut fonts, edit.allow_fallback_font)?;
+        change_text(document, edit, &mut fonts, &mut lines, edit.allow_fallback_font)?;
     }
     // Must run here, not later in `save_with_edits`: `merge::append_documents`
     // renumbers objects and would trip over the placeholder dictionaries.
@@ -192,7 +198,12 @@ pub fn review_text_edit(
     earlier: &[TextEdit],
     edit: &TextEdit,
 ) -> TextEditReview {
-    let refused = |verdict| TextEditReview { verdict, crowding: Crowding::default(), shift: None };
+    let refused = |verdict| TextEditReview {
+        verdict,
+        crowding: Crowding::default(),
+        shift: None,
+        alignment: TextAlignment::default(),
+    };
     let Ok(source_file) = crate::encrypt::resolve_source(source, password, source) else {
         return refused(TextEditability::NotFound);
     };
@@ -201,12 +212,13 @@ pub fn review_text_edit(
     };
     normalize_tounicode_streams(&mut document);
     let mut fonts = SubstituteFonts::default();
+    let mut lines = EditedLines::default();
     for earlier in earlier {
-        if change_text(&mut document, earlier, &mut fonts, true).is_err() {
+        if change_text(&mut document, earlier, &mut fonts, &mut lines, true).is_err() {
             return refused(TextEditability::NotFound);
         }
     }
-    match find_and_change(&mut document, edit, &mut fonts, true) {
+    match find_and_change(&mut document, edit, &mut fonts, &mut lines, true) {
         Ok(Ok(review)) => review,
         Ok(Err(verdict)) => refused(verdict),
         Err(_) => refused(TextEditability::Unsafe(UnsafeEdit::Unreadable)),
@@ -225,14 +237,18 @@ pub fn can_replace_text(document: &Document, page: usize, original: &str) -> boo
     streams.iter().any(|stream| !locate_all(&stream.layout, original).is_empty())
 }
 
+/// The lines that the edits before changed, by page and by the XObject they are in.
+type EditedLines = HashMap<(ObjectId, Option<ObjectId>), Vec<EditedLine>>;
+
 /// Makes one edit, or fails naming it.
 fn change_text(
     document: &mut Document,
     edit: &TextEdit,
     fonts: &mut SubstituteFonts,
+    lines: &mut EditedLines,
     allow_substitute: bool,
 ) -> Result<(), WriteError> {
-    match find_and_change(document, edit, fonts, allow_substitute)? {
+    match find_and_change(document, edit, fonts, lines, allow_substitute)? {
         Ok(_) => Ok(()),
         Err(_) => Err(WriteError::NotIncluded(Change::Text {
             original: edit.original.clone(),
@@ -247,6 +263,7 @@ fn find_and_change(
     document: &mut Document,
     edit: &TextEdit,
     fonts: &mut SubstituteFonts,
+    lines: &mut EditedLines,
     allow_substitute: bool,
 ) -> Result<Result<TextEditReview, TextEditability>, WriteError> {
     let Some(&page_id) = document.get_pages().get(&(edit.page as u32 + 1)) else {
@@ -268,9 +285,9 @@ fn find_and_change(
     if is_shared(document, page_id, prepared.target) {
         return Ok(Err(TextEditability::SharedAcrossPages));
     }
-    let Prepared { target, content, layout, change, new, spoken } = prepared;
+    let Prepared { target, content, layout, mut change, new, spoken } = prepared;
     let show = &layout.shows[change.first().0];
-    let (insertion, verdict) = match new {
+    let (mut insertion, verdict) = match new {
         NewText::Native(insertion) => (insertion, TextEditability::Ok),
         // It visibly changes the typeface: only with the user's yes.
         NewText::Substitute(_) if !allow_substitute => {
@@ -288,10 +305,22 @@ fn find_and_change(
                     add_font_resource_to_xobject(document, id, substitute.font_id, &substitute.resource)?;
                 }
             }
-            (Insertion::substitute(show, &substitute), TextEditability::OkWithFallbackFont)
+            (Insertion::substitute(show, &substitute, &need.text), TextEditability::OkWithFallbackFont)
         }
     };
 
+    let lines = lines
+        .entry(match target {
+            StreamTarget::PageContent => (page_id, None),
+            StreamTarget::XObject(id) => (page_id, Some(id)),
+        })
+        .or_default();
+    let known = change.known(lines).map(|line| (line.alignment, line.origin));
+    let alignment = known.map_or(change.alignment(), |(alignment, _)| alignment);
+    match change.align(&layout, &mut insertion, edit.alignment, known.map(|(_, origin)| origin)) {
+        Ok(line) => lines.push(line),
+        Err(_) => return Ok(Err(TextEditability::BadSpacing)),
+    }
     let crowding = change.crowding(&layout, &insertion);
     let mut changed = change.write(&layout, &content.operations, &insertion);
     for (index, text) in spoken {
@@ -307,7 +336,7 @@ fn find_and_change(
                 .change_page_content(page_id, encoded)
                 .map_err(|error| WriteError::Save(error.to_string()))?;
             compress_page_content(document, page_id);
-            let moved = change.shift(&layout, &insertion, PageFrame::of(document, page_id)?);
+            let moved = change.shift(PageFrame::of(document, page_id)?);
             shift_annotations(document, page_id, &moved);
             shift = Some(moved);
         }
@@ -321,7 +350,7 @@ fn find_and_change(
             let _ = stream.compress();
         }
     }
-    Ok(Ok(TextEditReview { verdict, crowding, shift }))
+    Ok(Ok(TextEditReview { verdict, crowding, shift, alignment }))
 }
 
 /// Changes what marked content says its text is, or takes it away.
@@ -982,10 +1011,8 @@ fn native_parts(
         match code {
             Some(code) => {
                 let natural = show.advance(&code, facts.width(&code)?);
-                parts.push(Part::Code(code));
-                if change.knows_word_gap() && (gap - natural).abs() > 0.02 * show.size.abs() {
-                    parts.push(Part::Gap(gap - natural));
-                }
+                let differs = change.knows_word_gap() && (gap - natural).abs() > 0.02 * show.size.abs();
+                parts.push(Part::Space(code, natural, if differs { gap - natural } else { 0.0 }));
             }
             None => parts.push(Part::Gap(gap)),
         }

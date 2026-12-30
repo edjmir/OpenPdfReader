@@ -7,6 +7,10 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- "Replace text" keeps the alignment of the line: a centered title stays centered, a
+  number on the right of its cell stays there, and in justified text the spaces give
+  way. It proposes the alignment, you can choose another, and the page shows the
+  change before you make it.
 - The signatures window says that OpenPdfReader doesn't connect to the Internet, and
   whom to ask about a signature that matters. A test now makes sure of it.
 - New layout: one main bar, the five tools in a column on the left, and a bar

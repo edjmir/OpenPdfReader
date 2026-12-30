@@ -2611,3 +2611,34 @@ msgstr "Falta el programa «qpdf» y sin él no se puede hacer esto. Instálalo 
 #: ui/app.slint
 msgid "OpenPdfReader doesn't connect to the Internet. If this signature matters, confirm it with the signer or the certificate issuer."
 msgstr "OpenPdfReader no se conecta a Internet. Si esta firma es importante, confírmala con quien firmó o con el emisor del certificado."
+
+msgid "Alignment"
+msgstr "Alineación"
+
+msgctxt "alignment"
+msgid "Left"
+msgstr "Izquierda"
+
+msgctxt "alignment"
+msgid "Centered"
+msgstr "Centrada"
+
+msgctxt "alignment"
+msgid "Right"
+msgstr "Derecha"
+
+msgctxt "alignment"
+msgid "Justified"
+msgstr "Justificada"
+
+msgid "Alignment: {}"
+msgstr "Alineación: {}"
+
+msgid "Align left"
+msgstr "Alinear a la izquierda"
+
+msgid "This document is large: the page will change when you press Replace."
+msgstr "Este documento es grande: la página cambiará al pulsar Reemplazar."
+
+msgid "Justified, the spaces between the words would be too wide or too narrow. Align the line to the left, or change the text."
+msgstr "Justificada, los espacios entre las palabras quedarían demasiado abiertos o cerrados. Alinea la línea a la izquierda o cambia el texto."
