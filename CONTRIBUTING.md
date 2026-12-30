@@ -61,6 +61,8 @@ For example: `fix(PDF #12): Keep spaces when replacing text`
 - In English and in the imperative ("Add", not "Added"), with no period at the end and
   72 characters at most.
 - If it needs an explanation, leave an empty line and write it below: why, more than what.
+- **No line names an AI as an author**: neither `Co-Authored-By: Claude …` nor
+  "Generated with Claude Code". People who co-author a commit are named as usual.
 - Merge commits keep the message that git or Forgejo gives them.
 - `git revert` writes a message of its own: change it to `revert(PDF #N): …`.
 

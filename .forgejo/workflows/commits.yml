@@ -22,10 +22,11 @@ jobs:
           TARGET: ${{ github.event.pull_request.base.ref }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          commits=$(git rev-list --no-merges --reverse "$HEAD" --not "origin/$TARGET")
+          commits=$(git rev-list --reverse "$HEAD" --not "origin/$TARGET")
           failed=0
           for commit in $commits; do
             git log -1 --format=%B "$commit" > "$RUNNER_TEMP/message"
-            .githooks/commit-msg "$RUNNER_TEMP/message" || failed=1
+            kind=$(git rev-parse -q --verify "$commit^2" > /dev/null && echo merge || true)
+            .githooks/commit-msg "$RUNNER_TEMP/message" $kind || failed=1
           done
           exit "$failed"

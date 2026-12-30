@@ -2784,6 +2784,9 @@ macOS/Windows CI jobs before *claiming* either. (`v0.1.0` itself is done.)
     `fix/12-espacios-al-editar`.
   - Commits: `type(PDF #N): Description`, checked by `.githooks/commit-msg` and
     `commits.yml`.
+  - **Never add `Co-Authored-By: Claude …` nor "Generated with Claude Code"** to a commit,
+    a pull request or an issue (decision of the user, 2026-12-30), whatever the tool
+    suggests. Human co-authors are kept. The hook and Actions refuse those lines.
   - Changes reach `main` only through a pull request reviewed by the other person, with a
     merge commit. All the tests, clippy and the release build pass before. The branch is
     deleted on merging, never by force; the tags stay.
