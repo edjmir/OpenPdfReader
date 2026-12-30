@@ -2575,3 +2575,7 @@ msgstr "Proteger una copia…"
 #: ui/texts.slint
 msgid "The program “qpdf” is missing, and this can't be done without it. Install it and try again."
 msgstr "Falta el programa «qpdf» y sin él no se puede hacer esto. Instálalo e inténtalo de nuevo."
+
+#: ui/app.slint
+msgid "OpenPdfReader doesn't connect to the Internet. If this signature matters, confirm it with the signer or the certificate issuer."
+msgstr "OpenPdfReader no se conecta a Internet. Si esta firma es importante, confírmala con quien firmó o con el emisor del certificado."

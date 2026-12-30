@@ -1380,6 +1380,9 @@ fn refresh_signatures(window: &AppWindow, state: &SharedAppState) {
         })
         .unwrap_or_default();
     window.set_has_signatures(!rows.is_empty());
+    window.set_signatures_unconfirmed(state.borrow().document().is_some_and(|document| {
+        document.signatures().iter().any(crate::texts::is_unconfirmed)
+    }));
     window.set_signatures(ModelRc::from(Rc::new(VecModel::from(rows))));
 }
 
@@ -1397,6 +1400,7 @@ fn signature_row(texts: &Texts, signature: &pdf_core::SignatureField) -> Signatu
                 .as_ref()
                 .and_then(|cert| cert.subject_common_name.clone())
         })
+        .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| texts.invoke_unknown_signer().into());
 
     let mut details: Vec<String> = Vec::new();
@@ -8234,6 +8238,8 @@ mod tests {
         let rows = |name: &'static str| -> Vec<(String, i32)> {
             let read = move || {
                 let (window, _state) = open_headless(name);
+                // Whom to ask is said when the signature may be good.
+                assert_eq!(window.get_signatures_unconfirmed(), name != "signed_broken.pdf");
                 window.get_signatures().iter().map(|row| (row.status.into(), row.kind)).collect()
             };
             with_signatures(read)
@@ -8413,6 +8419,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(open_path(&state), changed);
         assert_eq!(statuses(&window), ["The signature is not valid"]);
+        assert_eq!(window.get_signatures().row_data(0).unwrap().signer, "Unknown signer");
 
         // Nothing left to lose.
         state.borrow_mut().rotate_pages(&[0], true);

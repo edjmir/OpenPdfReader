@@ -110,7 +110,7 @@ pub fn lack(texts: &Texts, lack: &Lack) -> SharedString {
 
 /// What the check of a signature came to, and how serious it is (1 a warning,
 /// 2 an error). There is no "all is well": whether a certificate was revoked
-/// can only be asked over the Internet, which the program does not do.
+/// can only be asked over the Internet, where the program never connects.
 pub fn signature_state(signature: &pdf_core::SignatureField) -> (SignatureState, i32) {
     use pdf_core::{CertificateStatus as Cert, SignatureStatus as Sig};
     match signature.signature_status {
@@ -128,6 +128,13 @@ pub fn signature_state(signature: &pdf_core::SignatureField) -> (SignatureState,
         Sig::NotFound => (SignatureState::Missing, 1),
         Sig::Unknown => (SignatureState::Unknown, 1),
     }
+}
+
+/// Whether all that is missing to rely on a signature is to know if its
+/// certificate was revoked, or something else that this program cannot tell.
+pub fn is_unconfirmed(signature: &pdf_core::SignatureField) -> bool {
+    signature.signature_status == pdf_core::SignatureStatus::Valid
+        && signature.certificate_status != pdf_core::CertificateStatus::Revoked
 }
 
 /// The state of a signature in words: the warning first, and then whether the
