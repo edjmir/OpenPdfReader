@@ -2832,6 +2832,8 @@ export component AppWindow inherits Window {
 
         if root.loss-step != LossStep.none: Dialog {
             property <bool> saving: root.loss-step == LossStep.save-other-method || root.loss-step == LossStep.save-unprotected;
+            // Going on loses something: Enter must not do it by accident.
+            property <bool> safest-is-cancel: root.loss-step != LossStep.save-other-method;
             icon: Icons.triangle-alert;
             title: self.saving ? @tr("The protection of this file can't stay as it is")
                 : root.loss-protection ? @tr("The new file will not be protected")
@@ -2868,8 +2870,8 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     PushButton {
                         text: @tr("Cancel");
-                        primary: root.loss-step == LossStep.save-unprotected;
-                        init => { if (root.loss-step == LossStep.save-unprotected) { self.focus(); } }
+                        primary: safest-is-cancel;
+                        init => { if (safest-is-cancel) { self.focus(); } }
                         clicked => { root.loss-answered(0); }
                     }
                     if root.loss-step != LossStep.save-unprotected: PushButton {
@@ -2877,8 +2879,8 @@ export component AppWindow inherits Window {
                             : root.loss-step == LossStep.merge ? @tr("Merge anyway")
                             : root.loss-step == LossStep.export ? @tr("Export anyway")
                             : @tr("Save with the stronger one");
-                        primary: true;
-                        init => { self.focus(); }
+                        primary: !safest-is-cancel;
+                        init => { if (!safest-is-cancel) { self.focus(); } }
                         clicked => { root.loss-answered(1); }
                     }
                 }
