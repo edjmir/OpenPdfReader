@@ -881,6 +881,8 @@ export component Dialog inherits Rectangle {
     // 0 in the middle, 1 at the top, 2 at the bottom: out of the way of what it is
     // about, which then shows better behind.
     in property <int> place: 0;
+    // How tall it is on screen.
+    out property <length> taken-height: panel.height;
     init => { if (!root.own-focus) { gate.focus(); } }
     public function enter() { gate.focus(); }
 
@@ -891,7 +893,7 @@ export component Dialog inherits Rectangle {
     // Swallows clicks meant for the document behind.
     TouchArea {}
 
-    Rectangle {
+    panel := Rectangle {
         width: min(root.panel-width, root.width - 40px);
         height: min(root.panel-height, root.height - 40px);
         y: root.place == 1 ? 20px : root.place == 2 ? root.height - self.height - 20px : (root.height - self.height) / 2;

@@ -35,9 +35,9 @@ use pdf_core::{TextAlignment, TextEdit};
 use crate::annotations::{shift_annotations, PageFrame};
 use crate::content_stream::ContentStream;
 use crate::font_facts::FontFacts;
-use crate::free_text::win_ansi;
 use crate::pages::materialize_inherited;
-use crate::substitute_font::SubstituteFonts;
+use crate::font_choice::{embedded_again, FontLook};
+use crate::substitute_font::{SubstituteFonts, RESOURCE_PREFIX};
 use crate::text_layer::add_font_resource;
 use crate::text_lines::{Bounds, Crowding, EditedLine, Insertion, Layout, LineChange, LineShift, Part, Place};
 use crate::{Change, WriteError};
@@ -103,6 +103,17 @@ pub struct TextEditReview {
     /// How the line seems to be aligned, or how it was the last time it was
     /// edited; whatever the edit asks for.
     pub alignment: TextAlignment,
+    /// The font of the new words, when theirs lacks some letter.
+    pub substitute: Option<SubstituteUsed>,
+}
+
+/// A font that takes the place of the one the text had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubstituteUsed {
+    /// The name people know it by.
+    pub family: String,
+    /// The characters that the other one lacks, once each.
+    pub missing: String,
 }
 
 /// Works around lopdf CMap-tokenizer quirks: compact serializers
@@ -203,6 +214,7 @@ pub fn review_text_edit(
         crowding: Crowding::default(),
         shift: None,
         alignment: TextAlignment::default(),
+        substitute: None,
     };
     let Ok(mut document) = crate::encrypt::load(source, password) else {
         return refused(TextEditability::NotFound);
@@ -273,7 +285,7 @@ fn find_and_change(
             Some(rect) => Some(Bounds(PageFrame::of(document, page_id)?.bounds(*rect))),
             None => None,
         };
-        prepare(streams, edit, anchor)
+        prepare(document, streams, edit, anchor)
     };
     let prepared = match prepared {
         Ok(prepared) => prepared,
@@ -284,25 +296,28 @@ fn find_and_change(
     }
     let Prepared { target, content, layout, mut change, new, spoken } = prepared;
     let show = &layout.shows[change.first().0];
+    let mut substitute_font = None;
     let (mut insertion, verdict) = match new {
         NewText::Native(insertion) => (insertion, TextEditability::Ok),
-        // It visibly changes the typeface: only with the user's yes.
-        NewText::Substitute(_) if !allow_substitute => {
-            return Ok(Err(TextEditability::OkWithFallbackFont));
-        }
         NewText::Substitute(need) => {
-            let substitute = fonts.resolve(document, need.base_font.as_deref(), need.base14, &need.text);
-            match target {
-                StreamTarget::PageContent => {
-                    // Never mutate a shared ancestor's /Resources.
-                    materialize_inherited(document, page_id)?;
-                    add_font_resource(document, page_id, substitute.font_id, &substitute.resource)?;
+            // The same font may be there again, with these letters.
+            let again = need.base_font.as_deref().and_then(|name| embedded_again(document, name, &need.text));
+            if let Some((font_id, glyphs)) = again {
+                let resource = register_font(document, page_id, target, font_id, None)?;
+                let gap = change.word_gap(show);
+                (Insertion::embedded(show, resource, &glyphs, &need.text, gap), TextEditability::Ok)
+            } else {
+                let Some(substitute) = fonts.resolve(document, need.base_font.as_deref(), &need.look, &need.text) else {
+                    return Ok(Err(TextEditability::UnsupportedChars));
+                };
+                // It visibly changes the typeface: only with the user's yes.
+                if !allow_substitute {
+                    return Ok(Err(TextEditability::OkWithFallbackFont));
                 }
-                StreamTarget::XObject(id) => {
-                    add_font_resource_to_xobject(document, id, substitute.font_id, &substitute.resource)?;
-                }
+                let resource = register_font(document, page_id, target, substitute.font_id, Some(&substitute.resource))?;
+                substitute_font = Some(SubstituteUsed { family: substitute.family.clone(), missing: need.missing });
+                (Insertion::substitute(show, &substitute, resource, &need.text), TextEditability::OkWithFallbackFont)
             }
-            (Insertion::substitute(show, &substitute, &need.text), TextEditability::OkWithFallbackFont)
         }
     };
 
@@ -347,7 +362,7 @@ fn find_and_change(
             let _ = stream.compress();
         }
     }
-    Ok(Ok(TextEditReview { verdict, crowding, shift, alignment }))
+    Ok(Ok(TextEditReview { verdict, crowding, shift, alignment, substitute: substitute_font }))
 }
 
 /// Changes what marked content says its text is, or takes it away.
@@ -384,6 +399,52 @@ fn compress_page_content(document: &mut Document, page_id: ObjectId) {
             let _ = stream.compress();
         }
     }
+}
+
+/// Makes the font `font_id` usable where `target` is, and says by what name: the
+/// one it already has there, or `name` unless another font has it (the same one
+/// embedded by an earlier save, with other glyphs).
+pub(crate) fn register_font(
+    document: &mut Document,
+    page_id: ObjectId,
+    target: StreamTarget,
+    font_id: ObjectId,
+    name: Option<&str>,
+) -> Result<String, WriteError> {
+    if let StreamTarget::PageContent = target {
+        // Never mutate a shared ancestor's /Resources.
+        materialize_inherited(document, page_id)?;
+    }
+    let resources = match target {
+        StreamTarget::PageContent => page_resources(document, page_id),
+        StreamTarget::XObject(id) => document
+            .get_object(id)
+            .and_then(Object::as_stream)
+            .ok()
+            .and_then(|stream| dict_entry(document, &stream.dict, b"Resources")),
+    };
+    let there = resources.and_then(|resources| dict_entry(document, resources, b"Font"));
+    let known = there.into_iter().flat_map(|fonts| fonts.iter());
+    for (name, font) in known {
+        if font.as_reference().is_ok_and(|id| id == font_id) {
+            if let Ok(name) = String::from_utf8(name.clone()) {
+                return Ok(name);
+            }
+        }
+    }
+    let base = name.map_or_else(|| format!("{RESOURCE_PREFIX}Again"), str::to_owned);
+    let taken = |name: &str| there.is_some_and(|fonts| fonts.has(name.as_bytes()));
+    let mut name = base.clone();
+    let mut number = 2;
+    while taken(&name) {
+        name = format!("{base}x{number}");
+        number += 1;
+    }
+    match target {
+        StreamTarget::PageContent => add_font_resource(document, page_id, font_id, &name)?,
+        StreamTarget::XObject(id) => add_font_resource_to_xobject(document, id, font_id, &name)?,
+    }
+    Ok(name)
 }
 
 /// Registers a font under a Form XObject's own `/Resources /Font`.
@@ -459,7 +520,7 @@ fn add_font_resource_to_xobject(
 
 /// Which stream a rebuilt operation list belongs to.
 #[derive(Clone, Copy)]
-enum StreamTarget {
+pub(crate) enum StreamTarget {
     /// The page's own `/Contents` (an array is one concatenated space).
     PageContent,
     /// A `/Subtype /Form` XObject drawn by the page.
@@ -709,12 +770,13 @@ enum NewText {
     Substitute(SubstituteNeed),
 }
 
-/// What the substitute font should be: the system font matching the run's
-/// own `/BaseFont` when one is genuinely installed, else this base-14.
+/// What the font that is needed has to be like: see [`crate::font_choice`].
 struct SubstituteNeed {
     text: String,
-    base14: &'static str,
     base_font: Option<String>,
+    look: FontLook,
+    /// The characters that it lacks, once each.
+    missing: String,
 }
 
 /// How one decoded character participates in matching.
@@ -890,6 +952,7 @@ fn changed_words(original: &str, replacement: &str) -> (usize, usize, String) {
 /// anchor the first occurrence wins; with one, the closest to it does, so that a
 /// phrase that is there twice changes where the user selected it.
 fn prepare(
+    document: &Document,
     mut streams: Vec<EditStream>,
     edit: &TextEdit,
     anchor: Option<Bounds>,
@@ -975,14 +1038,21 @@ fn prepare(
         Some(parts) => NewText::Native(
             Insertion::native(show, facts, parts).ok_or(refused(UnsafeEdit::UnknownPlace))?,
         ),
-        None if text.chars().all(|character| win_ansi(character).is_some()) => {
+        None => {
+            let used = layout.codes_of(&show.font);
+            let mut missing = String::new();
+            for character in text.chars() {
+                if !character.is_whitespace() && !missing.contains(character) && facts.encode(character, &used).is_none() {
+                    missing.push(character);
+                }
+            }
             NewText::Substitute(SubstituteNeed {
-                text,
-                base14: fallback_base14(facts.base_font.as_deref()),
+                look: facts.look(document, &used),
                 base_font: facts.base_font.clone(),
+                text,
+                missing,
             })
         }
-        None => return Err(TextEditability::UnsupportedChars),
     };
     Ok(Prepared { target: stream.target, change, new, spoken, content: stream.content, layout: stream.layout })
 }
@@ -1015,49 +1085,6 @@ fn native_parts(
         }
     }
     Some(parts)
-}
-
-/// Picks the base-14 font that best approximates `base_font` for the
-/// substitute run: family by name substrings, weight/slant by the usual
-/// style markers. Subset prefixes (`ABCDEF+`) are ignored by virtue of
-/// substring matching.
-fn fallback_base14(base_font: Option<&str>) -> &'static str {
-    let name = base_font.unwrap_or("").to_lowercase();
-    let bold = name.contains("bold") || name.contains("black") || name.contains("heavy");
-    let tex = |styles: &[&str]| styles.iter().any(|style| name.rsplit('+').next().unwrap_or("").starts_with(style));
-    let bold = bold || tex(&["cmb", "sfb"]);
-    let italic = name.contains("italic") || name.contains("oblique") || tex(&["cmti", "cmbxti", "sfti", "sfbi"]);
-    if name.contains("courier") || name.contains("mono") {
-        match (bold, italic) {
-            (true, true) => "Courier-BoldOblique",
-            (true, false) => "Courier-Bold",
-            (false, true) => "Courier-Oblique",
-            (false, false) => "Courier",
-        }
-    } else if name.contains("times")
-        || name.contains("roman")
-        || name.contains("serif")
-        || name.contains("georgia")
-        || name.contains("garamond")
-        // The fonts of TeX, which do not say it.
-        || ["cmr", "cmb", "cmti", "cmsl", "sfrm", "sfbx", "sfti", "sfbi", "sfsl"]
-            .iter()
-            .any(|family| name.rsplit('+').next().unwrap_or("").starts_with(family))
-    {
-        match (bold, italic) {
-            (true, true) => "Times-BoldItalic",
-            (true, false) => "Times-Bold",
-            (false, true) => "Times-Italic",
-            (false, false) => "Times-Roman",
-        }
-    } else {
-        match (bold, italic) {
-            (true, true) => "Helvetica-BoldOblique",
-            (true, false) => "Helvetica-Bold",
-            (false, true) => "Helvetica-Oblique",
-            (false, false) => "Helvetica",
-        }
-    }
 }
 
 /// Resolves every font of a `/Font` dictionary chain.
@@ -1118,33 +1145,4 @@ fn page_resources(document: &Document, page_id: ObjectId) -> Option<&Dictionary>
         };
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fallback_base14;
-
-    #[test]
-    fn fallback_font_matches_family_and_style() {
-        assert_eq!(fallback_base14(None), "Helvetica");
-        assert_eq!(fallback_base14(Some("ABCDEF+Arial")), "Helvetica");
-        assert_eq!(fallback_base14(Some("Arial-BoldMT")), "Helvetica-Bold");
-        assert_eq!(fallback_base14(Some("Calibri-Italic")), "Helvetica-Oblique");
-        assert_eq!(
-            fallback_base14(Some("ABCDEF+TimesNewRomanPSMT")),
-            "Times-Roman"
-        );
-        assert_eq!(
-            fallback_base14(Some("TimesNewRoman-BoldItalic")),
-            "Times-BoldItalic"
-        );
-        assert_eq!(fallback_base14(Some("Georgia-Bold")), "Times-Bold");
-        assert_eq!(fallback_base14(Some("ABCDEF+SFRM1200")), "Times-Roman");
-        assert_eq!(fallback_base14(Some("ABCDEF+CMBX12")), "Times-Bold");
-        assert_eq!(fallback_base14(Some("CourierNewPSMT")), "Courier");
-        assert_eq!(
-            fallback_base14(Some("JetBrainsMono-BoldItalic")),
-            "Courier-BoldOblique"
-        );
-    }
 }

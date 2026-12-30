@@ -681,8 +681,8 @@ msgid "Replacement"
 msgstr "Texto nuevo"
 
 #: ui/app.slint
-msgid "The original font doesn't have some of those characters. The new text will use a similar font and may look slightly different."
-msgstr "La fuente original no tiene algunos de esos caracteres. El texto nuevo usará una fuente parecida y puede verse un poco distinto."
+msgid "The original font doesn't have: {}. {} will be used."
+msgstr "La fuente original no tiene: {}. Se usará {}."
 
 #: ui/app.slint
 msgid "Replace anyway"

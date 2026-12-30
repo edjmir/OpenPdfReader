@@ -1732,7 +1732,26 @@ impl Insertion {
         Some(Self::Native { parts, advance })
     }
 
-    pub(crate) fn substitute(show: &Show, substitute: &crate::substitute_font::Substitute, text: &str) -> Self {
+    /// `glyphs` (code and width) of a font of the document, for `text`. A space
+    /// without a code is `gap` wide.
+    pub(crate) fn embedded(show: &Show, resource: String, glyphs: &[(Vec<u8>, f64)], text: &str, gap: f64) -> Self {
+        let widening = if glyphs.iter().any(|(code, _)| code.is_empty()) { gap } else { 0.0 };
+        let glyphs = glyphs
+            .iter()
+            .zip(text.chars())
+            .map(|((code, width), character)| {
+                (code.clone(), if code.is_empty() { 0.0 } else { show.advance(code, *width) }, character.is_whitespace())
+            })
+            .collect();
+        Self::Substitute { resource, glyphs, format: StringFormat::Hexadecimal, widening }
+    }
+
+    pub(crate) fn substitute(
+        show: &Show,
+        substitute: &crate::substitute_font::Substitute,
+        resource: String,
+        text: &str,
+    ) -> Self {
         let mut glyphs = Vec::new();
         let mut format = StringFormat::Literal;
         if let Object::String(bytes, written) = &substitute.text {
@@ -1742,7 +1761,7 @@ impl Insertion {
                 glyphs.push((code.to_vec(), show.advance(code, width), character.is_whitespace()));
             }
         }
-        Self::Substitute { resource: substitute.resource.clone(), glyphs, format, widening: 0.0 }
+        Self::Substitute { resource, glyphs, format, widening: 0.0 }
     }
 
     fn advance(&self) -> f64 {

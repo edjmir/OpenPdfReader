@@ -537,7 +537,7 @@ fn a_failed_match_near_an_unreadable_font_says_so() {
 #[test]
 fn an_unrepresentable_replacement_offers_the_fallback_font() {
     // The ligature font's CMap lacks 'v'/'e'/'s': the run itself can't draw
-    // "verse", but WinAnsi can — the check reports the fallback offer.
+    // "verse", but others can: the check reports the fallback offer.
     let edit = TextEdit {
         page: 0,
         original: "word".to_owned(),
@@ -549,9 +549,9 @@ fn an_unrepresentable_replacement_offers_the_fallback_font() {
         pdf_write::TextEditability::OkWithFallbackFont
     );
 
-    // Not even WinAnsi can show an arrow: still UnsupportedChars.
+    // No font has a character of private use at the end of Unicode.
     let edit = TextEdit {
-        replacement: "→".to_owned(),
+        replacement: "\u{10FFFD}".to_owned(),
         ..edit
     };
     assert_eq!(
@@ -1000,10 +1000,9 @@ fn the_substitute_is_the_embedded_system_font_when_installed() {
 }
 
 #[test]
-fn an_unmatchable_base_font_still_gets_the_base14_substitute() {
-    // system_font.pdf p2 names a font that cannot exist anywhere;
-    // fc-match's nearest guess must be rejected and base-14 Helvetica used
-    // (no embedded font program), still at the original 9.5pt.
+fn an_unknown_base_font_never_gets_one_that_claims_to_be_it() {
+    // system_font.pdf p2 names a font that cannot exist anywhere: the one used is
+    // the most alike, or Helvetica, still at the original 9.5pt.
     let target = temp_target("system-font-miss");
     let _ = std::fs::remove_file(&target);
 
@@ -1026,12 +1025,14 @@ fn an_unmatchable_base_font_still_gets_the_base14_substitute() {
     let substitutes = substitute_fonts(&reloaded, 2);
     assert_eq!(substitutes.len(), 1);
     let (_, substitute) = &substitutes[0];
-    // Unchanged from before the CID rework: the base-14 path is still a
-    // plain simple Type1 font with nothing embedded.
-    assert_eq!(name_of(substitute, b"Subtype"), "Type1");
-    assert_eq!(name_of(substitute, b"BaseFont"), "Helvetica");
-    assert_eq!(name_of(substitute, b"Encoding"), "WinAnsiEncoding");
-    assert!(substitute.get(b"FontDescriptor").is_err(), "base-14: nothing embedded");
+    if name_of(substitute, b"Subtype") == "Type1" {
+        assert_eq!(name_of(substitute, b"BaseFont"), "Helvetica");
+        assert!(substitute.get(b"FontDescriptor").is_err(), "base-14: nothing embedded");
+    } else {
+        assert_eq!(name_of(substitute, b"Subtype"), "Type0");
+        assert_eq!(name_of(substitute, b"Encoding"), "Identity-H");
+    }
+    assert!(ink(&target, 1) > 0);
 
     let tf_ops = page_tf_ops(&target, 2);
     assert!(tf_ops.iter().all(|(_, size)| (*size - 9.5).abs() < 0.001), "{tf_ops:?}");

@@ -353,6 +353,9 @@ export component AppWindow inherits Window {
     // font will be used. Set by Rust; a second submit confirms.
     in property <bool> edit-text-fallback-warning: false;
     // The longer line goes past the margin, or over something else. The same.
+    // What the original font lacks, and the font of the new text.
+    in property <string> edit-text-missing;
+    in property <string> edit-text-font;
     in property <bool> edit-text-margin-warning: false;
     in property <bool> edit-text-overlap-warning: false;
     in-out property <string> edit-text-replacement;
@@ -364,6 +367,11 @@ export component AppWindow inherits Window {
     in property <bool> edit-text-preview-off: false;
     // Where the dialog goes: 1 at the top, 2 at the bottom.
     in property <int> edit-text-place: 0;
+    // How tall the dialog is: it may cover the line it is about.
+    in-out property <length> edit-text-height;
+    callback edit-text-resized();
+    // Where the pages start in the window, when they are not scrolled.
+    out property <length> pages-top: canvas.absolute-position.y + canvas.inset;
     callback edit-text-requested();
     callback edit-text-submitted();
     callback edit-text-changed();
@@ -2463,6 +2471,8 @@ export component AppWindow inherits Window {
             own-focus: true;
             panel-width: 520px;
             place: root.edit-text-place;
+            init => { root.edit-text-height = self.taken-height; root.edit-text-resized(); }
+            changed taken-height => { root.edit-text-height = self.taken-height; root.edit-text-resized(); }
 
             VerticalLayout {
                 spacing: 10px;
@@ -2509,7 +2519,7 @@ export component AppWindow inherits Window {
                     tone: 2;
                 }
                 if root.edit-text-fallback-warning: DialogText {
-                    text: @tr("The original font doesn't have some of those characters. The new text will use a similar font and may look slightly different.");
+                    text: @tr("The original font doesn't have: {}. {} will be used.", root.edit-text-missing, root.edit-text-font);
                     tone: 3;
                 }
                 if root.edit-text-margin-warning: DialogText {

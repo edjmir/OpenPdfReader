@@ -6,7 +6,9 @@
 - typeset_xetex.pdf        XeTeX: CID fonts, each word placed on its own
 - typeset_libreoffice.pdf  LibreOffice: TrueType fonts, with space glyphs
 
-And aligned_*.pdf, by the same programs, with text aligned in every way.
+And aligned_*.pdf, by the same programs, with text aligned in every way; and
+letters_*.pdf, a line in each style without the letter g anywhere, so that no font
+has it. letters_classic.pdf is pdfTeX with the fonts of always (Computer Modern, OFL).
 
 The first ones hold the same page: single lines, a justified paragraph, bold, italics and a
 formula in a line, an underline, a link, two columns and a table. The fonts are
@@ -269,6 +271,46 @@ def made(folder: str, source: str, *command: str) -> str:
     return result
 
 
+LETTERS_TEX = r"""\documentclass{article}
+%s
+\pagestyle{empty}\setlength{\parindent}{0pt}\setlength{\parskip}{14pt}
+\begin{document}
+{\LARGE Una mina muy alta\par}
+Esta luna sale por la tarde
+
+\textbf{Otra rama seca del olmo}
+
+\textit{Quien mira el mar espera}
+
+\textsf{Esta sala tiene dos puertas}
+
+\texttt{Una lima para el metal}
+\end{document}
+"""
+
+
+def letters_odt() -> str:
+    line = '<text:p text:style-name="L"><text:span text:style-name="%s">%s</text:span></text:p>'
+    lines = [("T", "Una mina muy alta"), ("R", "Esta luna sale por la tarde"), ("B", "Otra rama seca del olmo"),
+             ("I", "Quien mira el mar espera"), ("S", "Esta sala tiene dos puertas"), ("M", "Una lima para el metal")]
+    look = ('<style:style style:name="%s" style:family="text"><style:text-properties fo:font-size="%spt" '
+            'style:font-name="%s" fo:font-weight="%s" fo:font-style="%s"/></style:style>')
+    looks = [("T", 17, "F", "normal", "normal"), ("R", 11, "F", "normal", "normal"), ("B", 11, "F", "bold", "normal"),
+             ("I", 11, "F", "normal", "italic"), ("S", 11, "S", "normal", "normal"), ("M", 11, "M", "normal", "normal")]
+    faces = "".join(f'<style:font-face style:name="{name}" svg:font-family="{family}"/>' for name, family in
+                    [("F", "&apos;Liberation Serif&apos;"), ("S", "&apos;Liberation Sans&apos;"), ("M", "&apos;Liberation Mono&apos;")])
+    return ('<?xml version="1.0" encoding="UTF-8"?><office:document '
+            'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+            'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
+            'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" '
+            'xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" '
+            'office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">'
+            f'<office:font-face-decls>{faces}</office:font-face-decls><office:automatic-styles>'
+            '<style:style style:name="L" style:family="paragraph"><style:paragraph-properties fo:margin-bottom="14pt"/></style:style>'
+            + "".join(look % one for one in looks) + "</office:automatic-styles><office:body><office:text>"
+            + "".join(line % one for one in lines) + "</office:text></office:body></office:document>")
+
+
 def main() -> None:
     words = {"justified": JUSTIFIED, "letters": LETTERS, "left": LEFT, "right": RIGHT}
     type1 = r"\usepackage[T1]{fontenc}\usepackage{lmodern}\input{glyphtounicode}\pdfgentounicode=1"
@@ -286,6 +328,14 @@ def main() -> None:
                 file.write(odt)
             shutil.copy(made(folder, f"{kind}_libreoffice.fodt", "soffice",
                              f"-env:UserInstallation=file://{folder}/profile", "--headless", "--convert-to", "pdf"), HERE)
+        for name, (command, fonts) in (engines | {"classic": ("pdflatex", "")}).items():
+            with open(os.path.join(folder, f"letters_{name}.tex"), "w", encoding="utf-8") as file:
+                file.write(LETTERS_TEX % fonts)
+            shutil.copy(made(folder, f"letters_{name}.tex", command, "-interaction=batchmode"), HERE)
+        with open(os.path.join(folder, "letters_libreoffice.fodt"), "w", encoding="utf-8") as file:
+            file.write(letters_odt())
+        shutil.copy(made(folder, "letters_libreoffice.fodt", "soffice",
+                         f"-env:UserInstallation=file://{folder}/profile", "--headless", "--convert-to", "pdf"), HERE)
 
 
 if __name__ == "__main__":

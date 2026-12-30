@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Encoding, Object, Stream};
 
+use crate::font_choice::FontLook;
 use crate::free_text::{helvetica_advance, win_ansi};
+use crate::system_font::measure;
 
 /// How the codes of a font read.
 pub(crate) enum Reading<'a> {
@@ -32,6 +34,10 @@ pub(crate) struct FontFacts<'a> {
     code_length: Option<usize>,
     widths: Option<Widths>,
     glyphs: Glyphs,
+    /// What its `/FontDescriptor` says of how it looks.
+    described: FontLook,
+    /// Its dictionary; `None` while it is being put together.
+    font: Option<&'a Dictionary>,
 }
 
 /// Which glyphs the file has.
@@ -71,6 +77,8 @@ impl<'a> FontFacts<'a> {
             code_length,
             widths,
             glyphs,
+            described: described(document, font),
+            font: Some(font),
         })
     }
 
@@ -83,7 +91,38 @@ impl<'a> FontFacts<'a> {
             code_length: Some(2),
             widths: Some(Widths::Cid { default: 0.0, map: widths }),
             glyphs: Glyphs::All,
+            described: FontLook::default(),
+            font: None,
         }
+    }
+
+    /// What it looks like, to find another one that does not stand out. `used`
+    /// are the codes the page draws with it.
+    pub(crate) fn look(&self, document: &Document, used: &HashSet<Vec<u8>>) -> FontLook {
+        let mut look = self.described.clone().named(self.base_font.as_deref());
+        let mut codes = HashMap::new();
+        for code in used {
+            let Some(text) = self.decode(code) else { continue };
+            let mut letters = text.chars();
+            if let (Some(letter), None) = (letters.next().filter(char::is_ascii_alphabetic), letters.next()) {
+                look.advances.extend(self.width(code).map(|width| (letter, width)));
+                codes.insert(letter, code.iter().fold(0_u16, |number, &byte| number << 8 | u16::from(byte)));
+            }
+        }
+        // The outlines are better than what is said of them, which some programs
+        // make up.
+        let (stem, x_height) = match &self.glyphs {
+            Glyphs::TrueType(program) => measure_true_type(program),
+            Glyphs::Named { program: Program::Compact(data), .. } => measure_compact(data),
+            // (A composite one: any other has said what glyphs it has.)
+            _ => match self.font.filter(|_| self.code_length == Some(2)) {
+                Some(font) => measure_composite(document, font, &codes),
+                None => (None, None),
+            },
+        };
+        look.stem = stem.or(look.stem);
+        look.x_height = x_height.or(look.x_height);
+        look
     }
 
     /// Splits a shown string into its codes. The whole of it is one code when
@@ -165,6 +204,86 @@ impl<'a> FontFacts<'a> {
     }
 }
 
+fn measure_true_type(program: &[u8]) -> (Option<f64>, Option<f64>) {
+    let Ok(face) = ttf_parser::Face::parse(program, 0) else { return (None, None) };
+    measure(1000.0 / f64::from(face.units_per_em()), |letter, builder| {
+        face.outline_glyph(true_type_glyph(&face, u32::from(letter), letter)?, builder).map(|_| ())
+    })
+}
+
+fn measure_compact(data: &[u8]) -> (Option<f64>, Option<f64>) {
+    let Some(table) = ttf_parser::cff::Table::parse(data) else { return (None, None) };
+    measure(f64::from(table.matrix().sx) * 1000.0, |letter, builder| {
+        let glyph = table.glyph_index_by_name(letter.encode_utf8(&mut [0; 4]))?;
+        table.outline(glyph, builder).ok().map(|_| ())
+    })
+}
+
+/// The same of a composite font, by the `codes` of its letters: `Identity-H`.
+fn measure_composite(document: &Document, font: &Dictionary, codes: &HashMap<char, u16>) -> (Option<f64>, Option<f64>) {
+    let program = |key: &[u8]| {
+        let stream = entry(document, descriptor_of(document, font)?, key)?.as_stream().ok()?;
+        stream.get_plain_content().ok()
+    };
+    if let Some(data) = program(b"FontFile3") {
+        let inside = ttf_parser::RawFace::parse(&data, 0)
+            .ok()
+            .and_then(|face| face.table(ttf_parser::Tag::from_bytes(b"CFF ")));
+        let Some(table) = ttf_parser::cff::Table::parse(inside.unwrap_or(&data)) else { return (None, None) };
+        return measure(f64::from(table.matrix().sx) * 1000.0, |letter, builder| {
+            let code = *codes.get(&letter)?;
+            let glyph = (0..table.number_of_glyphs())
+                .map(ttf_parser::GlyphId)
+                .find(|&glyph| table.glyph_cid(glyph) == Some(code))
+                .unwrap_or(ttf_parser::GlyphId(code));
+            table.outline(glyph, builder).ok().map(|_| ())
+        });
+    }
+    // With a map of its own, the codes are not the numbers of the glyphs.
+    let mapped = entry(document, font, b"DescendantFonts")
+        .and_then(|parts| document.dereference(parts.as_array().ok()?.first()?).ok()?.1.as_dict().ok())
+        .is_some_and(|part| entry(document, part, b"CIDToGIDMap").is_some_and(|map| map.as_stream().is_ok()));
+    let Some(data) = program(b"FontFile2").filter(|_| !mapped) else { return (None, None) };
+    let Ok(face) = ttf_parser::Face::parse(&data, 0) else { return (None, None) };
+    measure(1000.0 / f64::from(face.units_per_em()), |letter, builder| {
+        face.outline_glyph(ttf_parser::GlyphId(*codes.get(&letter)?), builder).map(|_| ())
+    })
+}
+
+/// What the `/FontDescriptor` says.
+fn described(document: &Document, font: &Dictionary) -> FontLook {
+    let Some(descriptor) = descriptor_of(document, font) else { return FontLook::default() };
+    let value = |key: &[u8]| entry(document, descriptor, key).and_then(number);
+    let flags = value(b"Flags").unwrap_or(0.0) as i64;
+    FontLook {
+        // Fonts that call themselves symbolic say nothing of this.
+        serif: if flags & 2 != 0 { Some(true) } else { (flags & 32 != 0).then_some(false) },
+        fixed: flags & 1 != 0,
+        italic: flags & 64 != 0 || value(b"ItalicAngle").is_some_and(|angle| angle.abs() > 1.0),
+        bold: flags & (1 << 18) != 0 || value(b"FontWeight").is_some_and(|weight| weight >= 600.0),
+        // Many programs write 80 for any font.
+        stem: value(b"StemV").filter(|&stem| stem > 20.0 && stem != 80.0),
+        x_height: value(b"XHeight").filter(|&height| height > 200.0),
+        advances: HashMap::new(),
+    }
+}
+
+/// The `/FontDescriptor`, which a composite font has in its only part.
+fn descriptor_of<'a>(document: &'a Document, font: &'a Dictionary) -> Option<&'a Dictionary> {
+    let font = match entry(document, font, b"DescendantFonts").and_then(|parts| parts.as_array().ok()) {
+        Some(parts) => document.dereference(parts.first()?).ok()?.1.as_dict().ok()?,
+        None => font,
+    };
+    entry(document, font, b"FontDescriptor")?.as_dict().ok()
+}
+
+/// Whether the file has the glyphs of `font`.
+pub(crate) fn is_embedded(document: &Document, font: &Dictionary) -> bool {
+    descriptor_of(document, font).is_some_and(|descriptor| {
+        [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"].iter().any(|key| descriptor.has(key))
+    })
+}
+
 impl Program {
     fn has(&self, name: &str) -> bool {
         match self {
@@ -186,13 +305,16 @@ fn true_type_has(program: &[u8], code: &[u8], character: char) -> bool {
     let (Ok(face), Some(&code)) = (ttf_parser::Face::parse(program, 0), code.first()) else {
         return false;
     };
-    let Some(cmap) = face.tables().cmap else { return false };
-    let code = u32::from(code);
-    let glyph = cmap.subtables.into_iter().find_map(|table| {
+    let glyph = true_type_glyph(&face, u32::from(code), character);
+    glyph.is_some_and(|glyph| character == ' ' || face.glyph_bounding_box(glyph).is_some())
+}
+
+/// The glyph that a simple TrueType font draws for `code`, which reads `character`.
+fn true_type_glyph(face: &ttf_parser::Face<'_>, code: u32, character: char) -> Option<ttf_parser::GlyphId> {
+    face.tables().cmap?.subtables.into_iter().find_map(|table| {
         let wanted: &[u32] = if table.is_unicode() { &[u32::from(character)] } else { &[code, 0xF000 + code] };
         wanted.iter().find_map(|&point| table.glyph_index(point)).filter(|glyph| glyph.0 != 0)
-    });
-    glyph.is_some_and(|glyph| character == ' ' || face.glyph_bounding_box(glyph).is_some())
+    })
 }
 
 /// Whether lopdf's decoding of this font can be trusted. lopdf never
