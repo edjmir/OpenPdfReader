@@ -4090,6 +4090,7 @@ dependencies = [
  "lopdf",
  "pdf-core",
  "pdf-render",
+ "rustix 1.1.4",
  "subsetter",
  "thiserror 2.0.18",
  "ttf-parser",

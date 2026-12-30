@@ -13,7 +13,7 @@ use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery, mock_
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, SharedString};
 
-use crate::{AppWindow, SignedStep};
+use crate::{AppWindow, LossStep, SignedStep};
 use crate::app::{AppState, Tool};
 use crate::bindings::{self, SharedAppState};
 use crate::interface_settings::{InterfaceSettings, LanguageChoice};
@@ -275,6 +275,16 @@ fn every_control_has_a_name_and_a_state() {
         screen.check_names("signed");
         screen.press(Key::Escape);
         assert_eq!(screen.window.get_signed_step(), SignedStep::None);
+    }
+    screen.window.set_loss_protection(true);
+    screen.window.set_loss_signatures(true);
+    let steps = [LossStep::Extract, LossStep::Merge, LossStep::Export, LossStep::SaveOtherMethod, LossStep::SaveUnprotected];
+    for step in steps {
+        screen.window.set_loss_step(step);
+        screen.settle();
+        screen.check_names("something lost");
+        screen.press(Key::Escape);
+        assert_eq!(screen.window.get_loss_step(), LossStep::None);
     }
     screen.window.invoke_organizer_toggle_requested();
     screen.settle();

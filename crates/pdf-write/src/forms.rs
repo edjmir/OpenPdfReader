@@ -31,9 +31,7 @@ pub fn list_fields(
     source: &std::path::Path,
     password: Option<&str>,
 ) -> Result<Vec<FormField>, WriteError> {
-    let source_file = crate::encrypt::resolve_source(source, password, source)?;
-    let document =
-        Document::load(source_file.path()).map_err(|error| WriteError::Load(error.to_string()))?;
+    let document = crate::encrypt::load(source, password)?;
 
     let mut fields = Vec::new();
     let mut visited = HashSet::new();

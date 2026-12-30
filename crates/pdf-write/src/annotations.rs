@@ -50,9 +50,7 @@ pub fn list_annotations(
     source: &Path,
     password: Option<&str>,
 ) -> Result<Vec<PdfAnnotation>, WriteError> {
-    let source_file = crate::encrypt::resolve_source(source, password, source)?;
-    let document =
-        Document::load(source_file.path()).map_err(|error| WriteError::Load(error.to_string()))?;
+    let document = crate::encrypt::load(source, password)?;
     Ok(collect_annotations(&document))
 }
 

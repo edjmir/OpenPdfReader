@@ -82,9 +82,7 @@ fn unit_square_bounds(matrix: Matrix) -> (f64, f64, f64, f64) {
 /// One entry per *occurrence*: an object drawn on three pages yields three
 /// entries sharing an [`ImageId`] and reporting `pages_used == 3`.
 pub fn list_images(source: &Path, password: Option<&str>) -> Result<Vec<PdfImage>, WriteError> {
-    let source_file = crate::encrypt::resolve_source(source, password, source)?;
-    let document =
-        Document::load(source_file.path()).map_err(|error| WriteError::Load(error.to_string()))?;
+    let document = crate::encrypt::load(source, password)?;
     Ok(collect_images(&document))
 }
 

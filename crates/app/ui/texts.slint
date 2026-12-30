@@ -22,6 +22,9 @@ export enum StampProblem { gone, taken, no-name, dot, characters, long, unreadab
 
 // What would leave the digital signatures without value.
 export enum SignedStep { none, save, save-as, protect }
+// What is about to be made without the protection, or the valid signatures, of the
+// document; or saved, when its protection can't be kept.
+export enum LossStep { none, extract, merge, export, save-other-method, save-unprotected }
 
 // What a copy has that the original has not, for the name of its file.
 export enum CopyKind {
@@ -85,6 +88,9 @@ export global Texts {
     }
     public pure function image-not-included(name: string) -> string {
         return @tr("The new image “{}” can't be read. Put the file back where it was, or replace the image with another one, and try again.", name);
+    }
+    public pure function locked(name: string) -> string {
+        return @tr("“{}” needs a password to open, so it can't be added. Leave it out and try again.", name);
     }
     public pure function field-not-included(name: string) -> string {
         return @tr("The form field “{}” can't be filled in. Undo that change with Ctrl+Z and try again.", name);
@@ -203,6 +209,9 @@ export global Texts {
     // Saving, exporting, printing.
     public pure function saving(name: string) -> string { return @tr("Saving {}…", name); }
     public pure function saved(path: string) -> string { return @tr("Saved to {}", path); }
+    public pure function saved-weak(path: string) -> string {
+        return @tr("Saved to {}. It keeps its original protection, which is old and weak: File > Protect… makes a copy with a strong one.", path);
+    }
     public pure function protected-saved(path: string) -> string { return @tr("Protected copy saved to {}", path); }
     public pure function image-saved(path: string) -> string { return @tr("Image saved to {}", path); }
     public pure function page-exported(page: int, path: string) -> string {

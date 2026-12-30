@@ -23,17 +23,7 @@ pub fn signature_coverage(
 ) -> Result<HashMap<String, SignatureCoverage>, WriteError> {
     // The ranges are about the file as it is, whether or not it is encrypted.
     let bytes = std::fs::read(source).map_err(|error| WriteError::Load(error.to_string()))?;
-    let readable = match password {
-        // Decrypted beside the other temporary files: the folder of the
-        // document may be read-only.
-        Some(_) => {
-            let name = format!("openpdfreader-signatures-{}.pdf", std::process::id());
-            crate::encrypt::resolve_source(source, password, &std::env::temp_dir().join(name))?
-        }
-        None => crate::encrypt::resolve_source(source, None, source)?,
-    };
-    let document =
-        Document::load(readable.path()).map_err(|error| WriteError::Load(error.to_string()))?;
+    let document = crate::encrypt::load_bytes(source, &bytes, password)?;
 
     let mut found = HashMap::new();
     let mut visited = HashSet::new();

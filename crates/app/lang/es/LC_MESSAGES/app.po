@@ -2642,3 +2642,57 @@ msgstr "Este documento es grande: la página cambiará al pulsar Reemplazar."
 
 msgid "Justified, the spaces between the words would be too wide or too narrow. Align the line to the left, or change the text."
 msgstr "Justificada, los espacios entre las palabras quedarían demasiado abiertos o cerrados. Alinea la línea a la izquierda o cambia el texto."
+
+msgid "“{}” needs a password to open, so it can't be added. Leave it out and try again."
+msgstr "«{}» necesita una contraseña para abrirse y no se puede añadir. Déjalo fuera e inténtalo de nuevo."
+
+msgid "Saved to {}. It keeps its original protection, which is old and weak: File > Protect… makes a copy with a strong one."
+msgstr "Guardado en {}. Conserva su protección original, que es antigua y débil: Archivo > Proteger… crea una copia con una fuerte."
+
+msgid "The protection of this file can't stay as it is"
+msgstr "La protección de este archivo no puede quedar como está"
+
+msgid "The new file will not be protected"
+msgstr "El archivo nuevo no estará protegido"
+
+msgid "The signatures will not be valid in the new file"
+msgstr "Las firmas no serán válidas en el archivo nuevo"
+
+msgid "This document has a password or limits what can be done with it. What you extract will have neither: anyone with the new file will be able to open it."
+msgstr "Este documento tiene contraseña o limita lo que se puede hacer con él. Lo que extraigas no tendrá ni una cosa ni la otra: cualquiera que tenga el archivo nuevo podrá abrirlo."
+
+msgid "One of the documents has a password or limits what can be done with it. The merged file will have neither: anyone with it will be able to open it."
+msgstr "Uno de los documentos tiene contraseña o limita lo que se puede hacer con él. El archivo combinado no tendrá ni una cosa ni la otra: cualquiera que lo tenga podrá abrirlo."
+
+msgid "This document has a password or limits what can be done with it. The image will have neither: anyone with it will be able to see it."
+msgstr "Este documento tiene contraseña o limita lo que se puede hacer con él. La imagen no tendrá ni una cosa ni la otra: cualquiera que la tenga podrá verla."
+
+msgid "Its passwords and limits can be kept, but not its old encryption. You can save it with a stronger one, or without any protection."
+msgstr "Se pueden conservar sus contraseñas y sus límites, pero no su cifrado antiguo. Puedes guardarlo con uno más fuerte o sin ninguna protección."
+
+msgid "Its passwords and limits can't be kept. You can save it without them, and then anyone with the file will be able to open it. If you cancel, your changes stay here."
+msgstr "No se pueden conservar sus contraseñas ni sus límites. Puedes guardarlo sin ellos, y entonces cualquiera que tenga el archivo podrá abrirlo. Si cancelas, tus cambios siguen aquí."
+
+msgid "One of the documents has digital signatures, and they only hold for the original file: they will not be valid in the merged one. The original stays as it is."
+msgstr "Uno de los documentos tiene firmas digitales, que solo valen para el archivo original: no serán válidas en el combinado. El original queda como está."
+
+msgid "Its digital signatures only hold for the original file: they will not be valid in the new one. The original stays as it is."
+msgstr "Sus firmas digitales solo valen para el archivo original: no serán válidas en el nuevo. El original queda como está."
+
+msgid "Save without password"
+msgstr "Guardar sin contraseña"
+
+msgid "Extract anyway"
+msgstr "Extraer de todos modos"
+
+msgid "Merge anyway"
+msgstr "Combinar de todos modos"
+
+msgid "Export anyway"
+msgstr "Exportar de todos modos"
+
+msgid "Save with the stronger one"
+msgstr "Guardar con el más fuerte"
+
+msgid "The saved file will keep its protection, which is old and weak. File > Protect… makes a copy with a strong one."
+msgstr "El archivo guardado conservará su protección, que es antigua y débil. Archivo > Proteger… crea una copia con una fuerte."

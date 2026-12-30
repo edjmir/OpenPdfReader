@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use pdf_core::{PdfDocument, RenderedPage, Rotation};
 use pdf_render::PopplerDocument;
-use pdf_write::{Edits, Encryption};
+use pdf_write::{Edits, Encryption, Keep, Scratch};
 
 use crate::app::AppState;
 use crate::error::AppError;
@@ -23,6 +23,8 @@ pub struct Output {
     pub edits: Edits,
     /// Whether the file on disk is not what is on screen.
     changed: bool,
+    /// How much of the protection of the document its saved copy must have.
+    pub keep: Keep,
 }
 
 impl Output {
@@ -49,6 +51,7 @@ impl Output {
             source: document.path().to_path_buf(),
             edits,
             changed: state.has_unsaved_edits(),
+            keep: Keep::Everything,
         })
     }
 
@@ -72,8 +75,20 @@ impl Output {
         self
     }
 
+    /// The document with its changes, protected as it was.
     pub fn save(&self, target: &Path) -> Result<(), AppError> {
+        Ok(pdf_write::save_keeping_protection(&self.source, target, &self.edits, self.keep)?)
+    }
+
+    /// As [`Self::save`], without the protection of the document: the parts of
+    /// it that are taken elsewhere have none. The user is told before.
+    pub fn save_open(&self, target: &Path) -> Result<(), AppError> {
         Ok(pdf_write::save_with_edits(&self.source, target, &self.edits)?)
+    }
+
+    /// The same in a copy that is not to stay.
+    pub fn scratch(&self) -> Result<Scratch, AppError> {
+        Ok(pdf_write::scratch_with_edits(&self.source, &self.edits)?)
     }
 
     /// "Save As…": with nothing changed, the very same file.
@@ -91,6 +106,12 @@ impl Output {
     pub fn save_apart(&self, target: &Path) -> Result<(), AppError> {
         self.refuse_source(target)?;
         self.save(target)
+    }
+
+    /// As [`Self::save_open`], for a file that is not to replace the open document.
+    pub fn save_open_apart(&self, target: &Path) -> Result<(), AppError> {
+        self.refuse_source(target)?;
+        self.save_open(target)
     }
 
     pub fn save_protected(&self, target: &Path, encryption: &Encryption) -> Result<(), AppError> {
@@ -116,28 +137,79 @@ impl Output {
             };
             return Ok(document.render_page(page, export_scale(), Rotation::R0)?);
         }
-        let folder = PrivateFolder::new("export")?;
-        let copy = folder.file();
-        self.only(vec![page]).save(&copy)?;
-        Ok(PopplerDocument::open(&copy)?.render_page(0, export_scale(), Rotation::R0)?)
+        let copy = self.only(vec![page]).scratch()?;
+        Ok(PopplerDocument::open(copy.path())?.render_page(0, export_scale(), Rotation::R0)?)
     }
 }
 
-/// A folder for a copy on its way elsewhere, which nobody else can read: the
-/// document may be a protected one. It goes away with this value.
+/// Removes what versions before this one left in the folder of temporary files
+/// when they did not end well: copies of documents, some without the password of
+/// the original. Those of another window that is open are left alone.
+pub fn clear_leftovers(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(process) = name.to_str().and_then(owner_of_leftover) else { continue };
+        if is_ours(&entry) && !is_running(process) {
+            let path = entry.path();
+            let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            if let Err(error) = removed {
+                eprintln!("could not remove {}: {error}", path.display());
+            }
+        }
+    }
+}
+
+/// The number of the process that made the file or folder called `name`, if it
+/// is one of the copies.
+fn owner_of_leftover(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("openpdfreader-")?;
+    if let Some(rest) = rest.strip_prefix("signatures-") {
+        return rest.split_once(".pdf")?.0.parse().ok();
+    }
+    let rest = ["text-", "export-", "print-", "copy-"].into_iter().find_map(|purpose| rest.strip_prefix(purpose))?;
+    let (process, number) = rest.split_once('-')?;
+    number.parse::<u64>().ok()?;
+    process.parse().ok()
+}
+
+/// Anybody can write in the folder of temporary files.
+#[cfg(target_os = "linux")]
+fn is_ours(entry: &std::fs::DirEntry) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // (Of a link, this is about the link itself.)
+    let (Ok(there), Ok(here)) = (entry.metadata(), std::fs::metadata("/proc/self")) else { return false };
+    there.uid() == here.uid() && !there.is_symlink()
+}
+
+#[cfg(target_os = "linux")]
+fn is_running(process: u32) -> bool {
+    Path::new("/proc").join(process.to_string()).exists()
+}
+
+/// Elsewhere there is no way to tell without `unsafe`: nothing is removed.
+#[cfg(not(target_os = "linux"))]
+fn is_ours(_entry: &std::fs::DirEntry) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_running(_process: u32) -> bool {
+    true
+}
+
+/// A folder for the files of a test. It goes away with this value.
+#[cfg(test)]
 pub struct PrivateFolder(PathBuf);
 
+#[cfg(test)]
 impl PrivateFolder {
     pub fn new(purpose: &str) -> Result<Self, AppError> {
-        // Several can be in use at once.
         static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let number = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir()
             .join(format!("openpdfreader-{purpose}-{}-{number}", std::process::id()));
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&path).map_err(|source| AppError::Io { path: path.clone(), source })?;
+        std::fs::create_dir(&path).map_err(|source| AppError::Io { path: path.clone(), source })?;
         Ok(Self(path))
     }
 
@@ -146,11 +218,10 @@ impl PrivateFolder {
     }
 }
 
+#[cfg(test)]
 impl Drop for PrivateFolder {
     fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_dir_all(&self.0) {
-            eprintln!("could not remove {}: {error}", self.0.display());
-        }
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -334,6 +405,37 @@ mod tests {
             owner_password: password.to_owned(),
             permissions: Permissions { print: true, copy: true, modify: true, annotate: true },
         }
+    }
+
+    #[test]
+    fn leftovers_of_programs_that_ended_are_removed_and_nothing_else() {
+        let own = PrivateFolder::new("leftovers").unwrap();
+        let folder = own.file().parent().unwrap().to_path_buf();
+        // One that is over: its number is not in use yet.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let (over, here) = (child.id(), std::process::id());
+        child.wait().unwrap();
+        let stay = [
+            format!("openpdfreader-text-{here}-0"),
+            format!("openpdfreader-bindings-test-{over}-0"),
+            format!("other-text-{over}-0"),
+            "openpdfreader-text-notes-1".to_owned(),
+        ];
+        let go = [format!("openpdfreader-text-{over}-0"), format!("openpdfreader-print-{over}-12")];
+        for name in stay.iter().chain(&go) {
+            std::fs::create_dir(folder.join(name)).unwrap();
+            std::fs::write(folder.join(name).join("copy.pdf"), "x").unwrap();
+        }
+        let decrypted = folder.join(format!("openpdfreader-signatures-{over}.pdf.openpdfreader.decrypt"));
+        std::fs::write(&decrypted, "x").unwrap();
+        // A link of another's making is not followed.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(folder.join(&stay[2]), folder.join(format!("openpdfreader-text-{over}-7"))).unwrap();
+
+        clear_leftovers(&folder);
+        #[cfg(target_os = "linux")]
+        assert!(go.iter().all(|name| !folder.join(name).exists()) && !decrypted.exists());
+        assert!(stay.iter().all(|name| folder.join(name).join("copy.pdf").exists()));
     }
 
     #[test]

@@ -29,7 +29,7 @@
 //! outcome.
 
 use crate::error::AppError;
-use crate::outputs::{Output, PrivateFolder};
+use crate::outputs::Output;
 
 /// Everything the print job needs, snapshotted before the dialog opens (no
 /// application state may be borrowed across an await).
@@ -80,20 +80,14 @@ impl PrintRequest {
     }
 }
 
-/// Bakes the pending edits into a temp PDF and returns it opened for reading.
-///
-/// The file is **unlinked as soon as it is open**: the portal only ever sees
-/// the descriptor, so the bytes stay reachable for as long as the job needs
-/// them while nothing is left behind on disk. It lives in a private folder of
-/// the system's temp directory, never beside the user's document.
+/// Bakes the pending edits into a copy, opened for reading. The portal only ever
+/// sees the descriptor: the copy has no name in any folder, and lasts as long as
+/// the job needs it.
 pub(crate) fn spool(output: &Output) -> Result<std::fs::File, AppError> {
-    let folder = PrivateFolder::new("print")?;
-    let target = folder.file();
-    output.save(&target)?;
     // Better no paper than one that lacks a change: the system's filters lose
     // some annotations.
-    pdf_write::flatten_for_printing(&target)?;
-    std::fs::File::open(&target).map_err(|source| AppError::Io { path: target, source })
+    let copy = pdf_write::flatten_for_printing(output.scratch()?)?;
+    copy.into_file().map_err(|source| AppError::Io { path: output.source.clone(), source })
 }
 
 /// Runs the whole print conversation. `preparing` is told when the

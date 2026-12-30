@@ -18,6 +18,7 @@ mod merge;
 mod pages;
 mod rich_text;
 mod rotation;
+mod scratch;
 mod signatures;
 mod substitute_font;
 mod system_font;
@@ -28,7 +29,11 @@ mod text_layer;
 mod text_layout;
 mod text_lines;
 
-pub use encrypt::{flatten_for_printing, save_encrypted, Encryption, Permissions};
+pub use encrypt::{
+    flatten_for_printing, is_signed, protection, save_encrypted, save_keeping_protection, Encryption, Keep,
+    Permissions, Protection,
+};
+pub use scratch::Scratch;
 pub use annotations::list_annotations;
 pub use forms::list_fields;
 pub use signatures::signature_coverage;
@@ -50,6 +55,8 @@ use pdf_core::{
     AnnotationId, FormFill, FreeText, ImageEdit, Markup, PageRotation, PageText, Stamp, TextEdit,
 };
 use thiserror::Error;
+
+use crate::scratch::Replacement;
 
 /// Errors produced by the write path. Messages may be shown to the user.
 #[derive(Debug, Error)]
@@ -75,6 +82,17 @@ pub enum WriteError {
     #[error("qpdf is not installed or not on PATH")]
     NoQpdf,
 
+    /// Nothing is written: whether to go on without it is for the user to say.
+    #[error("The protection of the document cannot be kept (only the method changes: {only_method})")]
+    ProtectionNotKept {
+        /// The passwords and the permissions can be kept.
+        only_method: bool,
+    },
+
+    /// A document to append needs a password.
+    #[error("{0} needs a password")]
+    Locked(PathBuf),
+
     /// Nothing is written then: a copy that lacks a change without saying so
     /// is worse than none.
     #[error("A change cannot be included: {0:?}")]
@@ -98,18 +116,13 @@ pub enum Change {
 /// Copies `source` to `target` byte by byte: what is signed stays signed, what
 /// is protected stays protected.
 pub fn copy_exactly(source: &Path, target: &Path) -> Result<(), WriteError> {
-    let temp = temp_path(target);
-    let copied = std::fs::File::open(source)
-        .and_then(|mut from| {
-            let mut to = std::fs::File::create(&temp)?;
-            std::io::copy(&mut from, &mut to)?;
-            to.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&temp, target));
-    copied.map_err(|error| {
-        let _ = std::fs::remove_file(&temp);
-        WriteError::Save(error.to_string())
-    })
+    let copied = Replacement::new(target).and_then(|replacement| {
+        let mut from = std::fs::File::open(source)?;
+        let mut to = std::fs::File::options().write(true).open(replacement.path())?;
+        std::io::copy(&mut from, &mut to)?;
+        replacement.finish()
+    });
+    copied.map_err(|error| WriteError::Save(error.to_string()))
 }
 
 /// The pending edits one save applies, all optional (defaults are no-ops).
@@ -160,16 +173,33 @@ pub struct Edits {
 /// refer to the source order, so they travel with their page), then pages
 /// are reordered, and only then other documents are appended — so every
 /// per-page edit stays confined to the primary.
-/// The copy is written next to `target`, re-parsed as a sanity check, and
+/// The copy is re-parsed as a sanity check, written next to `target`, and
 /// only then renamed onto `target` (atomic on the same filesystem);
 /// `source` is never touched.
+///
+/// The copy has no password, even if `source` has: see
+/// [`save_keeping_protection`].
 pub fn save_with_edits(source: &Path, target: &Path, edits: &Edits) -> Result<(), WriteError> {
-    // An encrypted source is decrypted into a temp first (lopdf cannot parse
-    // one); the guard deletes that temp when this function returns.
-    let source_file = encrypt::resolve_source(source, edits.source_password.as_deref(), target)?;
-    let mut document = Document::load(source_file.path())
-        .map_err(|error| WriteError::Load(error.to_string()))?;
+    let bytes = written(&mut edited(source, edits)?)?;
+    Replacement::new(target)
+        .and_then(|replacement| {
+            std::fs::write(replacement.path(), &bytes)?;
+            replacement.finish()
+        })
+        .map_err(|error| WriteError::Save(error.to_string()))
+}
 
+/// As [`save_with_edits`], for a copy that is not to stay.
+pub fn scratch_with_edits(source: &Path, edits: &Edits) -> Result<Scratch, WriteError> {
+    let bytes = written(&mut edited(source, edits)?)?;
+    let copy = Scratch::new().map_err(|error| WriteError::Save(error.to_string()))?;
+    copy.write(&bytes).map_err(|error| WriteError::Save(error.to_string()))?;
+    Ok(copy)
+}
+
+/// `source` with `edits` applied.
+pub(crate) fn edited(source: &Path, edits: &Edits) -> Result<Document, WriteError> {
+    let mut document = encrypt::load(source, edits.source_password.as_deref())?;
     forms::fill_fields(&mut document, &edits.form_values)?;
     text_edit::apply_text_edits(&mut document, &edits.text_edits)?;
     images::replace_images(&mut document, &edits.image_edits)?;
@@ -181,29 +211,13 @@ pub fn save_with_edits(source: &Path, target: &Path, edits: &Edits) -> Result<()
     rotation::add_rotations(&mut document, &edits.rotations)?;
     pages::reorder_pages(&mut document, &edits.page_order)?;
     merge::append_documents(&mut document, &edits.merge_with)?;
-
-    let temp = temp_path(target);
-    document
-        .save(&temp)
-        .map_err(|error| WriteError::Save(error.to_string()))?;
-
-    // Verify before letting the file reach the target name: lopdf must be
-    // able to re-parse its own output.
-    if let Err(error) = Document::load(&temp) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(WriteError::Verify(error.to_string()));
-    }
-
-    std::fs::rename(&temp, target).map_err(|error| {
-        let _ = std::fs::remove_file(&temp);
-        WriteError::Save(error.to_string())
-    })
+    Ok(document)
 }
 
-/// A sibling path in `target`'s directory, so the final rename stays on one
-/// filesystem (rename across filesystems is not atomic — nor possible).
-pub(crate) fn temp_path(target: &Path) -> PathBuf {
-    let mut name = target.file_name().unwrap_or_default().to_owned();
-    name.push(".openpdfreader.tmp");
-    target.with_file_name(name)
+/// The bytes of `document`, once lopdf has been able to re-parse them.
+pub(crate) fn written(document: &mut Document) -> Result<Vec<u8>, WriteError> {
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).map_err(|error| WriteError::Save(error.to_string()))?;
+    Document::load_mem(&bytes).map_err(|error| WriteError::Verify(error.to_string()))?;
+    Ok(bytes)
 }

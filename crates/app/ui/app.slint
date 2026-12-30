@@ -19,7 +19,7 @@ import { OrganizerGrid, GridCell } from "organizer.slint";
 import { FocusRing, Keyboard, Zone } from "controls.slint";
 import { StampLibrary, StampRow } from "stamp_library.slint";
 import { FontPicker } from "font_picker.slint";
-import { CopyKind, LinkProblem, SignatureState, SignedStep, StampProblem, Texts, Why } from "texts.slint";
+import { CopyKind, LinkProblem, LossStep, SignatureState, SignedStep, StampProblem, Texts, Why } from "texts.slint";
 import { MenuKeys, MenuLayer, MenuRow, MenuTitle } from "menu.slint";
 
 // One digital signature, precomputed by Rust for the signatures panel.
@@ -30,7 +30,7 @@ export struct SignatureRow {
     kind: int,        // 1 = warning, 2 = error
 }
 
-export { Theme, Texts, Why, StampProblem, CopyKind, SignatureState, SignedStep, LinkProblem }
+export { Theme, Texts, Why, StampProblem, CopyKind, SignatureState, SignedStep, LinkProblem, LossStep }
 export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow, PaletteColor, MenuKeys, MenuRow }
 
 export component AppWindow inherits Window {
@@ -410,6 +410,14 @@ export component AppWindow inherits Window {
     in property <string> close-next;
     // What would spoil the digital signatures, while it is being asked.
     in property <SignedStep> signed-step: SignedStep.none;
+    in property <LossStep> loss-step: LossStep.none;
+    // What there is to lose.
+    in property <bool> loss-protection: false;
+    in property <bool> loss-signatures: false;
+    // 0 cancel, 1 go on, 2 save without protection.
+    callback loss-answered(int);
+    // The document is protected with an old encryption, and will stay so.
+    in property <bool> weak-protection: false;
     // Organizer mode: the content area shows a multi-select thumbnail
     // grid instead of the reading view (toolbar "Organize" / F8).
     in property <bool> organizer: false;
@@ -778,7 +786,7 @@ export component AppWindow inherits Window {
     // by `enabled`) — otherwise Ctrl+O would fire behind the password prompt.
     property <bool> modal-open: root.password-prompt || root.encrypt-prompt
         || root.image-prompt || root.edit-text-prompt
-        || root.signatures-prompt || root.stamps-prompt || root.close-prompt || root.signed-step != SignedStep.none
+        || root.signatures-prompt || root.stamps-prompt || root.close-prompt || root.signed-step != SignedStep.none || root.loss-step != LossStep.none
         || root.info-dialog != 0 || root.writing != "";
     // Menu entries that need a document, plus the modal guard.
     property <bool> menu-ready: root.page-count > 0 && !root.modal-open;
@@ -1566,6 +1574,13 @@ export component AppWindow inherits Window {
             if (root.signed-step != SignedStep.none) {
                 if (event.text == Key.Escape) {
                     root.signed-cancel();
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.loss-step != LossStep.none) {
+                if (event.text == Key.Escape) {
+                    root.loss-answered(0);
                     return accept;
                 }
                 return reject;
@@ -2774,6 +2789,11 @@ export component AppWindow inherits Window {
                         : @tr("Save your changes before opening “{}”?", root.close-next);
                     spoken: true;
                 }
+                if root.weak-protection: DialogText {
+                    text: @tr("The saved file will keep its protection, which is old and weak. File > Protect… makes a copy with a strong one.");
+                    tone: 1;
+                    spoken: true;
+                }
                 HorizontalLayout {
                     spacing: 8px;
                     PushButton {
@@ -2795,6 +2815,61 @@ export component AppWindow inherits Window {
                         primary: true;
                         init => { self.focus(); }
                         clicked => { root.close-save(); }
+                    }
+                }
+            }
+        }
+
+        if root.loss-step != LossStep.none: Dialog {
+            property <bool> saving: root.loss-step == LossStep.save-other-method || root.loss-step == LossStep.save-unprotected;
+            icon: Icons.triangle-alert;
+            title: self.saving ? @tr("The protection of this file can't stay as it is")
+                : root.loss-protection ? @tr("The new file will not be protected")
+                : @tr("The signatures will not be valid in the new file");
+            own-focus: true;
+            panel-width: 600px;
+
+            VerticalLayout {
+                spacing: 16px;
+                if root.loss-protection: DialogText {
+                    text: root.loss-step == LossStep.extract
+                        ? @tr("This document has a password or limits what can be done with it. What you extract will have neither: anyone with the new file will be able to open it.")
+                        : root.loss-step == LossStep.merge
+                        ? @tr("One of the documents has a password or limits what can be done with it. The merged file will have neither: anyone with it will be able to open it.")
+                        : root.loss-step == LossStep.export
+                        ? @tr("This document has a password or limits what can be done with it. The image will have neither: anyone with it will be able to see it.")
+                        : root.loss-step == LossStep.save-other-method
+                        ? @tr("Its passwords and limits can be kept, but not its old encryption. You can save it with a stronger one, or without any protection.")
+                        : @tr("Its passwords and limits can't be kept. You can save it without them, and then anyone with the file will be able to open it. If you cancel, your changes stay here.");
+                    spoken: true;
+                }
+                if root.loss-signatures: DialogText {
+                    text: root.loss-step == LossStep.merge
+                        ? @tr("One of the documents has digital signatures, and they only hold for the original file: they will not be valid in the merged one. The original stays as it is.")
+                        : @tr("Its digital signatures only hold for the original file: they will not be valid in the new one. The original stays as it is.");
+                    spoken: true;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if saving: PushButton {
+                        text: @tr("Save without password");
+                        clicked => { root.loss-answered(2); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    PushButton {
+                        text: @tr("Cancel");
+                        primary: root.loss-step == LossStep.save-unprotected;
+                        init => { if (root.loss-step == LossStep.save-unprotected) { self.focus(); } }
+                        clicked => { root.loss-answered(0); }
+                    }
+                    if root.loss-step != LossStep.save-unprotected: PushButton {
+                        text: root.loss-step == LossStep.extract ? @tr("Extract anyway")
+                            : root.loss-step == LossStep.merge ? @tr("Merge anyway")
+                            : root.loss-step == LossStep.export ? @tr("Export anyway")
+                            : @tr("Save with the stronger one");
+                        primary: true;
+                        init => { self.focus(); }
+                        clicked => { root.loss-answered(1); }
                     }
                 }
             }

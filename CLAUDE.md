@@ -107,7 +107,7 @@ OpenPdfReader/
 │   ├── pdf-render/            ← Poppler-backed reading/rendering
 │   │   └── src/{lib.rs, document.rs, renderer.rs, memory.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
 │   ├── pdf-write/             ← lopdf/qpdf-backed manipulation
-│   │   └── src/{lib.rs, annotations.rs, content_stream.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, signatures.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, field_look.rs, text_edit.rs, text_lines.rs, text_align.rs, font_facts.rs, system_font.rs, substitute_font.rs, images.rs}
+│   │   └── src/{lib.rs, annotations.rs, content_stream.rs, scratch.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, signatures.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, field_look.rs, text_edit.rs, text_lines.rs, text_align.rs, font_facts.rs, system_font.rs, substitute_font.rs, images.rs}
 │   ├── pdf-ocr/               ← Tesseract-backed recognition (leptess)
 │   │   └── src/lib.rs
 │   └── app/                   ← The Slint application
@@ -229,6 +229,7 @@ subsetter = { version = "0.2.6", default-features = false, features = ["variable
 image = "0.25"               # PNG/JPEG codecs (default-features off, png+jpeg only): encoding for page export in `app`, decoding for image replacement in `pdf-write`
 unicode-normalization = "0.1.25"  # pdf-render only: strips accents from a search query; already in the lock (net cost zero)
 sys-locale = "0.3.2"         # app only: the language of the system; already in the lock through Slint
+rustix = { version = "1.1", features = ["fs"] }  # pdf-write, Linux only: copies in memory (memfd) without `unsafe`; already in the lock
 leptess = "0.14"             # Tesseract + Leptonica OCR bindings (MIT; verified 0.14.0, 2026-07-19)
 # qpdf                       # encryption via the qpdf *CLI* (subprocess, not a crate) — see two-engine note
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "print"] }  # app only, and only on cfg(unix): the system print dialog via org.freedesktop.portal.Print. default-features off drops its tokio default; "async-io" reuses the zbus stack Slint already links and the per-portal "print" feature compiles one interface — **net cost in the lock is ashpd itself and nothing else**
@@ -2681,11 +2682,7 @@ every alphabet is kept; right-to-left words are written backwards, as they are s
 *qpdf missing*: `WriteError::NoQpdf`; printing stops if there is something to flatten.
 *Leaving the program*: dropping `RenderWorker` waits for its thread, or Poppler could go
 away under it and crash. Nothing may keep the window's closures alive after it.
-*Known gaps*: merging and extracting from a signed document give no warning. Saving
-changes to a document opened with a password writes it without one, with no warning.
-After several documents of the same signer, two of them open at once (as while opening
-the next), NSS may say `SEC_ERROR_REUSED_ISSUER_AND_SERIAL`, and the certificate is shown
-as not checked. Never seen with one at a time: tests of signed files must do that.
+*Known gap*: Poppler 26.08 may show a certificate as not checked, see "Protected documents".
 
 **Editing text without spoiling the line** (2026-12-29, branch `editar-texto-espacios`;
 replaces what the text-replacement snapshots above say about how operators are rewritten,
@@ -2727,6 +2724,28 @@ only in `show_text_edits`, never in `pending_text_edits`, so no output has it. W
 review takes over 300 ms (`SLOW_TEXT_EDIT`) there is no preview, and the dialog says so.
 *Limits*: short cells that are all as wide are often taken as left; in documents of over
 100 MB opening the dialog and replacing block the window for seconds each.
+
+**Protected documents** (2026-12-29, branch `conservar-proteccion`; replaces what the
+snapshots above say about copies without a password and temporary files).
+*Saving keeps the protection*: `encrypt.rs::save_keeping_protection` uses qpdf's
+`--copy-encryption`, which keeps both passwords, the permissions and the method without
+knowing the other password, and compares `--show-encryption` before and after. What can't be
+kept is `ProtectionNotKept`, and the user chooses (`Keep`); known case: RC4 inside version 4,
+which qpdf only writes as AES. A weak one (RC4, or revision 5) stays and is said.
+*No copy without a password on the disk*: `Scratch` is a file in memory (`memfd`), used for
+the text preview, export, print and what qpdf reads; decrypting comes back through a pipe.
+The only file written is `<target>.openpdfreader.tmp`, already protected, mode 0600, renamed
+at the end. **Never write a decrypted copy to a folder.** `clear_leftovers` removes, at start,
+what older versions left in the temporary folder.
+*Only `Output::save` keeps the protection*; `save_open` is for extracting and merging.
+Whatever makes a new file from a protected or signed document must ask `may_lose` first.
+*Permissions are not honoured*: a document that forbids printing, copying or changing can be
+printed, copied and changed here.
+*Certificates "not checked"*: Poppler (`NSSCryptoSignBackend.cc:936`) does not copy the
+certificate, and reads freed memory if a document of the same signer was closed meanwhile.
+Draft report outside the repository; nothing published.
+*Later improvement*: analyse text replacements in the background; on big documents
+the dialog blocks the window.
 
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a

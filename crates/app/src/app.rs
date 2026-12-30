@@ -2825,6 +2825,8 @@ pub struct Document {
     /// The password the document was opened with, if it was encrypted. Write
     /// operations need it to decrypt the source before lopdf reads it.
     password: Option<String>,
+    /// How the file is protected, `None` if it is not.
+    protection: Option<pdf_write::Protection>,
     /// Digital signatures found and validated once at open.
     signatures: Vec<pdf_core::SignatureField>,
     /// Whether the document has fillable form fields (detected at open).
@@ -2839,7 +2841,7 @@ pub struct Document {
 /// A copy of the file with the pending text edits made, by the same code that
 /// saves them: what is on screen is what the saved file will have.
 struct EditedCopy {
-    folder: crate::outputs::PrivateFolder,
+    copy: pdf_write::Scratch,
     edits: Vec<pdf_core::TextEdit>,
 }
 
@@ -2865,6 +2867,12 @@ impl Document {
     /// The password the document was opened with (encrypted sources only).
     pub fn password(&self) -> Option<&str> {
         self.password.as_deref()
+    }
+
+    /// How the file is protected, with a password to open it or only with limits
+    /// on what may be done with it. `None` if it is not.
+    pub fn protection(&self) -> Option<pdf_write::Protection> {
+        self.protection
     }
 
     /// Caches everything the app reads repeatedly (sizes, outline, image-only
@@ -2899,6 +2907,10 @@ impl Document {
             }
         }
         let has_form_fields = pdf.has_form_fields();
+        let protection = pdf_write::protection(path, password.as_deref()).unwrap_or_else(|error| {
+            eprintln!("could not read how the document is protected: {error}");
+            Some(pdf_write::Protection { weak: false })
+        });
         Ok(Self {
             path: path.to_path_buf(),
             pdf: Box::new(pdf),
@@ -2906,6 +2918,7 @@ impl Document {
             outline,
             image_only,
             password,
+            protection,
             signatures,
             has_form_fields,
             links: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -2929,14 +2942,13 @@ impl Document {
             };
             (pdf, None)
         } else {
-            let folder = crate::outputs::PrivateFolder::new("text")?;
             let changes = pdf_write::Edits {
                 text_edits: edits.clone(),
                 source_password: self.password.clone(),
                 ..Default::default()
             };
-            pdf_write::save_with_edits(&self.path, &folder.file(), &changes)?;
-            (PopplerDocument::open(&folder.file())?, Some(EditedCopy { folder, edits }))
+            let copy = pdf_write::scratch_with_edits(&self.path, &changes)?;
+            (PopplerDocument::open(copy.path())?, Some(EditedCopy { copy, edits }))
         };
         self.pdf = Box::new(pdf);
         self.edited = edited;
@@ -2954,7 +2966,7 @@ impl Document {
     /// [`Self::path`].
     pub fn shown_file(&self) -> (PathBuf, Option<&str>) {
         match &self.edited {
-            Some(edited) => (edited.folder.file(), None),
+            Some(edited) => (edited.copy.path().to_path_buf(), None),
             None => (self.path.clone(), self.password()),
         }
     }

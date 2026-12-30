@@ -7,6 +7,13 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Saving a document that has a password or limits keeps them, whichever password it was
+  opened with. If the protection is old and weak it says so, and if it can't be kept it asks.
+- Extracting, merging or exporting from a protected document warns that the new file will
+  not be protected; and from a signed one, that its signatures will not be valid there.
+- Copies made while working are kept in memory: no readable copy of a protected document
+  is written to the disk. What earlier versions may have left in the temporary folder is
+  removed when the program starts.
 - "Replace text" keeps the alignment of the line: a centered title stays centered, a
   number on the right of its cell stays there, and in justified text the spaces give
   way. It proposes the alignment, you can choose another, and the page shows the
