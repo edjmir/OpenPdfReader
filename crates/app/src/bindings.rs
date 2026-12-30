@@ -8433,6 +8433,27 @@ mod tests {
         window.invoke_edit_text_submitted();
         assert_eq!(state.borrow().pending_text_edits().len(), 1);
         assert!(!window.get_edit_text_prompt());
+        window.hide().unwrap();
+    }
+
+    #[test]
+    fn closing_before_the_preview_leaves_nothing_behind() {
+        let (window, state, cache) = open_with_cache("ligature.pdf");
+        window.show().unwrap();
+        state.borrow_mut().update_selection(0, (0.0, 0.0), (1000.0, 1000.0)).unwrap();
+        window.invoke_edit_text_requested();
+        // One on the page, and another one that waits.
+        window.set_edit_text_replacement("ver".into());
+        window.invoke_edit_text_alignment_selected(2);
+        assert!(state.borrow().has_trial_text_edit());
+        window.set_edit_text_replacement("sver".into());
+        window.invoke_edit_text_changed();
+
+        // The thread that draws has to end before the program does.
+        let (state_left, cache_left) = (Rc::downgrade(&state), Rc::downgrade(&cache));
+        window.hide().unwrap();
+        drop((window, state, cache));
+        assert!(state_left.upgrade().is_none() && cache_left.upgrade().is_none());
     }
 
     /// Fills in the protection dialog, saves a copy as it says, and returns
