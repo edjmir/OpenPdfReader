@@ -100,6 +100,14 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   previous query, so typing replaces it.
 
 ### Fixed
+- Replacing text no longer removes the spaces of the rest of the line, as it did in
+  documents made with LaTeX. Only the words that change are drawn again; the rest of
+  the line keeps its look and moves by the exact difference, with its underlines,
+  links and marks. Other lines, columns and table cells stay where they are.
+- Replacing text warns first if the line would go past the margin or cover something,
+  and explains why when a text can't be changed safely, instead of spoiling it.
+- A replaced text is shown on screen exactly as it will be saved, and can be replaced
+  again.
 - Opening another document asks about the changes not saved yet, as closing does. They
   used to be lost.
 - Documents with digital signatures: saving changes or protecting warns first that the

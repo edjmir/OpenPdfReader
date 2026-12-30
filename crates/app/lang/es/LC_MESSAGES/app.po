@@ -2355,6 +2355,38 @@ msgid "This text uses a font that can't be edited yet."
 msgstr "Este texto usa una fuente que aún no se puede editar."
 
 #: ui/texts.slint
+msgid "The words that change are on more than one line. Change one line at a time."
+msgstr "Las palabras que cambian están en más de una línea. Cambia una línea cada vez."
+
+#: ui/texts.slint
+msgid "This text can't be seen: it lies over a picture of the page, as after OCR. Changing it would not change the picture."
+msgstr "Este texto no se ve: está sobre una imagen de la página, como después del OCR. Cambiarlo no cambiaría la imagen."
+
+#: ui/texts.slint
+msgid "The document doesn't say exactly where this text is. Changing it could spoil the rest of the line, so nothing was changed."
+msgstr "El documento no dice exactamente dónde está este texto. Cambiarlo podría estropear el resto de la línea, así que no se cambió nada."
+
+#: ui/texts.slint
+msgid "Something else is drawn in the middle of this text, and changing it could spoil it. Try selecting fewer words."
+msgstr "Hay algo más dibujado en medio de este texto, y cambiarlo podría estropearlo. Intenta seleccionar menos palabras."
+
+#: ui/texts.slint
+msgid "This text has a description for screen readers that can't be changed in part. Try selecting all of it."
+msgstr "Este texto tiene una descripción para lectores de pantalla que no se puede cambiar en parte. Intenta seleccionarlo entero."
+
+#: ui/texts.slint
+msgid "This page has something that can't be written back as it was, so its text can't be edited."
+msgstr "Esta página tiene algo que no se puede volver a escribir tal como estaba, así que su texto no se puede editar."
+
+#: ui/app.slint
+msgid "With the new text, the line goes past the margin."
+msgstr "Con el texto nuevo, la línea se sale del margen."
+
+#: ui/app.slint
+msgid "With the new text, part of the line covers other content of the page."
+msgstr "Con el texto nuevo, parte de la línea tapa otro contenido de la página."
+
+#: ui/texts.slint
 msgid "The passwords to open the document are not the same."
 msgstr "Las contraseñas para abrir el documento no coinciden."
 

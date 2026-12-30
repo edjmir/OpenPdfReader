@@ -230,7 +230,7 @@ mod tests {
             replacement: "Hello earth".to_owned(),
             rects: place,
             allow_fallback_font: false,
-        });
+        }, None);
         // The three marks, a text box and a stamp.
         for kind in [MarkupKind::Highlight, MarkupKind::Underline, MarkupKind::StrikeOut] {
             state.update_selection(MOVED, (0.0, 0.0), (200.0, 100.0)).unwrap();

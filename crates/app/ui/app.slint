@@ -13,7 +13,7 @@ import { OptionsBar } from "options_bar.slint";
 import { SearchBar } from "search_bar.slint";
 import { Notice, TaskStrip } from "notices.slint";
 import { MovePagesDialog, ResetPagesDialog, AboutDialog, OcrLanguage, PreferencesDialog, PropertiesDialog, ShortcutsDialog } from "dialogs.slint";
-import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, PagePatch, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, FormWidget } from "canvas.slint";
+import { PageCanvas, PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, PagePatch, FreeTextBox, TextPiece, TextSpan, ImagePreview, FormWidget } from "canvas.slint";
 import { Sidebar, OutlineRow } from "sidebar.slint";
 import { OrganizerGrid, GridCell } from "organizer.slint";
 import { FocusRing, Keyboard, Zone } from "controls.slint";
@@ -31,7 +31,7 @@ export struct SignatureRow {
 }
 
 export { Theme, Texts, Why, StampProblem, CopyKind, SignatureState, SignedStep, LinkProblem }
-export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, TextEditRect, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow, PaletteColor, MenuKeys, MenuRow }
+export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow, PaletteColor, MenuKeys, MenuRow }
 
 export component AppWindow inherits Window {
     // File name of the currently open document; empty when none is open.
@@ -182,7 +182,6 @@ export component AppWindow inherits Window {
     // Pending text-run replacements, previewed over their run. The
     // "Replace text…" modal edits `text-edit-replacement` (seeded from the
     // selection); Rust reads it on submit.
-    in property <[TextEditRect]> text-edit-rects: [];
     // Picked image: its outline, whether one is picked, and the replace
     // prompt (Rust fills the warning when the picture is shared).
     // `image-previews` paints each *staged* replacement over the picture it
@@ -353,6 +352,9 @@ export component AppWindow inherits Window {
     // The run's font can't show some replacement characters: a substitute
     // font will be used. Set by Rust; a second submit confirms.
     in property <bool> edit-text-fallback-warning: false;
+    // The longer line goes past the margin, or over something else. The same.
+    in property <bool> edit-text-margin-warning: false;
+    in property <bool> edit-text-overlap-warning: false;
     in-out property <string> edit-text-replacement;
     callback edit-text-requested();
     callback edit-text-submitted();
@@ -2084,7 +2086,6 @@ export component AppWindow inherits Window {
                             selection: root.selection-rects;
                             pending-highlights: root.pending-highlight-patches;
                             pending-lines: root.pending-line-rects;
-                            text-edits: root.text-edit-rects;
                             image-selection: root.image-selection-rects;
                             image-previews: root.image-previews;
                             form-widgets: root.form-widgets;
@@ -2467,6 +2468,14 @@ export component AppWindow inherits Window {
                     text: @tr("The original font doesn't have some of those characters. The new text will use a similar font and may look slightly different.");
                     tone: 3;
                 }
+                if root.edit-text-margin-warning: DialogText {
+                    text: @tr("With the new text, the line goes past the margin.");
+                    tone: 3;
+                }
+                if root.edit-text-overlap-warning: DialogText {
+                    text: @tr("With the new text, part of the line covers other content of the page.");
+                    tone: 3;
+                }
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
@@ -2475,7 +2484,8 @@ export component AppWindow inherits Window {
                         clicked => { root.edit-text-cancelled(); }
                     }
                     PushButton {
-                        text: root.edit-text-fallback-warning ? @tr("Replace anyway") : @tr("Replace");
+                        text: root.edit-text-fallback-warning || root.edit-text-margin-warning
+                            || root.edit-text-overlap-warning ? @tr("Replace anyway") : @tr("Replace");
                         primary: true;
                         clicked => { root.edit-text-submitted(); }
                     }

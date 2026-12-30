@@ -1,59 +1,45 @@
-//! Text replacement without reflow.
+//! Changing words of a line of text.
 //!
-//! Swaps text shown by `Tj`/`TJ`/`'`/`"` operators in a page's content
-//! stream — or inside a Form XObject the page draws — keeping position and
-//! font. lopdf resolves each font's encoding (WinAnsi, Standard,
-//! `/Differences`, or a `/ToUnicode` CMap), so the run is located by its
-//! *decoded* text — no render-to-content position mapping.
+//! What the user selected is found by its *decoded* text among what the
+//! `Tj`/`TJ`/`'`/`"` operators of the page show, or those of a Form XObject the
+//! page draws. Only the words that differ are taken away and drawn again; the
+//! rest of the line keeps its codes, spacing, font and colour, and moves by the
+//! exact difference in width. [`crate::text_lines`] does that part.
 //!
-//! **Folded, multi-operator matching.** Real PDFs split a visible line into
-//! several show operators (one per word, sometimes per glyph) and render
-//! spaces three incompatible ways — a space glyph, a `Td` move, or kerning
-//! inside a `TJ` array. To match a selection reliably, both the selection
-//! and the page's text are **folded** ([`fold_char`]): whitespace, soft
-//! hyphens and zero-width spaces are dropped; Latin ligature glyphs expand
-//! to their letter sequences (ﬁ → "fi"); typographic quotes and hyphens map
-//! to their ASCII forms. The folded characters of the show operators are
-//! concatenated in order and the folded `original` is found there as a
-//! contiguous stretch, which may **span consecutive operators** within one
-//! stream. A match boundary landing inside a ligature's expansion consumes
-//! the whole source glyph (its folded chars all point at the same source
-//! cell). On replace, the run's prefix before the match is kept and the
-//! whole replacement is written into the *first* matched operator;
-//! fully-covered later operators are emptied and the last keeps only its
-//! suffix — positions come from the untouched positioning operators, so
-//! nothing reflows (the replacement draws from the first operator's origin;
-//! width is approximate). First match wins.
+//! **Folded matching.** Real PDFs split a visible line into several operators and
+//! render spaces three incompatible ways: a space glyph, a move of the pen, or a
+//! number inside a `TJ`. So the selection and the page's text are **folded**
+//! ([`fold_char`]): whitespace, soft hyphens and zero-width spaces are dropped,
+//! ligatures expand to their letters, typographic quotes and hyphens map to ASCII.
+//! A match may span consecutive operators of one stream. When it starts or ends
+//! inside a ligature, the letters of it that were not selected are drawn again.
 //!
-//! **Match spaces**: the page's `/Contents` (an array is concatenated by
-//! lopdf, so it is a single space — stream splits fall between tokens per
-//! PDF 32000), plus every `/Subtype /Form` XObject the page draws via `Do`
-//! (recursively, bounded), each with its own `/Resources /Font` overlaid on
-//! the page's. Each stream is matched independently; a span never crosses
-//! stream boundaries. **An XObject reachable from more than one page is
-//! refused** ([`TextEditability::SharedAcrossPages`]) — editing a shared
-//! header would silently change other pages.
+//! **Match spaces**: the page's `/Contents` (an array is one space) and every
+//! Form XObject it draws via `Do` (recursively, bounded). **An XObject reachable
+//! from more than one page is refused** ([`TextEditability::SharedAcrossPages`]),
+//! and so is a content stream that two pages share.
 //!
-//! A replacement is applied only if it **round-trips** through the run
-//! font's encoding — otherwise the font cannot represent some character (a
-//! subset font missing that glyph) and applying would silently drop it, so
-//! the edit is rejected up front instead
-//! ([`TextEditability::UnsupportedChars`]). Fonts lopdf cannot decode
-//! (symbolic TrueType, CID without a usable `/ToUnicode`) are flagged so a
-//! failed match can be reported as [`TextEditability::UndecodableFont`]
-//! rather than a generic not-found.
+//! The new text is drawn in the font of the old one only if every character is in
+//! that font, glyph included: see [`crate::font_facts`]. A space the font lacks is
+//! a move of the pen. Anything else needs a substitute font, and the user's yes.
+//!
+//! **Nothing is changed when the result is not certain** ([`UnsafeEdit`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use lopdf::content::{Content, Operation};
-use lopdf::{Dictionary, Document, Encoding, Object, ObjectId, StringFormat};
+use lopdf::content::Operation;
+use lopdf::{Dictionary, Document, Object, ObjectId};
 use pdf_core::TextEdit;
 
-use crate::annotations::page_box_top_left;
+use crate::annotations::{shift_annotations, PageFrame};
+use crate::content_stream::ContentStream;
+use crate::font_facts::FontFacts;
+use crate::free_text::win_ansi;
 use crate::pages::materialize_inherited;
 use crate::substitute_font::SubstituteFonts;
-use crate::text_layer::{add_font_resource, encode_win_ansi_checked};
+use crate::text_layer::add_font_resource;
+use crate::text_lines::{Bounds, Crowding, Insertion, Layout, LineChange, LineShift, Part, Place};
 use crate::{Change, WriteError};
 
 /// How deep `Do` chains are followed (page → XObject → nested XObject …).
@@ -82,6 +68,36 @@ pub enum TextEditability {
     /// editor cannot decode (symbolic/subset fonts without a usable
     /// encoding) — the selection likely lives in one of those.
     UndecodableFont,
+    /// Changing it could damage the rest of the page.
+    Unsafe(UnsafeEdit),
+}
+
+/// Why a text cannot be changed without risk for what is around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsafeEdit {
+    /// The words that change are on more than one line.
+    SeveralLines,
+    /// The text is not drawn: it lies over a picture, as after OCR.
+    Invisible,
+    /// The file does not say how wide the letters are, or sets them in a way
+    /// that is not a line from left to right.
+    UnknownPlace,
+    /// Something else is drawn in the middle of the words that change.
+    Interleaved,
+    /// The page says what this text is in a way that cannot be changed in part.
+    SpokenText,
+    /// The page has something that could not be written back as it was.
+    Unreadable,
+}
+
+/// What a change to a text would do.
+#[derive(Debug, Clone)]
+pub struct TextEditReview {
+    pub verdict: TextEditability,
+    /// What the reader should be warned of first.
+    pub crowding: Crowding,
+    /// How the rest of the line moves, if the change can be made.
+    pub shift: Option<LineShift>,
 }
 
 /// Works around lopdf CMap-tokenizer quirks: compact serializers
@@ -135,10 +151,9 @@ fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> 
     out
 }
 
-/// Applies each edit to its (source-order) page. A run that cannot be found —
-/// or a replacement the font cannot represent, or a match in a shared
-/// XObject — is skipped, not an error (the app validates up front via
-/// [`check_text_edit`]).
+/// Applies each edit to its (source-order) page, one after the other: each one
+/// finds the page as the ones before left it. One that cannot be made fails (the
+/// app asks first: [`review_text_edit`]).
 pub(crate) fn apply_text_edits(
     document: &mut Document,
     edits: &[TextEdit],
@@ -150,66 +165,51 @@ pub(crate) fn apply_text_edits(
     // One cache for the whole save: each substitute font is resolved once,
     // shared by every edit that needs it, and only *materialized* at the
     // end — so a font used by several edits is subset to the union of their
-    // glyphs. Before this, every edit embedded its own full copy.
+    // glyphs.
     let mut fonts = SubstituteFonts::default();
-    let pages = document.get_pages(); // 1-based page number → object id
     for edit in edits {
-        if let Some(&page_id) = pages.get(&(edit.page as u32 + 1)) {
-            if replace_on_page(document, page_id, edit, &mut fonts)? {
-                continue;
-            }
-        }
-        return Err(WriteError::NotIncluded(Change::Text {
-            original: edit.original.clone(),
-            replacement: edit.replacement.clone(),
-        }));
+        change_text(document, edit, &mut fonts, edit.allow_fallback_font)?;
     }
     // Must run here, not later in `save_with_edits`: `merge::append_documents`
     // renumbers objects and would trip over the placeholder dictionaries.
     fonts.finish(document)
 }
 
-/// Path-based validation: loads `source` (decrypting with `password` when
-/// needed) and reports whether the edit can be carried out on its page. The
-/// app calls this before accepting an edit.
+/// Whether `edit` can be made on `source` as it is. See [`review_text_edit`].
 pub fn check_text_edit(
     source: &Path,
     password: Option<&str>,
     edit: &TextEdit,
 ) -> TextEditability {
+    review_text_edit(source, password, &[], edit).verdict
+}
+
+/// What `edit` would do to `source` (decrypted with `password` when needed)
+/// once the `earlier` ones are made. The app asks before accepting an edit.
+pub fn review_text_edit(
+    source: &Path,
+    password: Option<&str>,
+    earlier: &[TextEdit],
+    edit: &TextEdit,
+) -> TextEditReview {
+    let refused = |verdict| TextEditReview { verdict, crowding: Crowding::default(), shift: None };
     let Ok(source_file) = crate::encrypt::resolve_source(source, password, source) else {
-        return TextEditability::NotFound;
+        return refused(TextEditability::NotFound);
     };
     let Ok(mut document) = Document::load(source_file.path()) else {
-        return TextEditability::NotFound;
+        return refused(TextEditability::NotFound);
     };
     normalize_tounicode_streams(&mut document);
-    let document = document; // read-only from here on
-    let Some(&page_id) = document.get_pages().get(&(edit.page as u32 + 1)) else {
-        return TextEditability::NotFound;
-    };
-    let Ok(streams) = collect_streams(&document, page_id, &HashSet::new()) else {
-        return TextEditability::NotFound;
-    };
-    let anchor = anchor_point(&document, page_id, edit);
-    match prepare_replacement(&streams, &edit.original, &edit.replacement, anchor) {
-        Prepared::Ready { edits } => {
-            if edits_touch_shared_xobject(&document, &edits) {
-                TextEditability::SharedAcrossPages
-            } else if edits.iter().any(|edit| edit.fallback.is_some()) {
-                TextEditability::OkWithFallbackFont
-            } else {
-                TextEditability::Ok
-            }
+    let mut fonts = SubstituteFonts::default();
+    for earlier in earlier {
+        if change_text(&mut document, earlier, &mut fonts, true).is_err() {
+            return refused(TextEditability::NotFound);
         }
-        Prepared::Unsupported => TextEditability::UnsupportedChars,
-        Prepared::NotFound { saw_undecodable } => {
-            if saw_undecodable {
-                TextEditability::UndecodableFont
-            } else {
-                TextEditability::NotFound
-            }
-        }
+    }
+    match find_and_change(&mut document, edit, &mut fonts, true) {
+        Ok(Ok(review)) => review,
+        Ok(Err(verdict)) => refused(verdict),
+        Err(_) => refused(TextEditability::Unsafe(UnsafeEdit::Unreadable)),
     }
 }
 
@@ -219,69 +219,121 @@ pub fn can_replace_text(document: &Document, page: usize, original: &str) -> boo
     let Some(&page_id) = document.get_pages().get(&(page as u32 + 1)) else {
         return false;
     };
-    let Ok(streams) = collect_streams(document, page_id, &HashSet::new()) else {
+    let Ok(streams) = collect_streams(document, page_id, &SubstituteFonts::default()) else {
         return false;
     };
-    streams
-        .iter()
-        .any(|stream| locate(&show_ops(stream).0, original).is_some())
+    streams.iter().any(|stream| !locate_all(&stream.layout, original).is_empty())
 }
 
-/// Rewrites the matched run(s) on `page_id`; returns whether a match was
-/// replaced. The content stream is re-encoded (and re-compressed by lopdf).
-fn replace_on_page(
+/// Makes one edit, or fails naming it.
+fn change_text(
     document: &mut Document,
-    page_id: ObjectId,
     edit: &TextEdit,
     fonts: &mut SubstituteFonts,
-) -> Result<bool, WriteError> {
-    // Encodings borrow the document immutably; find + rebuild while the
-    // borrow is live (StreamEdit owns everything), then release it.
-    let prepared = {
-        let streams = collect_streams(document, page_id, fonts.own_font_ids())?;
-        let anchor = anchor_point(document, page_id, edit);
-        prepare_replacement(&streams, &edit.original, &edit.replacement, anchor)
-    };
-    let Prepared::Ready { mut edits } = prepared else {
-        return Ok(false); // not found or unrepresentable
-    };
-    if edits_touch_shared_xobject(document, &edits) {
-        return Ok(false); // the app rejected this up front; never write it
+    allow_substitute: bool,
+) -> Result<(), WriteError> {
+    match find_and_change(document, edit, fonts, allow_substitute)? {
+        Ok(_) => Ok(()),
+        Err(_) => Err(WriteError::NotIncluded(Change::Text {
+            original: edit.original.clone(),
+            replacement: edit.replacement.clone(),
+        })),
     }
-    // The substitute font visibly changes the edited text's typeface, so it
-    // is only drawn with the user's explicit confirmation.
-    if edits.iter().any(|edit| edit.fallback.is_some()) && !edit.allow_fallback_font {
-        return Ok(false);
-    }
+}
 
-    for stream_edit in &mut edits {
-        attach_substitute_font(document, page_id, stream_edit, fonts)?;
+/// Finds the words of `edit` and writes the new ones in their place. The inner
+/// error says why it was not done, and then nothing has changed.
+fn find_and_change(
+    document: &mut Document,
+    edit: &TextEdit,
+    fonts: &mut SubstituteFonts,
+    allow_substitute: bool,
+) -> Result<Result<TextEditReview, TextEditability>, WriteError> {
+    let Some(&page_id) = document.get_pages().get(&(edit.page as u32 + 1)) else {
+        return Ok(Err(TextEditability::NotFound));
+    };
+    // The fonts borrow the document; what comes out owns everything.
+    let prepared = {
+        let streams = collect_streams(document, page_id, fonts)?;
+        let anchor = match &edit.anchor {
+            Some(rect) => Some(Bounds(PageFrame::of(document, page_id)?.bounds(*rect))),
+            None => None,
+        };
+        prepare(streams, edit, anchor)
+    };
+    let prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err(verdict) => return Ok(Err(verdict)),
+    };
+    if is_shared(document, page_id, prepared.target) {
+        return Ok(Err(TextEditability::SharedAcrossPages));
     }
-    for stream_edit in edits {
-        let encoded = Content {
-            operations: stream_edit.operations,
+    let Prepared { target, content, layout, change, new, spoken } = prepared;
+    let show = &layout.shows[change.first().0];
+    let (insertion, verdict) = match new {
+        NewText::Native(insertion) => (insertion, TextEditability::Ok),
+        // It visibly changes the typeface: only with the user's yes.
+        NewText::Substitute(_) if !allow_substitute => {
+            return Ok(Err(TextEditability::OkWithFallbackFont));
         }
-        .encode()
-        .map_err(|error| WriteError::Save(error.to_string()))?;
-        match stream_edit.target {
-            StreamTarget::PageContent => {
-                document
-                    .change_page_content(page_id, encoded)
-                    .map_err(|error| WriteError::Save(error.to_string()))?;
-                compress_page_content(document, page_id);
+        NewText::Substitute(need) => {
+            let substitute = fonts.resolve(document, need.base_font.as_deref(), need.base14, &need.text);
+            match target {
+                StreamTarget::PageContent => {
+                    // Never mutate a shared ancestor's /Resources.
+                    materialize_inherited(document, page_id)?;
+                    add_font_resource(document, page_id, substitute.font_id, &substitute.resource)?;
+                }
+                StreamTarget::XObject(id) => {
+                    add_font_resource_to_xobject(document, id, substitute.font_id, &substitute.resource)?;
+                }
             }
-            StreamTarget::XObject(id) => {
-                let stream = document
-                    .get_object_mut(id)
-                    .and_then(Object::as_stream_mut)
-                    .map_err(|error| WriteError::Save(error.to_string()))?;
-                stream.set_plain_content(encoded);
-                // Best-effort: valid uncompressed if compression fails.
-                let _ = stream.compress();
+            (Insertion::substitute(show, &substitute), TextEditability::OkWithFallbackFont)
+        }
+    };
+
+    let crowding = change.crowding(&layout, &insertion);
+    let mut changed = change.write(&layout, &content.operations, &insertion);
+    for (index, text) in spoken {
+        let mut operation = content.operations[index].clone();
+        say(&mut operation, text.as_deref());
+        changed.insert(index, vec![operation]);
+    }
+    let encoded = content.encode(changed)?;
+    let mut shift = None;
+    match target {
+        StreamTarget::PageContent => {
+            document
+                .change_page_content(page_id, encoded)
+                .map_err(|error| WriteError::Save(error.to_string()))?;
+            compress_page_content(document, page_id);
+            let moved = change.shift(&layout, &insertion, PageFrame::of(document, page_id)?);
+            shift_annotations(document, page_id, &moved);
+            shift = Some(moved);
+        }
+        StreamTarget::XObject(id) => {
+            let stream = document
+                .get_object_mut(id)
+                .and_then(Object::as_stream_mut)
+                .map_err(|error| WriteError::Save(error.to_string()))?;
+            stream.set_plain_content(encoded);
+            // Best-effort: valid uncompressed if compression fails.
+            let _ = stream.compress();
+        }
+    }
+    Ok(Ok(TextEditReview { verdict, crowding, shift }))
+}
+
+/// Changes what marked content says its text is, or takes it away.
+fn say(operation: &mut Operation, text: Option<&str>) {
+    if let Some(Object::Dictionary(properties)) = operation.operands.get_mut(1) {
+        match text {
+            Some(text) => properties.set("ActualText", crate::forms::encode_text(text)),
+            None => {
+                properties.remove(b"ActualText");
             }
         }
     }
-    Ok(true)
 }
 
 /// Flate-compresses whatever `/Contents` now points at.
@@ -306,62 +358,6 @@ fn compress_page_content(document: &mut Document, page_id: ObjectId) {
             let _ = stream.compress();
         }
     }
-}
-
-/// Resolves the substitute for one rebuilt stream, registers it under the
-/// edited stream's resources (the page's, or the XObject's own) and patches
-/// the operation list's placeholders with the resource name and the bytes
-/// that font wants.
-///
-/// Preference order: **the installed system font genuinely matching the
-/// run's own `/BaseFont`** (the document keeps its real typeface), else the
-/// base-14 approximation. The two need *different* bytes — 2-byte glyph ids
-/// versus WinAnsi — which is why the encoding is decided here, with the
-/// document at hand, rather than when the operators were built.
-fn attach_substitute_font(
-    document: &mut Document,
-    page_id: ObjectId,
-    stream_edit: &mut StreamEdit,
-    fonts: &mut SubstituteFonts,
-) -> Result<(), WriteError> {
-    let Some(need) = &stream_edit.fallback else {
-        return Ok(());
-    };
-    let substitute = fonts.resolve(
-        document,
-        need.base_font.as_deref(),
-        need.base14,
-        &need.text,
-    );
-
-    match stream_edit.target {
-        StreamTarget::PageContent => {
-            // Never mutate a shared ancestor's /Resources.
-            materialize_inherited(document, page_id)?;
-            add_font_resource(document, page_id, substitute.font_id, &substitute.resource)?;
-        }
-        StreamTarget::XObject(id) => {
-            add_font_resource_to_xobject(document, id, substitute.font_id, &substitute.resource)?;
-        }
-    }
-
-    // Fill the holes `build_stream_edit` left: which font, and the text in
-    // that font's own encoding.
-    if let Some(Object::Name(name)) = stream_edit
-        .operations
-        .get_mut(need.tf_index)
-        .and_then(|operation| operation.operands.first_mut())
-    {
-        *name = substitute.resource.into_bytes();
-    }
-    if let Some(operand) = stream_edit
-        .operations
-        .get_mut(need.tj_index)
-        .and_then(|operation| operation.operands.first_mut())
-    {
-        *operand = substitute.text;
-    }
-    Ok(())
 }
 
 /// Registers a font under a Form XObject's own `/Resources /Font`.
@@ -447,20 +443,54 @@ enum StreamTarget {
 /// One decodable stream in the page's match space.
 struct EditStream<'a> {
     target: StreamTarget,
-    content: Content,
-    fonts: HashMap<Vec<u8>, FontInfo<'a>>,
+    content: ContentStream,
+    fonts: HashMap<Vec<u8>, FontFacts<'a>>,
+    layout: Layout,
+    /// The part of it that shows.
+    area: Bounds,
 }
 
-/// A font resource resolved to its encoding.
-struct FontInfo<'a> {
-    encoding: Encoding<'a>,
-    /// Whether lopdf's decoding of this font can be trusted. `false` for
-    /// fonts lopdf maps to a guessed StandardEncoding (symbolic TrueType or
-    /// CID fonts without `/Encoding`/`/ToUnicode`, subset fonts without a
-    /// `/ToUnicode`) — their decoded text is likely garbage.
-    reliable: bool,
-    /// The `/BaseFont` name, for picking a matching substitute font.
-    base_font: Option<String>,
+impl<'a> EditStream<'a> {
+    fn new(
+        document: &Document,
+        target: StreamTarget,
+        content: ContentStream,
+        fonts: HashMap<Vec<u8>, FontFacts<'a>>,
+        resources: Option<&Dictionary>,
+        area: Bounds,
+    ) -> Self {
+        let xobjects = resources.and_then(|resources| dict_entry(document, resources, b"XObject"));
+        let layout = Layout::read(&content.operations, &fonts, |name| {
+            outline(document, xobjects?.get(name).ok()?)
+        });
+        Self { target, content, fonts, layout, area }
+    }
+}
+
+/// The corners of what an XObject draws: the unit square for a picture, its
+/// `/BBox` turned by its `/Matrix` for a form.
+fn outline(document: &Document, xobject: &Object) -> Option<Vec<(f64, f64)>> {
+    let stream = document.dereference(xobject).ok()?.1.as_stream().ok()?;
+    if !matches!(stream.dict.get(b"Subtype"), Ok(Object::Name(kind)) if kind == b"Form") {
+        return Some(vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+    }
+    let [x0, y0, x1, y1] = array(document, &stream.dict, b"BBox")?;
+    let [a, b, c, d, e, f] = array(document, &stream.dict, b"Matrix").unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    Some(corners.map(|(x, y)| (a * x + c * y + e, b * x + d * y + f)).to_vec())
+}
+
+/// The `N` numbers under `key`.
+fn array<const N: usize>(document: &Document, dictionary: &Dictionary, key: &[u8]) -> Option<[f64; N]> {
+    let items = document.dereference(dictionary.get(key).ok()?).ok()?.1.as_array().ok()?;
+    let mut out = [0.0; N];
+    if items.len() != N {
+        return None;
+    }
+    for (value, item) in out.iter_mut().zip(items) {
+        *value = f64::from(document.dereference(item).ok()?.1.as_float().ok()?);
+    }
+    Some(out)
 }
 
 /// The streams making up a page's match space: the page content first, then
@@ -468,32 +498,29 @@ struct FontInfo<'a> {
 fn collect_streams<'a>(
     document: &'a Document,
     page_id: ObjectId,
-    skip_fonts: &HashSet<ObjectId>,
+    own: &SubstituteFonts,
 ) -> Result<Vec<EditStream<'a>>, WriteError> {
-    let content = Content::decode(&document.get_page_content(page_id))
-        .map_err(|error| WriteError::Malformed(error.to_string()))?;
+    let content = ContentStream::decode(&document.get_page_content(page_id))?;
     let resources = page_resources(document, page_id);
     let font_chain: Vec<&Dictionary> = resources
         .and_then(|resources| dict_entry(document, resources, b"Font"))
         .into_iter()
         .collect();
-    let fonts = font_map(document, &font_chain, skip_fonts);
+    let fonts = font_map(document, &font_chain, own);
 
     let mut xobject_streams = Vec::new();
     let mut visited = HashSet::new();
     let mut walk = XObjectWalk {
-        skip_fonts,
+        own,
         streams: &mut xobject_streams,
         visited: &mut visited,
         depth: 0,
     };
     collect_xobject_streams(document, &content, resources, &font_chain, &mut walk);
 
-    let mut streams = vec![EditStream {
-        target: StreamTarget::PageContent,
-        content,
-        fonts,
-    }];
+    let area = Bounds(PageFrame::of(document, page_id)?.edges());
+    let page = EditStream::new(document, StreamTarget::PageContent, content, fonts, resources, area);
+    let mut streams = vec![page];
     streams.append(&mut xobject_streams);
     Ok(streams)
 }
@@ -501,7 +528,7 @@ fn collect_streams<'a>(
 /// Mutable state of the `Do` walk: what has been collected, what has been
 /// seen (cycle guard) and how deep we are.
 struct XObjectWalk<'a, 'w> {
-    skip_fonts: &'w HashSet<ObjectId>,
+    own: &'w SubstituteFonts,
     streams: &'w mut Vec<EditStream<'a>>,
     visited: &'w mut HashSet<ObjectId>,
     depth: usize,
@@ -513,7 +540,7 @@ struct XObjectWalk<'a, 'w> {
 /// is simply not in the match space).
 fn collect_xobject_streams<'a>(
     document: &'a Document,
-    content: &Content,
+    content: &ContentStream,
     resources: Option<&'a Dictionary>,
     font_chain: &[&'a Dictionary],
     walk: &mut XObjectWalk<'a, '_>,
@@ -550,7 +577,7 @@ fn collect_xobject_streams<'a>(
         let Ok(bytes) = stream.get_plain_content() else {
             continue;
         };
-        let Ok(xobject_content) = Content::decode(&bytes) else {
+        let Ok(xobject_content) = ContentStream::decode(&bytes) else {
             continue;
         };
         let xobject_resources = stream
@@ -564,42 +591,44 @@ fn collect_xobject_streams<'a>(
         {
             chain.push(fonts);
         }
-        let fonts = font_map(document, &chain, walk.skip_fonts);
+        let fonts = font_map(document, &chain, walk.own);
         walk.depth += 1;
         collect_xobject_streams(document, &xobject_content, xobject_resources, &chain, walk);
         walk.depth -= 1;
-        walk.streams.push(EditStream {
-            target: StreamTarget::XObject(*id),
-            content: xobject_content,
+        let Some(area) = array(document, &stream.dict, b"BBox") else { continue };
+        let stream = EditStream::new(
+            document,
+            StreamTarget::XObject(*id),
+            xobject_content,
             fonts,
-        });
+            xobject_resources,
+            Bounds(area),
+        );
+        walk.streams.push(stream);
     }
 }
 
-/// Whether any of the rebuilt streams is a Form XObject reachable from more
-/// than one page (computed lazily — only a Ready edit needs it).
-fn edits_touch_shared_xobject(document: &Document, edits: &[StreamEdit]) -> bool {
-    let touched: Vec<ObjectId> = edits
-        .iter()
-        .filter_map(|edit| match edit.target {
-            StreamTarget::XObject(id) => Some(id),
-            StreamTarget::PageContent => None,
-        })
-        .collect();
-    if touched.is_empty() {
-        return false;
-    }
-    let mut counts: HashMap<ObjectId, usize> = HashMap::new();
-    for (_, page_id) in document.get_pages() {
-        let mut reachable = HashSet::new();
-        gather_form_xobjects(document, page_resources(document, page_id), &mut reachable, 0);
-        for id in reachable {
-            *counts.entry(id).or_default() += 1;
+/// Whether another page draws the same stream, and would change too.
+fn is_shared(document: &Document, page_id: ObjectId, target: StreamTarget) -> bool {
+    let pages = document.get_pages().into_values();
+    match target {
+        StreamTarget::PageContent => {
+            let own = document.get_page_contents(page_id);
+            pages
+                .filter(|&other| other != page_id)
+                .any(|other| document.get_page_contents(other).iter().any(|id| own.contains(id)))
+        }
+        StreamTarget::XObject(id) => {
+            pages
+                .filter(|&page| {
+                    let mut reachable = HashSet::new();
+                    gather_form_xobjects(document, page_resources(document, page), &mut reachable, 0);
+                    reachable.contains(&id)
+                })
+                .count()
+                > 1
         }
     }
-    touched
-        .iter()
-        .any(|id| counts.get(id).copied().unwrap_or(0) > 1)
 }
 
 /// Collects the Form XObject ids reachable from `resources` (nested ones
@@ -637,162 +666,29 @@ fn gather_form_xobjects(
     }
 }
 
-/// The outcome of locating and encoding a replacement.
-enum Prepared {
-    /// Rebuilt operation lists, one per modified stream.
-    Ready { edits: Vec<StreamEdit> },
-    /// No stream contains the selection. `saw_undecodable` reports whether
-    /// text the editor cannot decode was skipped along the way (the
-    /// selection likely lives there).
-    NotFound { saw_undecodable: bool },
-    /// A run matched but the new text does not round-trip through its font.
-    Unsupported,
+/// A change that has been worked out, and owns all it needs.
+struct Prepared {
+    target: StreamTarget,
+    content: ContentStream,
+    layout: Layout,
+    change: LineChange,
+    new: NewText,
+    /// Marked content that has to say something else: see [`LineChange::spoken`].
+    spoken: Vec<(usize, Option<String>)>,
 }
 
-/// A fully rebuilt operation list for one stream.
-struct StreamEdit {
-    target: StreamTarget,
-    operations: Vec<Operation>,
-    /// `Some` when the replacement is drawn with the substitute font
-    /// (which must then be registered on the resources).
-    fallback: Option<FallbackNeed>,
+enum NewText {
+    /// In the font of what it replaces.
+    Native(Insertion),
+    Substitute(SubstituteNeed),
 }
 
 /// What the substitute font should be: the system font matching the run's
 /// own `/BaseFont` when one is genuinely installed, else this base-14.
-struct FallbackNeed {
-    /// Index in `operations` of the `Tf` selecting the substitute — its
-    /// name operand is a placeholder until `attach_substitute_font` runs.
-    tf_index: usize,
-    /// Index in `operations` of the `Tj` drawing the replacement. Its
-    /// operand holds the WinAnsi bytes, which is exactly what the base-14
-    /// substitute needs, so that path is patched with an identical value.
-    tj_index: usize,
-    /// The replacement, still to be encoded for whichever substitute wins.
+struct SubstituteNeed {
     text: String,
-    /// Base-14 approximation used when no system font genuinely matches.
     base14: &'static str,
-    /// The run's own `/BaseFont`, for resolving the system substitute.
     base_font: Option<String>,
-}
-
-/// A text-showing operation resolved to its decoded characters and font.
-#[derive(Clone)]
-struct ShowOp {
-    /// Index into the stream's `content.operations`.
-    index: usize,
-    text: Vec<char>,
-    font: Vec<u8>,
-    /// Index of the `Tf` operation in force (to clone for a state restore).
-    tf_index: usize,
-    /// Approximate text-line origin when this operation draws, in the
-    /// stream's own coordinates (translation components of the text line
-    /// matrix; `cm`/CTM ignored). Meaningful in page space only for the
-    /// page content stream — occurrence ranking nulls it for XObjects.
-    origin: (f64, f64),
-}
-
-/// The stream's `Tj`/`TJ`/`'`/`"` operations in order, each with its decoded
-/// text and the font in effect. The second value reports whether any text
-/// had to be skipped or distrusted (unknown font, failed decode, U+FFFD,
-/// unreliable encoding) — the [`TextEditability::UndecodableFont`] signal.
-fn show_ops(stream: &EditStream) -> (Vec<ShowOp>, bool) {
-    let mut ops = Vec::new();
-    let mut saw_undecodable = false;
-    let mut font: Option<(Vec<u8>, usize)> = None; // (resource name, Tf index)
-    // Text-line origin tracking: translation components only (`Tm` scale/
-    // rotation and `cm` ignored — enough to tell occurrences on different
-    // lines apart, which is the wrong-occurrence case that matters).
-    let mut line_origin = (0.0_f64, 0.0_f64);
-    let mut leading = 0.0_f64;
-    for (index, operation) in stream.content.operations.iter().enumerate() {
-        match operation.operator.as_str() {
-            "Tf" => font = font_operand(operation).map(|name| (name, index)),
-            "BT" => {
-                line_origin = (0.0, 0.0);
-                leading = 0.0;
-            }
-            "Tm" => {
-                if let (Some(x), Some(y)) = (
-                    number(operation.operands.get(4)),
-                    number(operation.operands.get(5)),
-                ) {
-                    line_origin = (x, y);
-                }
-            }
-            "Td" | "TD" => {
-                if let (Some(tx), Some(ty)) = (
-                    number(operation.operands.first()),
-                    number(operation.operands.get(1)),
-                ) {
-                    if operation.operator == "TD" {
-                        leading = -ty;
-                    }
-                    line_origin.0 += tx;
-                    line_origin.1 += ty;
-                }
-            }
-            "TL" => {
-                if let Some(value) = number(operation.operands.first()) {
-                    leading = value;
-                }
-            }
-            "T*" => line_origin.1 -= leading,
-            "Tj" | "TJ" | "'" | "\"" => {
-                // `'` and `"` move to the next line before showing.
-                if operation.operator != "Tj" && operation.operator != "TJ" {
-                    line_origin.1 -= leading;
-                }
-                let Some((name, tf_index)) = &font else {
-                    saw_undecodable = true; // text before any font selection
-                    continue;
-                };
-                let Some(info) = stream.fonts.get(name) else {
-                    saw_undecodable = true; // font resource we couldn't resolve
-                    continue;
-                };
-                let Some(text) = operator_text(&info.encoding, operation) else {
-                    saw_undecodable = true; // decode failure
-                    continue;
-                };
-                if !info.reliable || text.contains('\u{FFFD}') {
-                    // Still matchable (an ASCII-compatible builtin encoding
-                    // often decodes fine), but a failed match should say
-                    // "unreadable font" rather than "not found".
-                    saw_undecodable = true;
-                }
-                ops.push(ShowOp {
-                    index,
-                    text: text.chars().collect(),
-                    font: name.clone(),
-                    tf_index: *tf_index,
-                    origin: line_origin,
-                });
-            }
-            _ => {}
-        }
-    }
-    (ops, saw_undecodable)
-}
-
-/// The edit's anchor (selection bounding rect, top-left crop-relative) as a
-/// center point in PDF page space, or `None` when the edit carries none.
-fn anchor_point(document: &Document, page_id: ObjectId, edit: &TextEdit) -> Option<(f64, f64)> {
-    let rect = edit.anchor.as_ref()?;
-    let (box_x0, box_y1) = page_box_top_left(document, page_id).ok()?;
-    Some((
-        box_x0 + rect.x + rect.width / 2.0,
-        box_y1 - rect.y - rect.height / 2.0,
-    ))
-}
-
-/// A numeric operand as `f64`, or `None`.
-fn number(operand: Option<&Object>) -> Option<f64> {
-    match operand {
-        Some(Object::Integer(value)) => Some(*value as f64),
-        Some(Object::Real(value)) => Some(f64::from(*value)),
-        _ => None,
-    }
 }
 
 /// How one decoded character participates in matching.
@@ -838,238 +734,263 @@ fn push_folded(ch: char, out: &mut Vec<char>) {
     }
 }
 
-/// A located span: first and last `(op ordinal, char index within that op)`.
-type Span = ((usize, usize), (usize, usize));
-
-/// The first occurrence of the folded `original` in `ops` (see
-/// [`locate_all`]).
-fn locate(ops: &[ShowOp], original: &str) -> Option<Span> {
-    locate_all(ops, original).into_iter().next()
+/// A character of the folded text: the glyph it comes from, which of its letters
+/// it is and how many it has.
+struct Cell {
+    character: char,
+    place: Place,
+    letter: usize,
+    letters: usize,
 }
 
-/// Locates every occurrence of the folded `original` as a contiguous
-/// stretch of the folded characters of `ops`, possibly spanning operators,
-/// in stream order. Spans are in *source* (unfolded) cells, so a boundary
-/// inside a ligature covers the whole glyph.
-fn locate_all(ops: &[ShowOp], original: &str) -> Vec<Span> {
-    let mut needle: Vec<char> = Vec::new();
-    for ch in original.chars() {
-        push_folded(ch, &mut needle);
+fn fold(text: &str) -> Vec<char> {
+    let mut out = Vec::new();
+    for ch in text.chars() {
+        push_folded(ch, &mut out);
     }
-    if needle.is_empty() {
-        return Vec::new();
-    }
-    // Flatten folded chars, remembering the source cell each came from (a
-    // ligature contributes several folded chars pointing at one cell).
-    let mut haystack: Vec<char> = Vec::new();
-    let mut cells: Vec<(usize, usize)> = Vec::new();
-    for (ord, op) in ops.iter().enumerate() {
-        for (ci, &ch) in op.text.iter().enumerate() {
-            let before = haystack.len();
-            push_folded(ch, &mut haystack);
-            for _ in before..haystack.len() {
-                cells.push((ord, ci));
-            }
+    out
+}
+
+/// The folded text of a stream, in the order it is drawn.
+fn cells(layout: &Layout) -> Vec<Cell> {
+    let mut cells = Vec::new();
+    for (order, show) in layout.shows.iter().enumerate() {
+        for (item, glyph) in show.glyphs() {
+            let letters = fold(&glyph.text);
+            let count = letters.len();
+            cells.extend(letters.into_iter().enumerate().map(|(letter, character)| Cell {
+                character,
+                place: (order, item),
+                letter,
+                letters: count,
+            }));
         }
     }
-    if needle.len() > haystack.len() {
-        return Vec::new();
-    }
-    let mut spans = Vec::new();
+    cells
+}
+
+/// Where in `cells` the folded `needle` starts, each time it does.
+fn occurrences(cells: &[Cell], needle: &[char]) -> Vec<usize> {
+    let mut found = Vec::new();
     let mut start = 0;
-    while start + needle.len() <= haystack.len() {
-        if haystack[start..start + needle.len()] == needle[..] {
-            spans.push((cells[start], cells[start + needle.len() - 1]));
+    while !needle.is_empty() && start + needle.len() <= cells.len() {
+        if cells[start..].iter().zip(needle).all(|(cell, &character)| cell.character == character) {
+            found.push(start);
             start += needle.len(); // next non-overlapping occurrence
         } else {
             start += 1;
         }
     }
-    spans
+    found
 }
 
-/// Finds `original` across the streams and rebuilds the winning stream's
-/// operation list with the replacement applied. Without an anchor the first
-/// occurrence (stream order, then text order) wins — with one, the
-/// occurrence whose line origin lies nearest the selection is chosen, so a
-/// phrase appearing twice replaces the one the user actually selected.
-/// XObject occurrences carry no page-space origin and rank last.
-fn prepare_replacement(
-    streams: &[EditStream],
-    original: &str,
-    replacement: &str,
-    anchor: Option<(f64, f64)>,
-) -> Prepared {
-    let mut saw_undecodable = false;
-    // (stream index, ops, span, page-space origin) per occurrence.
-    let mut best: Option<(usize, Vec<ShowOp>, Span)> = None;
-    let mut best_rank = (true, f64::INFINITY); // (origin-less, distance²)
-    for (stream_index, stream) in streams.iter().enumerate() {
-        let (ops, undecodable) = show_ops(stream);
-        saw_undecodable |= undecodable;
-        let spans = locate_all(&ops, original);
-        if spans.is_empty() {
+fn locate_all(layout: &Layout, original: &str) -> Vec<usize> {
+    occurrences(&cells(layout), &fold(original))
+}
+
+/// How bad it is that there are spaces in what was found and not in what was
+/// asked for: “tres” is also in “entre sí”.
+fn splits_words(layout: &Layout, found: &[Cell], original: &str) -> f64 {
+    let mut starts = HashSet::new();
+    let mut letters = 0;
+    for word in original.split_whitespace() {
+        starts.insert(letters);
+        letters += fold(word).len();
+    }
+    let split = found.windows(2).enumerate().any(|(index, pair)| {
+        pair[0].place != pair[1].place
+            && !starts.contains(&(index + 1))
+            && layout.is_gap(pair[0].place, pair[1].place)
+    });
+    if split { 1e3 } else { 0.0 }
+}
+
+/// Whether some text of the stream was skipped or cannot be trusted, which is
+/// the [`TextEditability::UndecodableFont`] signal.
+fn has_undecodable(stream: &EditStream) -> bool {
+    stream.layout.shows.iter().any(|show| {
+        !stream.fonts.get(&show.font).is_some_and(|font| font.reliable)
+            || show.glyphs().any(|(_, glyph)| glyph.text.is_empty() || glyph.text.contains('\u{FFFD}'))
+    })
+}
+
+/// The words that differ: how many folded characters stay before and after them,
+/// and the new ones. Keeping the others keeps their font and their spacing.
+fn changed_words(original: &str, replacement: &str) -> (usize, usize, String) {
+    let old: Vec<&str> = original.split_whitespace().collect();
+    let new: Vec<&str> = replacement.split_whitespace().collect();
+    let most = old.len().min(new.len());
+    let mut before = old.iter().zip(&new).take_while(|(old, new)| old == new).count();
+    let mut after = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count()
+        .min(most - before);
+    // A space at an end that was not there is part of what was typed.
+    let blank = |text: &str, end: bool| {
+        let edge = if end { text.chars().next_back() } else { text.chars().next() };
+        edge.is_some_and(char::is_whitespace)
+    };
+    let leading = blank(replacement, false) && !blank(original, false);
+    let trailing = blank(replacement, true) && !blank(original, true);
+    if leading {
+        before = 0;
+    }
+    if trailing {
+        after = 0;
+    }
+    // Words that are only added need one to be written next to.
+    let letters = |words: &[&str]| words.iter().map(|word| fold(word).len()).sum::<usize>();
+    while letters(&old[before..old.len() - after]) == 0 && before + after > 0 {
+        if before > 0 {
+            before -= 1;
+        } else {
+            after -= 1;
+        }
+    }
+    let mut words = new[before..new.len() - after].join(" ");
+    if leading && !words.is_empty() {
+        words.insert(0, ' ');
+    }
+    if trailing && !words.is_empty() {
+        words.push(' ');
+    }
+    (letters(&old[..before]), letters(&old[old.len() - after..]), words)
+}
+
+/// Finds the words of `edit` in the streams and works the change out. Without an
+/// anchor the first occurrence wins; with one, the closest to it does, so that a
+/// phrase that is there twice changes where the user selected it.
+fn prepare(
+    mut streams: Vec<EditStream>,
+    edit: &TextEdit,
+    anchor: Option<Bounds>,
+) -> Result<Prepared, TextEditability> {
+    let needle = fold(&edit.original);
+    let mut best: Option<(f64, usize, usize)> = None;
+    for (index, stream) in streams.iter().enumerate() {
+        let cells = cells(&stream.layout);
+        for start in occurrences(&cells, &needle) {
+            let rank = splits_words(&stream.layout, &cells[start..start + needle.len()], &edit.original);
+            let rank = rank + match (anchor, stream.target) {
+                (None, _) => 0.0,
+                // An XObject has coordinates of its own: only when the page does
+                // not have the text at the selection.
+                (Some(_), StreamTarget::XObject(_)) => 1e6,
+                (Some(anchor), StreamTarget::PageContent) => {
+                    let ends = [cells[start].place, cells[start + needle.len() - 1].place];
+                    let place = Bounds::of(&ends.into_iter().filter_map(|end| stream.layout.place(end)).collect::<Vec<_>>());
+                    let distance = anchor.distance(place);
+                    if distance > 30.0 { 2e6 + distance } else { distance }
+                }
+            };
+            if best.is_none_or(|(least, ..)| rank < least) {
+                best = Some((rank, index, start));
+            }
+        }
+    }
+    let Some((_, index, start)) = best else {
+        return Err(if streams.iter().any(has_undecodable) {
+            TextEditability::UndecodableFont
+        } else {
+            TextEditability::NotFound
+        });
+    };
+    let stream = streams.swap_remove(index);
+    let refused = TextEditability::Unsafe;
+    if !stream.content.whole {
+        return Err(refused(UnsafeEdit::Unreadable));
+    }
+    let layout = &stream.layout;
+
+    let (before, after, words) = changed_words(&edit.original, &edit.replacement);
+    let cells = cells(layout);
+    let changed = &cells[start + before..start + needle.len() - after];
+    let (Some(first), Some(last)) = (changed.first(), changed.last()) else {
+        return Err(TextEditability::NotFound);
+    };
+    // The letters of a ligature that were not selected.
+    let letters = |place: Place, range: &dyn Fn(usize) -> bool| -> String {
+        cells.iter().filter(|cell| cell.place == place && range(cell.letter)).map(|cell| cell.character).collect()
+    };
+    let mut text = letters(first.place, &|letter| letter < first.letter);
+    text.push_str(&words);
+    if last.letter + 1 < last.letters {
+        text.push_str(&letters(last.place, &|letter| letter > last.letter));
+    }
+
+    // Written one glyph after another, these would come out garbled.
+    if text.chars().any(crate::text_face::needs_shaping) {
+        return Err(TextEditability::UnsupportedChars);
+    }
+
+    let mut end = last.place;
+    if text.is_empty() {
+        // One of the two spaces around words that go away goes too.
+        let blanks = layout.shows[end.0]
+            .glyphs()
+            .skip_while(|(item, _)| *item <= last.place.1)
+            .take_while(|(_, glyph)| !glyph.text.is_empty() && glyph.text.chars().all(char::is_whitespace));
+        if let Some((item, _)) = blanks.last() {
+            end.1 = item;
+        }
+    }
+    let mut change = LineChange::plan(layout, first.place, end, stream.area).map_err(refused)?;
+    if text.is_empty() {
+        change.close_up(layout);
+    }
+    let spoken = change.spoken(layout, edit.original.trim(), edit.replacement.trim()).map_err(refused)?;
+
+    let show = &layout.shows[first.place.0];
+    let facts = stream.fonts.get(&show.font).ok_or(TextEditability::UndecodableFont)?;
+    let new = match native_parts(&text, layout, &change, show, facts) {
+        Some(parts) => NewText::Native(
+            Insertion::native(show, facts, parts).ok_or(refused(UnsafeEdit::UnknownPlace))?,
+        ),
+        None if text.chars().all(|character| win_ansi(character).is_some()) => {
+            NewText::Substitute(SubstituteNeed {
+                text,
+                base14: fallback_base14(facts.base_font.as_deref()),
+                base_font: facts.base_font.clone(),
+            })
+        }
+        None => return Err(TextEditability::UnsupportedChars),
+    };
+    Ok(Prepared { target: stream.target, change, new, spoken, content: stream.content, layout: stream.layout })
+}
+
+/// `text` in the font of what it replaces, if it has all of it. The spaces are as
+/// wide as those of the line, whether the font has one or not.
+fn native_parts(
+    text: &str,
+    layout: &Layout,
+    change: &LineChange,
+    show: &crate::text_lines::Show,
+    facts: &FontFacts,
+) -> Option<Vec<Part>> {
+    let used = layout.codes_of(&show.font);
+    let mut parts = Vec::new();
+    for character in text.chars() {
+        let code = facts.encode(character, &used);
+        if character != ' ' {
+            parts.push(Part::Code(code?));
             continue;
         }
-        match anchor {
-            // No anchor: first occurrence overall — done searching.
-            None => {
-                let span = spans[0];
-                return build_stream_edit(stream, &ops, span, replacement);
-            }
-            Some((ax, ay)) => {
-                for span in spans {
-                    // Only the page content's coordinates live in page
-                    // space; XObject origins are meaningless here.
-                    let rank = match stream.target {
-                        StreamTarget::PageContent => {
-                            let (ox, oy) = ops[span.0 .0].origin;
-                            (false, (ox - ax).powi(2) + (oy - ay).powi(2))
-                        }
-                        StreamTarget::XObject(_) => (true, f64::INFINITY),
-                    };
-                    if best.is_none() || rank < best_rank {
-                        best_rank = rank;
-                        best = Some((stream_index, ops.clone(), span));
-                    }
+        let gap = change.word_gap(show);
+        match code {
+            Some(code) => {
+                let natural = show.advance(&code, facts.width(&code)?);
+                parts.push(Part::Code(code));
+                if change.knows_word_gap() && (gap - natural).abs() > 0.02 * show.size.abs() {
+                    parts.push(Part::Gap(gap - natural));
                 }
             }
+            None => parts.push(Part::Gap(gap)),
         }
     }
-    match best {
-        Some((stream_index, ops, span)) => {
-            build_stream_edit(&streams[stream_index], &ops, span, replacement)
-        }
-        None => Prepared::NotFound { saw_undecodable },
-    }
-}
-
-/// Rebuilds `stream`'s operations for a located span: the first matched
-/// operator keeps its prefix and gains the whole replacement, fully-covered
-/// middle operators are emptied, and the last keeps only its suffix. Each
-/// new string must round-trip through its own operator's font; when only the
-/// *replacement* fails that check, it is drawn with a substitute base-14
-/// font instead (prefix/suffix stay in the original font) — reported via
-/// [`StreamEdit::fallback`] so the caller can require user confirmation.
-fn build_stream_edit(
-    stream: &EditStream,
-    ops: &[ShowOp],
-    ((op_a, off_a), (op_b, off_b)): ((usize, usize), (usize, usize)),
-    replacement: &str,
-) -> Prepared {
-    let mut operations = stream.content.operations.clone();
-    let first = &ops[op_a];
-    let prefix: String = first.text[..off_a].iter().collect();
-    // In the single-operator case the suffix rides with the first operator;
-    // otherwise it stays in the last matched operator, patched below.
-    let single_suffix: Option<String> =
-        (op_a == op_b).then(|| first.text[off_b + 1..].iter().collect());
-
-    // Patch middle and last operators first — in place, so the later splice
-    // at the first operator cannot shift their indices. (An emptied `'`
-    // still performs its implicit line move — positioning must survive.)
-    if op_a != op_b {
-        for op in &ops[op_a + 1..op_b] {
-            let Some(bytes) = encode_checked(&stream.fonts, &op.font, "") else {
-                return Prepared::Unsupported;
-            };
-            set_operator_text(&mut operations[op.index], bytes);
-        }
-        let suffix: String = ops[op_b].text[off_b + 1..].iter().collect();
-        let Some(bytes) = encode_checked(&stream.fonts, &ops[op_b].font, &suffix) else {
-            return Prepared::Unsupported;
-        };
-        set_operator_text(&mut operations[ops[op_b].index], bytes);
-    }
-
-    // First operator, native path: everything in the run's own font.
-    let native = match &single_suffix {
-        Some(suffix) => format!("{prefix}{replacement}{suffix}"),
-        None => format!("{prefix}{replacement}"),
-    };
-    if let Some(bytes) = encode_checked(&stream.fonts, &first.font, &native) {
-        set_operator_text(&mut operations[first.index], bytes);
-        return Prepared::Ready {
-            edits: vec![StreamEdit {
-                target: stream.target,
-                operations,
-                fallback: None,
-            }],
-        };
-    }
-
-    // The font cannot represent the replacement: draw it with a substitute
-    // base-14 font, keeping prefix/suffix in the original font.
-    let Some(prefix_bytes) = encode_checked(&stream.fonts, &first.font, &prefix) else {
-        return Prepared::Unsupported; // even the existing prefix fails
-    };
-    let Some(replacement_bytes) = encode_win_ansi_checked(replacement) else {
-        return Prepared::Unsupported; // not even WinAnsi can show it
-    };
-    let suffix_bytes = match &single_suffix {
-        Some(suffix) => match encode_checked(&stream.fonts, &first.font, suffix) {
-            Some(bytes) => Some(bytes),
-            None => return Prepared::Unsupported,
-        },
-        None => None,
-    };
-
-    // [original op with prefix] [Tf substitute] [Tj replacement]
-    // [Tf restore] (+ [Tj suffix] when single-operator). The original
-    // operator keeps its kind so `'`/`"` side effects fire once, in place;
-    // the restore is a clone of the `Tf` in force, size operand included.
-    let restore_tf = operations[first.tf_index].clone();
-    let size = restore_tf
-        .operands
-        .get(1)
-        .cloned()
-        .unwrap_or(Object::Integer(12));
-    let mut first_op = operations[first.index].clone();
-    set_operator_text(&mut first_op, prefix_bytes);
-    // The substitute's name and the replacement's bytes are placeholders:
-    // which font is actually installed is only knowable with the document at
-    // hand, and an embedded CID substitute needs glyph ids where base-14
-    // needs WinAnsi. `attach_substitute_font` fills both in.
-    let mut sequence = vec![
-        first_op,
-        Operation::new("Tf", vec![Object::Name(Vec::new()), size]),
-        Operation::new(
-            "Tj",
-            vec![Object::String(replacement_bytes, StringFormat::Literal)],
-        ),
-        restore_tf,
-    ];
-    if let Some(bytes) = suffix_bytes {
-        sequence.push(Operation::new(
-            "Tj",
-            vec![Object::String(bytes, StringFormat::Literal)],
-        ));
-    }
-    // The splice replaces one operation with `sequence`, so within
-    // `operations` the substitute's Tf lands right after the original
-    // operator and its Tj right after that.
-    let tf_index = first.index + 1;
-    let tj_index = first.index + 2;
-    operations.splice(first.index..=first.index, sequence);
-
-    let base_font = stream
-        .fonts
-        .get(&first.font)
-        .and_then(|info| info.base_font.clone());
-    let base14 = fallback_base14(base_font.as_deref());
-    Prepared::Ready {
-        edits: vec![StreamEdit {
-            target: stream.target,
-            operations,
-            fallback: Some(FallbackNeed {
-                tf_index,
-                tj_index,
-                text: replacement.to_owned(),
-                base14,
-                base_font,
-            }),
-        }],
-    }
+    Some(parts)
 }
 
 /// Picks the base-14 font that best approximates `base_font` for the
@@ -1079,7 +1000,9 @@ fn build_stream_edit(
 fn fallback_base14(base_font: Option<&str>) -> &'static str {
     let name = base_font.unwrap_or("").to_lowercase();
     let bold = name.contains("bold") || name.contains("black") || name.contains("heavy");
-    let italic = name.contains("italic") || name.contains("oblique");
+    let tex = |styles: &[&str]| styles.iter().any(|style| name.rsplit('+').next().unwrap_or("").starts_with(style));
+    let bold = bold || tex(&["cmb", "sfb"]);
+    let italic = name.contains("italic") || name.contains("oblique") || tex(&["cmti", "cmbxti", "sfti", "sfbi"]);
     if name.contains("courier") || name.contains("mono") {
         match (bold, italic) {
             (true, true) => "Courier-BoldOblique",
@@ -1092,6 +1015,10 @@ fn fallback_base14(base_font: Option<&str>) -> &'static str {
         || name.contains("serif")
         || name.contains("georgia")
         || name.contains("garamond")
+        // The fonts of TeX, which do not say it.
+        || ["cmr", "cmb", "cmti", "cmsl", "sfrm", "sfbx", "sfti", "sfbi", "sfsl"]
+            .iter()
+            .any(|family| name.rsplit('+').next().unwrap_or("").starts_with(family))
     {
         match (bold, italic) {
             (true, true) => "Times-BoldItalic",
@@ -1109,144 +1036,27 @@ fn fallback_base14(base_font: Option<&str>) -> &'static str {
     }
 }
 
-/// Encodes `text` with the named font's encoding and confirms it
-/// round-trips, so a glyph the font lacks is caught rather than silently
-/// dropped. `None` when the font is unknown or the text does not round-trip.
-fn encode_checked(
-    fonts: &HashMap<Vec<u8>, FontInfo>,
-    name: &[u8],
-    text: &str,
-) -> Option<Vec<u8>> {
-    let encoding = &fonts.get(name)?.encoding;
-    let bytes = Document::encode_text(encoding, text);
-    match Document::decode_text(encoding, &bytes) {
-        Ok(back) if back == text => Some(bytes),
-        _ => None,
-    }
-}
-
-/// The decoded text a show operation draws, or `None`. `Tj` and `'` carry
-/// the string as their only operand; `"` carries `[aw, ac, string]`; `TJ`
-/// interleaves strings with kerning numbers.
-fn operator_text(encoding: &Encoding, operation: &Operation) -> Option<String> {
-    match operation.operator.as_str() {
-        "Tj" | "'" => match operation.operands.first() {
-            Some(Object::String(bytes, _)) => Document::decode_text(encoding, bytes).ok(),
-            _ => None,
-        },
-        "\"" => match operation.operands.get(2) {
-            Some(Object::String(bytes, _)) => Document::decode_text(encoding, bytes).ok(),
-            _ => None,
-        },
-        "TJ" => match operation.operands.first() {
-            Some(Object::Array(elements)) => {
-                let mut text = String::new();
-                for element in elements {
-                    if let Object::String(bytes, _) = element {
-                        text.push_str(&Document::decode_text(encoding, bytes).ok()?);
-                    }
-                }
-                Some(text)
-            }
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Replaces the shown text of a show operation with `bytes`. A `TJ` array
-/// collapses to a single string (kerning dropped); `'` keeps its operator
-/// (the implicit line move must survive); `"` keeps its aw/ac operands
-/// (they also set word/char spacing state).
-fn set_operator_text(operation: &mut Operation, bytes: Vec<u8>) {
-    let string = Object::String(bytes, StringFormat::Literal);
-    match operation.operator.as_str() {
-        "TJ" => operation.operands = vec![Object::Array(vec![string])],
-        "\"" => {
-            if let Some(slot) = operation.operands.get_mut(2) {
-                *slot = string;
-            }
-        }
-        _ => operation.operands = vec![string], // Tj and '
-    }
-}
-
-/// The font resource name of a `Tf` operation (its first Name operand).
-fn font_operand(operation: &Operation) -> Option<Vec<u8>> {
-    match operation.operands.first() {
-        Some(Object::Name(name)) => Some(name.clone()),
-        _ => None,
-    }
-}
-
-/// Resolves every font of a `/Font` dictionary chain to its encoding.
+/// Resolves every font of a `/Font` dictionary chain.
 /// Later dictionaries shadow earlier ones (an XObject's fonts overlay the
 /// page's). Borrows the document for the returned encodings' lifetime.
 fn font_map<'a>(
     document: &'a Document,
     font_dicts: &[&'a Dictionary],
-    skip_fonts: &HashSet<ObjectId>,
-) -> HashMap<Vec<u8>, FontInfo<'a>> {
+    own: &SubstituteFonts,
+) -> HashMap<Vec<u8>, FontFacts<'a>> {
     let mut map = HashMap::new();
     for fonts in font_dicts {
         for (name, value) in fonts.iter() {
-            // A substitute font this very save created is a placeholder
-            // dictionary until `SubstituteFonts::finish`, and its run was
-            // just written by us — never part of the match space.
-            if matches!(value, Object::Reference(id) if skip_fonts.contains(id)) {
-                continue;
-            }
-            let Some(font_dict) = deref_dict(document, value) else {
-                continue;
-            };
-            if let Ok(encoding) = font_dict.get_font_encoding(document) {
-                let base_font = match font_dict.get(b"BaseFont") {
-                    Ok(Object::Name(base)) => {
-                        Some(String::from_utf8_lossy(base).into_owned())
-                    }
-                    _ => None,
-                };
-                map.insert(
-                    name.clone(),
-                    FontInfo {
-                        encoding,
-                        reliable: font_is_reliable(font_dict),
-                        base_font,
-                    },
-                );
+            // One this very save is putting together is not in the document yet.
+            let facts = value.as_reference().ok().and_then(|id| own.facts_of(id)).or_else(|| {
+                FontFacts::of(document, deref_dict(document, value)?)
+            });
+            if let Some(facts) = facts {
+                map.insert(name.clone(), facts);
             }
         }
     }
     map
-}
-
-/// Whether lopdf's decoding of this font can be trusted. lopdf never
-/// reports its own fallback, so this mirrors its logic: a `/ToUnicode` is
-/// always usable; `Identity-H/V` *without* one decodes 2-byte CIDs as
-/// garbage; no `/Encoding` at all makes lopdf guess StandardEncoding, which
-/// is wrong for symbolic TrueType/Type0 and for subset fonts.
-fn font_is_reliable(dict: &Dictionary) -> bool {
-    if dict.get(b"ToUnicode").is_ok() {
-        return true;
-    }
-    match dict.get(b"Encoding") {
-        Ok(Object::Name(name)) if name == b"Identity-H" || name == b"Identity-V" => false,
-        Ok(_) => true, // an explicit encoding name/dict lopdf understands
-        Err(_) => {
-            let subtype = match dict.get(b"Subtype") {
-                Ok(Object::Name(name)) => name.as_slice(),
-                _ => b"",
-            };
-            let base_font = match dict.get(b"BaseFont") {
-                Ok(Object::Name(name)) => name.as_slice(),
-                _ => b"",
-            };
-            let subset_prefixed = base_font.len() > 7
-                && base_font[6] == b'+'
-                && base_font[..6].iter().all(u8::is_ascii_uppercase);
-            !(subtype == b"TrueType" || subtype == b"Type0" || subset_prefixed)
-        }
-    }
 }
 
 /// Dereferences an object expected to be a dictionary (directly or via a
@@ -1305,6 +1115,8 @@ mod tests {
             "Times-BoldItalic"
         );
         assert_eq!(fallback_base14(Some("Georgia-Bold")), "Times-Bold");
+        assert_eq!(fallback_base14(Some("ABCDEF+SFRM1200")), "Times-Roman");
+        assert_eq!(fallback_base14(Some("ABCDEF+CMBX12")), "Times-Bold");
         assert_eq!(fallback_base14(Some("CourierNewPSMT")), "Courier");
         assert_eq!(
             fallback_base14(Some("JetBrainsMono-BoldItalic")),

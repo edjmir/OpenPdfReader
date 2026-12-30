@@ -82,7 +82,7 @@ const HELVETICA_BOLD_WIDTHS: [u16; 224] = [
 ];
 
 /// The WinAnsi (CP1252) code of `character`, if it has one.
-fn win_ansi(character: char) -> Option<u8> {
+pub(crate) fn win_ansi(character: char) -> Option<u8> {
     let code = u32::from(character);
     if (0x20..=0x7E).contains(&code) || (0xA0..=0xFF).contains(&code) {
         return u8::try_from(code).ok();

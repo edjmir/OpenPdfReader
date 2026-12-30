@@ -286,7 +286,7 @@ fn text_shown_with_the_apostrophe_operator_is_editable() {
 #[test]
 fn text_shown_with_the_double_quote_operator_keeps_its_spacing_operands() {
     // quote_ops.pdf line 3 is drawn by `"` (aw ac string). The replacement
-    // must land in the string operand and keep aw/ac numerically intact.
+    // must keep the line move and aw/ac, which later lines depend on.
     let target = temp_target("doublequote");
     let _ = std::fs::remove_file(&target);
 
@@ -305,28 +305,26 @@ fn text_shown_with_the_double_quote_operator_keeps_its_spacing_operands() {
     assert_eq!(document.find_text(0, "changed").unwrap().len(), 1);
     assert!(document.find_text(0, "third").unwrap().is_empty());
 
-    // Reload with lopdf: the `"` operator still has 3 operands and the
-    // original aw/ac values (1 and 0).
+    // `aw ac string "` is the same as `aw Tw ac Tc T* string Tj`, and that is
+    // how it is written once its string has spacing of its own.
     let reloaded = Document::load(&target).unwrap();
     let page_id = *reloaded.get_pages().get(&1).unwrap();
     let content =
         lopdf::content::Content::decode(&reloaded.get_page_content(page_id)).unwrap();
-    let dq = content
-        .operations
-        .iter()
-        .find(|op| op.operator == "\"")
-        .expect("the double-quote operator survives");
-    assert_eq!(dq.operands.len(), 3);
-    assert_eq!(dq.operands[0].as_float().unwrap(), 1.0);
-    assert_eq!(dq.operands[1].as_float().unwrap(), 0.0);
+    let word = content.operations.iter().position(|op| op.operator == "Tw").unwrap();
+    let [word, character, next_line, shown] = &content.operations[word..word + 4] else { panic!() };
+    assert_eq!(word.operands[0].as_float().unwrap(), 1.0);
+    assert_eq!((character.operator.as_str(), character.operands[0].as_float().unwrap()), ("Tc", 0.0));
+    assert_eq!((next_line.operator.as_str(), shown.operator.as_str()), ("T*", "TJ"));
 
     std::fs::remove_file(target).unwrap();
 }
 
 #[test]
-fn a_span_from_tj_into_an_apostrophe_line_is_replaceable() {
+fn words_on_two_lines_are_refused_but_one_of_them_can_change() {
     // Selection covering the end of the Tj line and the start of the `'`
-    // line: the multi-operator span crosses operator kinds.
+    // line. One text cannot take the place of both without reflow, and
+    // emptying the second line would damage it.
     let target = temp_target("tj-into-quote");
     let _ = std::fs::remove_file(&target);
 
@@ -339,10 +337,17 @@ fn a_span_from_tj_into_an_apostrophe_line_is_replaceable() {
         }],
         ..Edits::default()
     };
-    save_with_edits(&corpus("quote_ops.pdf"), &target, &edits).unwrap();
+    assert_eq!(
+        pdf_write::check_text_edit(&corpus("quote_ops.pdf"), None, &edits.text_edits[0]),
+        pdf_write::TextEditability::Unsafe(pdf_write::UnsafeEdit::SeveralLines)
+    );
+    assert_left_out(save_with_edits(&corpus("quote_ops.pdf"), &target, &edits), "line second", &target);
 
+    let mut edits = edits;
+    edits.text_edits[0].replacement = "line new".to_owned();
+    save_with_edits(&corpus("quote_ops.pdf"), &target, &edits).unwrap();
     let document = PopplerDocument::open(&target).unwrap();
-    assert_eq!(document.find_text(0, "bridge").unwrap().len(), 1);
+    assert_eq!(document.find_text(0, "new").unwrap().len(), 1);
     assert!(document.find_text(0, "second").unwrap().is_empty());
     assert_eq!(document.find_text(0, "First").unwrap().len(), 1);
 

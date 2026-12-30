@@ -107,7 +107,7 @@ OpenPdfReader/
 │   ├── pdf-render/            ← Poppler-backed reading/rendering
 │   │   └── src/{lib.rs, document.rs, renderer.rs, memory.rs, text.rs, outline.rs, signatures.rs, annotations.rs, images.rs, links.rs}
 │   ├── pdf-write/             ← lopdf/qpdf-backed manipulation
-│   │   └── src/{lib.rs, annotations.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, signatures.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, field_look.rs, text_edit.rs, system_font.rs, substitute_font.rs, images.rs}
+│   │   └── src/{lib.rs, annotations.rs, content_stream.rs, free_text.rs, text_face.rs, text_layout.rs, rich_text.rs, pages.rs, rotation.rs, signatures.rs, stamps.rs, merge.rs, text_layer.rs, encrypt.rs, forms.rs, field_look.rs, text_edit.rs, text_lines.rs, font_facts.rs, system_font.rs, substitute_font.rs, images.rs}
 │   ├── pdf-ocr/               ← Tesseract-backed recognition (leptess)
 │   │   └── src/lib.rs
 │   └── app/                   ← The Slint application
@@ -154,7 +154,7 @@ OpenPdfReader/
 │           ├── accessibility_tests.rs ← Names, states, Tab and F6 order, single keys
 │           └── error.rs       ← Unified error types (thiserror)
 └── tests/
-    ├── corpus/                ← Hand-built reference PDFs (`generate.py`, `generate_signed.py`) only — see "Corpus licensing"
+    ├── corpus/                ← Hand-built reference PDFs (`generate.py`, `generate_signed.py`, `generate_typeset.py`) only — see "Corpus licensing"
     └── golden/                ← Reserved for golden render images (**empty** — see Testing)
 ```
 
@@ -2686,6 +2686,30 @@ changes to a document opened with a password writes it without one, with no warn
 After several documents of the same signer, two of them open at once (as while opening
 the next), NSS may say `SEC_ERROR_REUSED_ISSUER_AND_SERIAL`, and the certificate is shown
 as not checked. Never seen with one at a time: tests of signed files must do that.
+
+**Editing text without spoiling the line** (2026-12-29, branch `editar-texto-espacios`;
+replaces what the text-replacement snapshots above say about how operators are rewritten,
+several edits, and the white preview box).
+*What was wrong*: a `TJ` was written back as one string, so every space that was a number
+in it was lost (all of LaTeX); a space the font lacks was written anyway; and what is
+drawn apart on the same line did not move.
+*Writer*: `text_edit.rs` finds the words and decides; `font_facts.rs` says what a font has
+(glyph included) and how wide it is; `text_lines.rs` places every glyph of the page
+(`Layout`), plans what follows the change on *that* line, column or cell (`LineChange`)
+and writes it. Only the words that differ are drawn again. `content_stream.rs` copies
+every other operator **byte by byte**: lopdf rounds numbers and loses inline pictures.
+*Refusals*: `TextEditability::Unsafe(UnsafeEdit)`, each with its sentence in `texts.slint`.
+When in doubt, refuse. `Crowding` (past the margin, over something) is warned of first.
+*Several edits* are made in order, each on the page as the ones before left it: never
+merge or reorder them.
+*App*: with pending text edits the open document **is** a private copy with them made
+(`Document::show_text_edits`, `sync_text_edits`, inside `refresh_view`), so the screen is
+what will be saved. `Document::shown_file` is that copy, for reading; outputs start from
+`path`. Links, marks and pending marks follow their words (`LineShift`).
+*Tests*: `text_edit_lines.rs`, on pages made by pdfTeX, LuaTeX, XeTeX and LibreOffice.
+*Limits*: accents drawn as separate glyphs (old LaTeX fonts, OT1) are not found; standard
+fonts that are not embedded are refused if the line has a glyph lopdf cannot name;
+scripts that need shaping cannot be typed; the line is not justified again.
 
 **Release scaffolding for v0.1.0** (2026-07-22, user request — first release,
 "genuinely open source, anyone can read/build/use it"). Decision after a
