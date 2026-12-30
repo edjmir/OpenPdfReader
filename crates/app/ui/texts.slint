@@ -41,6 +41,13 @@ export enum SignatureState {
 export enum LinkProblem { no-address, long, malformed, no-scheme, scheme }
 
 export global Texts {
+    // The font of a replaced text lacks some letter: one that is just as good, and one that isn't.
+    public pure function equal-font(missing: string, font: string) -> string {
+        return @tr("The original font doesn't have: {}. Its equivalent {} will be used.", missing, font);
+    }
+    public pure function similar-font(missing: string, font: string) -> string {
+        return @tr("The original font doesn't have: {}. {} will be used, which only looks similar.", missing, font);
+    }
     public pure function percent(number: int) -> string { return @tr("{}%", number); }
     public pure function page(number: int) -> string { return @tr("Page {}", number); }
 

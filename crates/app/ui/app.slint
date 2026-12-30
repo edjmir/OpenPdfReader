@@ -349,9 +349,11 @@ export component AppWindow inherits Window {
     in property <bool> edit-text-prompt: false;
     in property <string> edit-text-original;
     in property <string> edit-text-error;
-    // The run's font can't show some replacement characters: a substitute
-    // font will be used. Set by Rust; a second submit confirms.
+    // The run's font can't show some replacement characters: one that only
+    // looks similar will be used. Set by Rust; a second submit confirms.
     in property <bool> edit-text-fallback-warning: false;
+    // The same, with one of the same family or made to take its place: only said.
+    in property <bool> edit-text-equal-font: false;
     // The longer line goes past the margin, or over something else. The same.
     // What the original font lacks, and the font of the new text.
     in property <string> edit-text-missing;
@@ -2518,8 +2520,13 @@ export component AppWindow inherits Window {
                     text: root.edit-text-error;
                     tone: 2;
                 }
+                if root.edit-text-equal-font: DialogText {
+                    text: Texts.equal-font(root.edit-text-missing, root.edit-text-font);
+                    tone: 1;
+                    spoken: true;
+                }
                 if root.edit-text-fallback-warning: DialogText {
-                    text: @tr("The original font doesn't have: {}. {} will be used.", root.edit-text-missing, root.edit-text-font);
+                    text: Texts.similar-font(root.edit-text-missing, root.edit-text-font);
                     tone: 3;
                 }
                 if root.edit-text-margin-warning: DialogText {
