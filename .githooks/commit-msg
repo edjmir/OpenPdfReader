@@ -3,15 +3,13 @@
 #
 #   type(PDF #N): Description that starts with a capital letter
 #
+# and that it does not name Claude as an author.
+#
 # git runs it with the file that holds the message. To turn it on in a clone:
 #   git config core.hooksPath .githooks
-# Forgejo Actions runs this same file on every commit (commits.yml).
+# Forgejo Actions runs this same file on every commit (commits.yml), with "merge" as a
+# second argument for merges.
 export LC_ALL=C.UTF-8
-
-# A merge keeps the message that git gives it.
-if git rev-parse -q --verify MERGE_HEAD > /dev/null; then
-    exit 0
-fi
 
 # Like git: without what lies below the scissors, comments and first empty lines.
 message=$(sed -e '/^# -* >8 -*$/,$d' -e '/^#/d' "$1" | sed -e '/[^[:space:]]/,$!d')
@@ -21,18 +19,38 @@ second=${rest#$'\n'}
 second=${second%%$'\n'*}
 
 problems=()
+
+# People are welcome as co-authors, also one called Claude: what counts is the address of
+# Anthropic, or the name of the program or of one of its models.
+shopt -s nocasematch
+model='(code|opus|sonnet|haiku|fable|[0-9])'
+while IFS= read -r line; do
+    if [[ $line =~ ^[[:space:]]*co-authored-by:.*@anthropic\.com ]] ||
+        [[ $line =~ ^[[:space:]]*co-authored-by:[[:space:]]*claude([[:space:]]+$model.*)?[[:space:]]*$ ]] ||
+        [[ $line =~ ^[[:space:]]*co-authored-by:[[:space:]]*claude[[:space:]]+$model[^\<]*\< ]] ||
+        [[ $line =~ ^[^[:alpha:]]*generated\ with\ \[?claude\ code ]]; then
+        problems+=("take out this line: $line")
+    fi
+done <<< "$message"
+shopt -u nocasematch
+
+# A merge keeps the first line that git or Forgejo gives it.
+if [[ $2 == merge ]] || git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+    merge=yes
+fi
+
 types='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
-if ! [[ $subject =~ ^($types)\(PDF\ \#[1-9][0-9]*\):\ [[:upper:]] ]]; then
+if [[ -z $merge ]] && ! [[ $subject =~ ^($types)\(PDF\ \#[1-9][0-9]*\):\ [[:upper:]] ]]; then
     problems+=("it must be like: fix(PDF #12): Keep spaces when replacing text"
         "types: ${types//|/, }")
 fi
-if ((${#subject} > 72)); then
+if [[ -z $merge ]] && ((${#subject} > 72)); then
     problems+=("the first line has ${#subject} characters, and 72 is the maximum")
 fi
-if [[ $subject =~ [.[:space:]]$ ]]; then
+if [[ -z $merge && $subject =~ [.[:space:]]$ ]]; then
     problems+=("the first line must not end with a period or a space")
 fi
-if [[ -n $second ]]; then
+if [[ -z $merge && -n $second ]]; then
     problems+=("the second line must be empty")
 fi
 

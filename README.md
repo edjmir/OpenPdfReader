@@ -192,6 +192,17 @@ documented in [CLAUDE.md](CLAUDE.md), and the plans in the [roadmap](ROADMAP.md)
 
 ---
 
+## How it is made
+
+OpenPdfReader is developed with the help of
+[Claude Code](https://claude.com/product/claude-code), Anthropic's AI programming tool.
+
+*OpenPdfReader se desarrolla con ayuda de
+[Claude Code](https://claude.com/product/claude-code), la herramienta de programación con
+IA de Anthropic.*
+
+---
+
 ## License
 
 Copyright © OpenPdfReader contributors.

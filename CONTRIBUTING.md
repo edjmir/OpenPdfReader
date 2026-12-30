@@ -36,8 +36,8 @@ push your branch to it and open the pull request from it; the rest is the same.
    keep their messages and signatures. Then delete the branch.
 
 `main` is protected: nobody pushes straight to it, and **its history is not rewritten
-again**. If your branch falls behind, merge `main` into it or rebase your own
-branch.
+again** (it was on 2026-12-30: a clone or a fork from before then has to be made anew). If
+your branch falls behind, merge `main` into it or rebase your own branch.
 
 Before asking for a review, these must pass:
 
@@ -61,6 +61,8 @@ For example: `fix(PDF #12): Keep spaces when replacing text`
 - In English and in the imperative ("Add", not "Added"), with no period at the end and
   72 characters at most.
 - If it needs an explanation, leave an empty line and write it below: why, more than what.
+- **No line names an AI as an author**: neither `Co-Authored-By: Claude …` nor
+  "Generated with Claude Code". People who co-author a commit are named as usual.
 - Merge commits keep the message that git or Forgejo gives them.
 - `git revert` writes a message of its own: change it to `revert(PDF #N): …`.
 
