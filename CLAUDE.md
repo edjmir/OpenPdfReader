@@ -2700,7 +2700,8 @@ The only file written is `<target>.openpdfreader.tmp`, already protected, mode 0
 at the end. **Never write a decrypted copy to a folder.** `clear_leftovers` removes, at start,
 what older versions left in the temporary folder.
 *Only `Output::save` keeps the protection*; `save_open` is for extracting and merging.
-Whatever makes a new file from a protected or signed document must ask `may_lose` first.
+Whatever makes a new file from a protected or signed document must ask `may_lose` first;
+that dialog starts on Cancel.
 *Permissions are not honoured*: a document that forbids printing, copying or changing can be
 printed, copied and changed here.
 *Certificates "not checked"*: Poppler 26.08 may say it of a certificate that it can check, if
@@ -2723,7 +2724,9 @@ print" is refused, for text boxes too. No font comes with the program: adding on
 approval of the user.
 *Resource names*: a page may already have a subset of the same font from an earlier save;
 `register_font` never overwrites it.
-*Dialog*: `TextEditReview.substitute` has the family and the missing letters.
+*Dialog*: `TextEditReview.substitute` has the family and the missing letters. If it is
+`equal` (the same family, or a known equivalent), it is only said; one that is just similar
+is a warning that needs a second yes.
 `uncover_edited_line` keeps the line in sight (`clear_place`, pure); it uses
 `selected_rects`, since the selection on screen goes away with the preview. `PagePlace`
 puts the page back at the end.
