@@ -389,6 +389,8 @@ export component AppWindow inherits Window {
     in property <[SignatureRow]> signatures: [];
     in property <bool> has-signatures: false;
     in property <bool> signatures-prompt: false;
+    // Some signature is good, as far as can be known without the Internet.
+    in property <bool> signatures-unconfirmed;
     // Form filling: interactive field widgets overlaid on the pages
     // (empty unless the document has a fillable form).
     in property <[FormWidget]> form-widgets: [];
@@ -2630,6 +2632,10 @@ export component AppWindow inherits Window {
                             font-size: Theme.small-text-size;
                         }
                     }
+                }
+                if root.signatures-unconfirmed: DialogText {
+                    text: @tr("OpenPdfReader doesn't connect to the Internet. If this signature matters, confirm it with the signer or the certificate issuer.");
+                    width: signature-list.width;
                 }
                 HorizontalLayout {
                     spacing: 8px;

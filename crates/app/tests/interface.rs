@@ -390,3 +390,13 @@ fn the_menu_letters_do_not_repeat_and_are_in_the_titles() {
         assert_eq!(letters.len(), 6, "a letter opens two menus: {letters:?}");
     }
 }
+
+/// The program never connects to the Internet, so it needs nothing that does.
+/// See `pdf-render/tests/offline.rs` for the libraries of the system.
+#[test]
+fn no_dependency_is_there_to_connect() {
+    let lock = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock")).unwrap();
+    for name in ["reqwest", "ureq", "hyper", "curl", "isahc", "attohttpc", "rustls", "native-tls", "openssl", "tungstenite", "quinn"] {
+        assert!(!lock.contains(&format!("name = \"{name}\"\n")), "{name}");
+    }
+}
