@@ -1,7 +1,8 @@
 # Contributing
 
-Issues and pull requests are welcome. The architecture, the conventions of the code and
-the roadmap are in [CLAUDE.md](CLAUDE.md); how to build, in the [README](README.md).
+Issues and pull requests are welcome. What is planned is in the
+[roadmap](ROADMAP.md); the architecture and the conventions of the code, in
+[CLAUDE.md](CLAUDE.md); how to build, in the [README](README.md).
 
 ## Set up your copy
 
