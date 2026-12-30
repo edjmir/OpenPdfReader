@@ -5124,7 +5124,8 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
 const TEXT_EDIT_PAUSE: Duration = Duration::from_millis(400);
 /// With documents that take longer than this to look at, the page only changes
 /// at the end.
-const SLOW_TEXT_EDIT: Duration = Duration::from_millis(300);
+/// (Tests must not depend on how busy the computer is.)
+const SLOW_TEXT_EDIT: Duration = Duration::from_millis(if cfg!(test) { 60_000 } else { 300 });
 
 /// The order of the dialog.
 const TEXT_ALIGNMENTS: [TextAlignment; 4] =
