@@ -179,6 +179,26 @@ OpenPdfReader/
 
 ---
 
+## No Internet connection (decision of the user, 2026-12-29)
+**OpenPdfReader never connects to the Internet**, and no feature may change that.
+- *Why*: a reader sees private documents. Asking whether a certificate was revoked would
+  tell its issuer that somebody is checking that signature, and when. Without
+  connections there is nothing to trust, configure or explain, and a sandbox can take
+  the network away from it.
+- *What it does not do*: ask about revoked certificates (OCSP, CRL), fetch issuers,
+  look for updates, send statistics. The signatures window says so, and whom to ask.
+- *What others do*: links open in the browser, printing is the system's. The talk with
+  the desktop (D-Bus, Wayland, X11) stays in the computer.
+- *How it is kept*: signatures are checked with `WITHOUT_OCSP_REVOCATION_CHECK` and
+  without `USE_AIA_CERTIFICATE_FETCH`. `pdf-render/tests/offline.rs` checks one from a
+  trusted issuer that names servers to ask, listens there, and also sees that the
+  server is asked when OCSP is allowed. `app/tests/interface.rs` refuses libraries that
+  connect. Poppler links libcurl, but only uses it for `http` addresses of documents,
+  and we only give it files. To look again: `strace -f -e trace=socket,connect`, where
+  only `AF_UNIX` may appear.
+
+---
+
 ## Naming conventions
 
 - Rust: `snake_case` for everything except types (`PascalCase`) and constants (`SCREAMING_SNAKE_CASE`)
@@ -543,6 +563,21 @@ when the phase starts.
       a few custom controls have labels.
 - [x] **Switch to turn single keys off**, for people who press
       keys by accident or use voice input (WCAG 2.1.4).
+
+### After the first public version
+Written down on 2026-12-29 by order of the user. **Do not program, prepare or propose any
+of this until that version is published.**
+- Add-ons: only official ones of this project, installed from the software store or the
+  package manager. The reader does not download them.
+- Those that need the network are separate programs. The reader stays without access to
+  the Internet.
+- *Revocation add-on*: when a certificate cannot be checked, the signatures window shows
+  it only as a suggestion. It says explicitly, before installing it and before each
+  query, that it needs the Internet, which server it will ask, and that the issuer could
+  know that this signature is being checked. It never asks by itself, it is given only
+  the certificates and the signing date, and without an answer the signature stays "not
+  checked".
+- Other ideas: symbols to LaTeX, and Zotero.
 
 ### Later / deferred
 - [ ] *(Maybe never)* Text editing **with reflow** — essentially half a word
@@ -2602,8 +2637,8 @@ keys need a `WindowActiveChanged(true)` first when several run at once.
 signature covers: `WholeFile` only if its `/ByteRange` leaves out nothing but its own
 `/Contents` (Poppler's `pdfsig` accepts more: `signed_gap.pdf`). Without that, "The
 document has not changed" is not said. **None is shown green**: whether a certificate
-was revoked can only be asked over the Internet (OCSP), which is off; turning it on is
-the user's decision, because it tells the issuer who opens the file. `texts.rs` puts
+was revoked can only be asked over the Internet (OCSP), and the program never connects:
+see "No Internet connection". `texts.rs` puts
 the warning first. Poppler crashes when two threads validate at once, hence the lock
 in `pdf-render/signatures.rs`.
 *Typing*: Undo and Redo of the bar are the ones of the box being typed
@@ -2690,6 +2725,10 @@ macOS/Windows CI jobs before *claiming* either. (`v0.1.0` itself is done.)
 ---
 
 ## How we work (workflow)
+- **One active branch at a time** (rule of the user, 2026-12-29): short, merged into `main`
+  and deleted, here and in `origin`, when it is done and before the next one starts.
+  Merging needs all the tests, clippy and the release build to pass, and the user's
+  approval. Delete with `git branch -d`, never by force; keep the tags.
 - **One task per session.** Each Claude Code session tackles exactly one module or feature.
 - **This file is the source of truth.** After each session, update "Current phase"
   and check off completed items. Claude has no memory between sessions — this file
