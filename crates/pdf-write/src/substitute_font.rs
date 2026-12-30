@@ -27,14 +27,15 @@
 //! [`SubstituteFonts::finish`] subsets once, at the end, with the final
 //! glyph set.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use subsetter::GlyphRemapper;
 
+use crate::font_facts::{standard_advance, FontFacts};
+use crate::free_text::win_ansi;
 use crate::system_font::{self, FontIdentity, SystemFont};
-use crate::text_layer::encode_win_ansi_checked;
 use crate::WriteError;
 
 /// Prefix of every substitute resource name. Unusual on purpose so it
@@ -58,6 +59,8 @@ pub(crate) struct Substitute {
     /// The `Tj` operand: a **hex** string of 2-byte glyph ids for an
     /// embedded CID font, a **literal** WinAnsi string for base-14.
     pub(crate) text: Object,
+    /// How far each character moves the pen, in thousandths of an em.
+    pub(crate) advances: Vec<f64>,
 }
 
 /// An embedded, subsetted system font: Type0/Identity-H, text written as
@@ -103,8 +106,6 @@ pub(crate) struct SubstituteFonts {
     /// One entry per distinct base-14 name.
     by_base14: HashMap<&'static str, usize>,
     entries: Vec<Entry>,
-    /// Every font object this save created (see [`Self::own_font_ids`]).
-    own: HashSet<ObjectId>,
 }
 
 impl SubstituteFonts {
@@ -161,6 +162,10 @@ impl SubstituteFonts {
         // Every character must have a real glyph, or we would draw .notdef
         // boxes — base-14 is the better answer then.
         let glyphs = system_font::glyph_ids(&entry.font, text)?;
+        let advances = glyphs
+            .iter()
+            .map(|&(_, glyph)| system_font::advance(&entry.font, glyph) as f64)
+            .collect();
         let mut text = Vec::with_capacity(glyphs.len() * 2);
         for (ch, old_gid) in glyphs {
             let new_gid = entry.remapper.remap(old_gid);
@@ -173,6 +178,7 @@ impl SubstituteFonts {
             // Hex: binary glyph ids need no literal-string escaping, and it
             // is what every Identity-H producer writes.
             text: Object::String(text, StringFormat::Hexadecimal),
+            advances,
         })
     }
 
@@ -215,7 +221,6 @@ impl SubstituteFonts {
             to_unicode_id: ids[4],
             resource,
         })));
-        self.own.insert(ids[0]);
         self.by_file.insert(identity, index);
         index
     }
@@ -235,7 +240,6 @@ impl SubstituteFonts {
                 "Encoding" => Object::Name(b"WinAnsiEncoding".to_vec()),
             };
             let font_id = document.add_object(font);
-            self.own.insert(font_id);
             self.entries.push(Entry::Base14 {
                 font_id,
                 resource: resource_name(base14),
@@ -254,9 +258,13 @@ impl SubstituteFonts {
             // decides a substitute is offered at all); an empty string is a
             // harmless no-op if that ever changes.
             text: Object::String(
-                encode_win_ansi_checked(replacement).unwrap_or_default(),
+                replacement.chars().filter_map(win_ansi).collect(),
                 StringFormat::Literal,
             ),
+            advances: replacement
+                .chars()
+                .map(|character| standard_advance(base14, character).unwrap_or(0.0))
+                .collect(),
         }
     }
 
@@ -271,15 +279,24 @@ impl SubstituteFonts {
             .collect()
     }
 
-    /// The font objects this save created.
-    ///
-    /// `text_edit` excludes them from the match space: their dictionaries
-    /// are placeholders until [`Self::finish`], and a later edit must never
-    /// try to decode a run this save just wrote. Keyed on object identity,
-    /// not on the resource-name prefix, so a substitute written by a
-    /// *previous* save stays fully editable.
-    pub(crate) fn own_font_ids(&self) -> &HashSet<ObjectId> {
-        &self.own
+    /// What there is to know of the font `id` when it is one that this save
+    /// is putting together: its dictionary is empty until [`Self::finish`],
+    /// and a later edit of the same line has to read it.
+    pub(crate) fn facts_of(&self, id: ObjectId) -> Option<FontFacts<'static>> {
+        self.entries.iter().find_map(|entry| match entry {
+            Entry::System(entry) if entry.type0_id == id => {
+                let mut unicode = HashMap::new();
+                let mut widths = HashMap::new();
+                for (new, old) in entry.remapper.remapped_gids().enumerate() {
+                    if let Some(&character) = entry.unicode.get(&old) {
+                        unicode.insert(new as u16, character);
+                    }
+                    widths.insert(new as u32, system_font::advance(&entry.font, old) as f64);
+                }
+                Some(FontFacts::own(entry.font.postscript_name.clone(), unicode, widths))
+            }
+            _ => None,
+        })
     }
 
     /// Subsets each system font to the glyphs the whole save collected,

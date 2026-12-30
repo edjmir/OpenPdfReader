@@ -16,7 +16,8 @@ use slint::{
 
 use std::path::Path;
 
-use pdf_core::{Rotation, TextLook, TextRun};
+use pdf_core::{FormFill, Rotation, TextLook, TextRun};
+use pdf_write::{TextEditability, UnsafeEdit};
 
 use crate::app::{
     fit_in_view, is_text_box_click, ActiveStamp, AnnotationTarget, text_box_view_rect, view_rect_to_page, AppState, Document, GridLayout, GridStep,
@@ -39,7 +40,7 @@ use crate::multiply::Ink;
 use crate::render_worker::{Picture, RenderOutcome, RenderRequest, RenderTarget, RenderWorker};
 use crate::{
     AppWindow, MenuKeys, FormWidget, FreeTextBox, TextPiece, TextSpan, GridCell, ImagePreview, OcrLanguage, MarkupRect, OutlineRow, PagePatch, PageSlot, RecentEntry,
-    SearchHighlight, SelectionRect, SignatureRow, SignedStep, StampRow, TextEditRect,
+    SearchHighlight, SelectionRect, SignatureRow, SignedStep, StampRow,
     CopyKind, PaletteColor, ResizeHandle, StampProblem, Texts,
 };
 
@@ -223,6 +224,13 @@ impl RenderTracker {
     /// document — same slot numbers, different pages).
     fn reset(&mut self, rendered: &mut HashSet<usize>) {
         self.relayout(Vec::new(), 0.0, rendered);
+    }
+
+    /// The requests made so far are not coming, or come from what the document
+    /// was: they have to be made again.
+    fn ask_again(&mut self) {
+        self.pending.clear();
+        self.generation += 1;
     }
 
     /// Decides what to do for a view showing `visible`, keeping `keep`
@@ -923,6 +931,63 @@ fn offer_ocr(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache
         _ => None,
     };
     window.set_ocr_notice(offer.unwrap_or_default());
+}
+
+/// Brings what is on screen in line with the pending text edits, undone ones
+/// included: both rendering documents become a copy with those edits made (or
+/// the file again), and the pages that differ are marked out of date. Cheap when
+/// nothing changed, so it runs on every view refresh.
+fn sync_text_edits(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) -> Result<(), AppError> {
+    let before = match state.borrow().document() {
+        Some(document) => document.shown_text_edits().to_vec(),
+        None => return Ok(()),
+    };
+    if !state.borrow_mut().show_text_edits()? {
+        return Ok(());
+    }
+    let (annotations, images) = {
+        let state_ref = state.borrow();
+        let Some(document) = state_ref.document() else { return Ok(()) };
+        let mut cache_ref = cache.borrow_mut();
+        let cache_ref = &mut *cache_ref;
+        let (path, password) = document.shown_file();
+        cache_ref.worker.open(&path, password);
+        // New documents know nothing of what was set in the ones before.
+        for FormFill { name, value } in state_ref.pending_form_values() {
+            document.set_form_field(&name, &value);
+            cache_ref.worker.set_form_field(&name, &value);
+        }
+        cache_ref.hidden_annotations.clear();
+        cache_ref.link_previews.clear();
+        let after = document.shown_text_edits();
+        let same = before.iter().zip(after).take_while(|(before, after)| before == after).count();
+        let changed: HashSet<usize> =
+            before[same..].iter().chain(&after[same..]).map(|edit| edit.page).collect();
+        for (rendered, tracker) in [
+            (&mut cache_ref.rendered, &mut cache_ref.canvas_jobs),
+            (&mut cache_ref.thumb_rendered, &mut cache_ref.thumb_jobs),
+            (&mut cache_ref.grid_rendered, &mut cache_ref.grid_jobs),
+        ] {
+            tracker.ask_again();
+            for position in changed.iter().filter_map(|&page| state_ref.order_position(page)) {
+                if rendered.remove(&position) {
+                    tracker.stale.insert(position);
+                }
+            }
+        }
+        (
+            pdf_write::list_annotations(&path, password).unwrap_or_default(),
+            pdf_write::list_images(&path, password).unwrap_or_default(),
+        )
+    };
+    // They may have moved with their line.
+    state.borrow_mut().relist(annotations, images);
+    clear_link_hover(window, cache);
+    render_visible_thumbnails(window, state, cache);
+    if window.get_organizer() {
+        render_visible_grid(window, state, cache);
+    }
+    Ok(())
 }
 
 /// Brings the rendering documents in line with the pending deletions: an
@@ -4937,7 +5002,7 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         window.set_edit_text_original(text.clone().into());
         window.set_edit_text_replacement(text.into());
         window.set_edit_text_error("".into());
-        window.set_edit_text_fallback_warning(false);
+        set_edit_text_warnings(&window, None);
         window.set_edit_text_prompt(true);
     });
 
@@ -4946,7 +5011,7 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     window.on_edit_text_changed(move || {
         let Some(window) = weak.upgrade() else { return };
         window.set_edit_text_error("".into());
-        window.set_edit_text_fallback_warning(false);
+        set_edit_text_warnings(&window, None);
     });
 
     let weak = window.as_weak();
@@ -4954,7 +5019,7 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         let Some(window) = weak.upgrade() else { return };
         window.set_edit_text_prompt(false);
         window.set_edit_text_error("".into());
-        window.set_edit_text_fallback_warning(false);
+        set_edit_text_warnings(&window, None);
     });
 
     // Validate and record the edit.
@@ -5002,61 +5067,75 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             anchor: crate::app::rect_union(&rects),
             ..pdf_core::TextEdit::default()
         };
-        // The substitute-font path needs the user's eyes-open confirmation:
-        // the first submit raises a warning inside the modal, and only a
-        // second submit (button now "Replace anyway") stages the edit.
-        let mut allow_fallback_font = false;
-        match pdf_write::check_text_edit(&source, password.as_deref(), &edit) {
-            pdf_write::TextEditability::Ok => {}
-            pdf_write::TextEditability::OkWithFallbackFont => {
-                if window.get_edit_text_fallback_warning() {
-                    allow_fallback_font = true; // second submit: confirmed
-                } else {
-                    window.set_edit_text_fallback_warning(true);
-                    window.set_edit_text_error("".into());
-                    return;
-                }
-            }
-            pdf_write::TextEditability::NotFound => {
-                window.set_edit_text_fallback_warning(false);
-                window.set_edit_text_error(texts(&window).invoke_text_not_found());
-                return;
-            }
-            pdf_write::TextEditability::UnsupportedChars => {
-                window.set_edit_text_fallback_warning(false);
-                window.set_edit_text_error(texts(&window).invoke_text_unsupported());
-                return;
-            }
-            pdf_write::TextEditability::SharedAcrossPages => {
-                window.set_edit_text_fallback_warning(false);
-                window.set_edit_text_error(texts(&window).invoke_text_shared());
-                return;
-            }
-            pdf_write::TextEditability::UndecodableFont => {
-                window.set_edit_text_fallback_warning(false);
-                window.set_edit_text_error(texts(&window).invoke_text_undecodable());
-                return;
-            }
+        // Anything the reader would notice needs a yes with open eyes: the first
+        // submit warns inside the modal, and only a second one (the button now
+        // says "Replace anyway") makes the edit.
+        let earlier = state_submit.borrow().pending_text_edits();
+        let review = pdf_write::review_text_edit(&source, password.as_deref(), &earlier, &edit);
+        let say = texts(&window);
+        let refusal = match review.verdict {
+            TextEditability::Ok | TextEditability::OkWithFallbackFont => None,
+            TextEditability::NotFound => Some(say.invoke_text_not_found()),
+            TextEditability::UnsupportedChars => Some(say.invoke_text_unsupported()),
+            TextEditability::SharedAcrossPages => Some(say.invoke_text_shared()),
+            TextEditability::UndecodableFont => Some(say.invoke_text_undecodable()),
+            TextEditability::Unsafe(why) => Some(match why {
+                UnsafeEdit::SeveralLines => say.invoke_text_several_lines(),
+                UnsafeEdit::Invisible => say.invoke_text_invisible(),
+                UnsafeEdit::UnknownPlace => say.invoke_text_unknown_place(),
+                UnsafeEdit::Interleaved => say.invoke_text_interleaved(),
+                UnsafeEdit::SpokenText => say.invoke_text_spoken(),
+                UnsafeEdit::Unreadable => say.invoke_text_unreadable(),
+            }),
+        };
+        if let Some(refusal) = refusal {
+            set_edit_text_warnings(&window, None);
+            window.set_edit_text_error(refusal);
+            return;
+        }
+        let allow_fallback_font = review.verdict == TextEditability::OkWithFallbackFont;
+        let warned = window.get_edit_text_fallback_warning()
+            || window.get_edit_text_margin_warning()
+            || window.get_edit_text_overlap_warning();
+        if !warned && (allow_fallback_font || review.crowding != Default::default()) {
+            set_edit_text_warnings(&window, Some(&review));
+            window.set_edit_text_error("".into());
+            return;
         }
 
-        {
-            let mut state_mut = state_submit.borrow_mut();
-            state_mut.add_text_edit(PendingTextEdit {
+        state_submit.borrow_mut().add_text_edit(
+            PendingTextEdit {
                 page: edit.page,
                 original: edit.original,
                 replacement: edit.replacement,
                 rects,
                 allow_fallback_font,
-            });
-            state_mut.clear_selection();
+            },
+            review.shift.as_ref(),
+        );
+        if let Err(error) = sync_text_edits(&window, &state_submit, &cache_submit) {
+            // Not shown, not made.
+            state_submit.borrow_mut().take_back();
+            window.set_edit_text_error(reason(&texts(&window), &error));
+            return;
         }
+        state_submit.borrow_mut().clear_selection();
         window.set_edit_text_prompt(false);
         window.set_edit_text_error("".into());
-        window.set_edit_text_fallback_warning(false);
-        rebuild_selection_overlay(&window, &state_submit, &cache_submit);
-        rebuild_text_edit_overlay(&window, &state_submit, &cache_submit);
+        set_edit_text_warnings(&window, None);
+        refresh_view(&window, &state_submit, &cache_submit);
         refresh_edit_state(&window, &state_submit);
     });
+}
+
+/// What to warn of before a text edit; `None` for nothing.
+fn set_edit_text_warnings(window: &AppWindow, review: Option<&pdf_write::TextEditReview>) {
+    let crowding = review.map(|review| review.crowding).unwrap_or_default();
+    window.set_edit_text_fallback_warning(
+        review.is_some_and(|review| review.verdict == TextEditability::OkWithFallbackFont),
+    );
+    window.set_edit_text_margin_warning(crowding.past_margin);
+    window.set_edit_text_overlap_warning(crowding.overlaps);
 }
 
 /// Wires "Print…" (Ctrl+P): hands the *pending view* — edits and all — to
@@ -5893,50 +5972,6 @@ fn fraction_of(rect: pdf_core::PageRect, (across, down): (f64, f64)) -> pdf_core
         width: rect.width / across,
         height: rect.height / down,
     }
-}
-
-/// Recomputes the pending text-edit preview overlay at the current scale and
-/// syncs the "Save" enablement. Each edit becomes one box (the union of its
-/// run's rects, in the page's rotated view) carrying the replacement text.
-fn rebuild_text_edit_overlay(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCache) {
-    let state_ref = state.borrow();
-    let cache_ref = cache.borrow();
-
-    let rects: Vec<TextEditRect> = match state_ref.document() {
-        Some(document) => state_ref
-            .text_edits()
-            .iter()
-            .filter_map(|edit| {
-                let page_size = document.page_size(edit.page).ok()?;
-                let position = state_ref.order_position(edit.page)?;
-                let placement = cache_ref.layout.placement(position);
-                let rotation = state_ref.page_rotation(edit.page);
-                // Union the run's rects (rotated into view space) into one box.
-                let scale = cache_ref.scale;
-                let mut bounds: Option<(f64, f64, f64, f64)> = None; // min x/y, max x/y
-                for &rect in &edit.rects {
-                    let rect = rotation.apply_to_rect(rect, page_size);
-                    let (x0, y0, x1, y1) = (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
-                    bounds = Some(match bounds {
-                        Some((bx0, by0, bx1, by1)) => {
-                            (bx0.min(x0), by0.min(y0), bx1.max(x1), by1.max(y1))
-                        }
-                        None => (x0, y0, x1, y1),
-                    });
-                }
-                let (x0, y0, x1, y1) = bounds?;
-                Some(TextEditRect {
-                    x: (placement.x + x0 * scale) as f32,
-                    y: (placement.y + y0 * scale) as f32,
-                    width: ((x1 - x0) * scale) as f32,
-                    height: ((y1 - y0) * scale) as f32,
-                    text: edit.replacement.clone().into(),
-                })
-            })
-            .collect(),
-        None => Vec::new(),
-    };
-    window.set_text_edit_rects(ModelRc::from(Rc::new(VecModel::from(rects))));
 }
 
 fn wire_spread(window: &AppWindow, state: SharedAppState, cache: SharedViewCache) {
@@ -6911,6 +6946,9 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
         window.set_can_redo(state_ref.can_redo());
         window.set_has_unsaved_edits(state_ref.has_unsaved_edits());
     }
+    if let Err(error) = sync_text_edits(window, state, cache) {
+        window.notify_error(texts(window).invoke_not_drawn(reason(&texts(window), &error)));
+    }
     // Pending annotation deletions (and their undo) show by hiding the
     // annotation natively; the affected pages are re-rendered below.
     if sync_hidden_annotations(state, cache) {
@@ -6927,7 +6965,6 @@ fn refresh_view(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCa
     rebuild_free_text_overlay(window, state, cache);
     rebuild_stamp_overlay(window, state, cache);
     refresh_active_stamp(window, state, cache);
-    rebuild_text_edit_overlay(window, state, cache);
     refresh_image_selection(window, state, cache);
     rebuild_image_previews(window, state, cache);
     refresh_form_widgets(window, state, cache);
@@ -8085,6 +8122,117 @@ mod tests {
         slint::platform::update_timers_and_animations();
     }
 
+    /// Selects `text` on the first page and asks to change it to `new`.
+    fn ask_to_replace(window: &AppWindow, state: &super::SharedAppState, text: &str, new: &str) {
+        let place = {
+            let state = state.borrow();
+            state.document().unwrap().find_text(0, text, Default::default()).unwrap()[0]
+        };
+        let middle = place.y + place.height / 2.0;
+        state
+            .borrow_mut()
+            .update_selection(0, (place.x + 0.5, middle), (place.x + place.width - 0.5, middle))
+            .unwrap();
+        window.invoke_edit_text_requested();
+        assert_eq!(window.get_edit_text_original().trim(), text);
+        window.set_edit_text_replacement(new.into());
+        window.invoke_edit_text_submitted();
+    }
+
+    /// The first page as it is on screen, and as the saved copy has it.
+    fn on_screen_and_saved(state: &super::SharedAppState, name: &str) -> (Vec<u8>, Vec<u8>) {
+        use pdf_core::PdfDocument;
+        let state = state.borrow();
+        let shown = state.document().unwrap().render_page(0, 1.5, Rotation::R0).unwrap().pixels;
+        let target = std::env::temp_dir().join(format!("openpdfreader-shown-{}-{name}.pdf", std::process::id()));
+        super::Output::of(&state).unwrap().save(&target).unwrap();
+        let saved = pdf_render::PopplerDocument::open(&target).unwrap().render_page(0, 1.5, Rotation::R0).unwrap();
+        std::fs::remove_file(target).unwrap();
+        (shown, saved.pixels)
+    }
+
+    #[test]
+    fn a_text_edit_is_on_screen_as_it_will_be_saved_and_can_be_undone() {
+        for file in ["typeset_pdftex.pdf", "typeset_luatex.pdf", "typeset_xetex.pdf", "typeset_libreoffice.pdf"] {
+            // A thread can only have one window system.
+            std::thread::spawn(move || edits_twice_and_undoes(file)).join().unwrap();
+        }
+    }
+
+    fn edits_twice_and_undoes(file: &str) {
+        let (window, state) = open_headless(file);
+        let (original, _) = on_screen_and_saved(&state, file);
+
+        ask_to_replace(&window, &state, "Hola mundo", "Adiós mundo");
+        assert_eq!(window.get_edit_text_error(), "");
+        assert!(!window.get_edit_text_prompt(), "{file}");
+        let (once, saved) = on_screen_and_saved(&state, file);
+        assert!(once != original && once == saved, "{file}");
+
+        // The same line again: what is selected now is the new text.
+        ask_to_replace(&window, &state, "Adiós mundo", "Hola a todos");
+        let (twice, saved) = on_screen_and_saved(&state, file);
+        assert!(twice != once && twice == saved, "{file}");
+        let line = "Hola a todos, me gusta mucho el clima hoy";
+        let found = |text: &str| {
+            state.borrow().document().unwrap().find_text(0, text, Default::default()).unwrap().len()
+        };
+        assert_eq!(found(line), 1, "{file}");
+
+        window.invoke_undo_requested();
+        assert!(on_screen_and_saved(&state, file).0 == once, "{file}");
+        window.invoke_undo_requested();
+        assert!(on_screen_and_saved(&state, file).0 == original, "{file}");
+        assert!(!state.borrow().has_unsaved_edits());
+        window.invoke_redo_requested();
+        window.invoke_redo_requested();
+        assert!(on_screen_and_saved(&state, file).0 == twice, "{file}");
+    }
+
+    #[test]
+    fn marks_that_are_not_saved_follow_the_line_that_moves() {
+        let (window, state) = open_headless("typeset_pdftex.pdf");
+        let place = |text: &str| {
+            state.borrow().document().unwrap().find_text(0, text, Default::default()).unwrap()[0]
+        };
+        let before = place("clima");
+        let middle = before.y + before.height / 2.0;
+        state
+            .borrow_mut()
+            .update_selection(0, (before.x + 0.5, middle), (before.x + before.width - 0.5, middle))
+            .unwrap();
+        assert!(state.borrow_mut().mark_current_selection(MarkupKind::Highlight));
+        let mark = || state.borrow().pending_markups()[0].rects[0];
+        let gap = mark().x - before.x;
+
+        ask_to_replace(&window, &state, "gusta", "gustaba");
+        let after = place("clima");
+        assert!(after.x > before.x + 5.0);
+        assert!((mark().x - after.x - gap).abs() < 0.3, "{:?} {after:?}", mark());
+        window.invoke_undo_requested();
+        assert!((mark().x - before.x - gap).abs() < 0.01);
+    }
+
+    #[test]
+    fn what_a_text_edit_would_spoil_is_said_before_making_it() {
+        let (window, state) = open_headless("typeset_pdftex.pdf");
+        // Over the text of the next column.
+        ask_to_replace(&window, &state, "columna izquierda", "columna de la parte izquierda");
+        assert!(window.get_edit_text_prompt() && window.get_edit_text_overlap_warning());
+        assert!(state.borrow().pending_text_edits().is_empty());
+        window.invoke_edit_text_cancelled();
+        assert!(!window.get_edit_text_overlap_warning());
+
+        // Past the margin, and then the second time is a yes.
+        let long = "Hola a todas las personas que han venido a pasar la tarde con sus familias";
+        ask_to_replace(&window, &state, "Hola mundo", long);
+        assert!(window.get_edit_text_margin_warning() && !window.get_edit_text_overlap_warning());
+        assert!(state.borrow().pending_text_edits().is_empty());
+        window.invoke_edit_text_submitted();
+        assert_eq!(state.borrow().pending_text_edits().len(), 1);
+        assert!(!window.get_edit_text_prompt() && !window.get_edit_text_margin_warning());
+    }
+
     #[test]
     fn changing_the_replacement_takes_back_the_font_warning() {
         let (window, state) = open_headless("ligature.pdf");
@@ -8101,7 +8249,7 @@ mod tests {
         slint::platform::update_timers_and_animations();
         window.invoke_edit_text_submitted();
         assert!(window.get_edit_text_fallback_warning());
-        assert_eq!(state.borrow().text_edits().len(), 0);
+        assert_eq!(state.borrow().pending_text_edits().len(), 0);
 
         // Another text is another question, which nobody has answered yet.
         type_text(&window, "s");
@@ -8109,11 +8257,11 @@ mod tests {
         assert!(!window.get_edit_text_fallback_warning());
         window.invoke_edit_text_submitted();
         assert!(window.get_edit_text_fallback_warning());
-        assert_eq!(state.borrow().text_edits().len(), 0);
+        assert_eq!(state.borrow().pending_text_edits().len(), 0);
 
         // The same text, submitted twice, is a yes.
         window.invoke_edit_text_submitted();
-        assert_eq!(state.borrow().text_edits().len(), 1);
+        assert_eq!(state.borrow().pending_text_edits().len(), 1);
         assert!(!window.get_edit_text_prompt());
     }
 

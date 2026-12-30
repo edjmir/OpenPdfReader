@@ -149,17 +149,6 @@ export struct FreeTextBox {
     rotation: float,
 }
 
-// A pending text-run replacement, previewed by painting `text` over the run
-// (an opaque box hides the original, mimicking the saved result). Same
-// content-block coordinates as the other overlays.
-export struct TextEditRect {
-    x: length,
-    y: length,
-    width: length,
-    height: length,
-    text: string,
-}
-
 // A staged image replacement, previewed over the frame the original picture
 // occupies. Same content-block coordinates as the other overlays;
 // `rotation` is the page's view rotation in clockwise degrees.
@@ -314,7 +303,6 @@ export component PageCanvas inherits Rectangle {
     in property <[PagePatch]> pending-highlights: [];
     in property <[MarkupRect]> pending-lines: [];
     // Pending text-run replacements, previewed over their run.
-    in property <[TextEditRect]> text-edits: [];
     // Outline of the image the user picked (at most one).
     in property <[SelectionRect]> image-selection: [];
     // Staged image replacements, drawn over the pictures they replace.
@@ -588,30 +576,6 @@ export component PageCanvas inherits Rectangle {
                 border-width: 2px;
                 border-color: Theme.page-hit-edge;
                 border-radius: 3px;
-            }
-
-            // Pending text-run replacements: an opaque box masks the original run
-            // and the new text is drawn from its origin, extending naturally (like
-            // the saved result — "without reflow", so it may run past the box).
-            for e in root.text-edits: Rectangle {
-                x: flick.content-offset + e.x;
-                y: e.y;
-                width: e.width;
-                height: e.height;
-                background: Theme.page;
-                // Do not clip: a longer replacement must stay readable, mirroring
-                // how the written file lays it out (no reflow of the rest).
-                clip: false;
-                Text {
-                    x: 0;
-                    y: 0;
-                    height: 100%;
-                    text: e.text;
-                    color: Theme.page-text;
-                    font-size: parent.height * 0.8;
-                    vertical-alignment: center;
-                    horizontal-alignment: left;
-                }
             }
 
             // The picked image: an outline only, so the picture stays visible.

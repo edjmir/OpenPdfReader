@@ -16,6 +16,7 @@ use pdf_core::{
 
 use crate::rich_text::{look_from_style, runs_from_rich_text};
 use crate::rotation::inherited_rotation;
+use crate::text_lines::{Bounds, LineShift};
 use crate::{Change, WriteError};
 
 /// Annotation flag bit 3: print the annotation along with the page.
@@ -323,6 +324,64 @@ fn annotation_refs(document: &Document, page_id: ObjectId) -> Vec<ObjectId> {
     }
 }
 
+/// Moves the links and the marks over a line of text that has moved.
+pub(crate) fn shift_annotations(document: &mut Document, page_id: ObjectId, shift: &LineShift) {
+    for id in annotation_refs(document, page_id) {
+        let Ok(annotation) = document.get_dictionary(id) else { continue };
+        let kind = match annotation.get(b"Subtype") {
+            Ok(Object::Name(kind)) => kind.as_slice(),
+            _ => continue,
+        };
+        if !matches!(kind, b"Link" | b"Highlight" | b"Underline" | b"StrikeOut" | b"Squiggly") {
+            continue;
+        }
+        let mut moved = false;
+        let mut follow = |area: &[f64]| {
+            let points: Vec<_> = area.chunks_exact(2).map(|point| (point[0], point[1])).collect();
+            let area = Bounds::of(&points);
+            shift.follow(area).map(|area| (area, points)).inspect(|_| moved = true)
+        };
+        // One quadrilateral for each stretch of text it covers.
+        let quads = numbers_at(document, annotation, b"QuadPoints").filter(|quads| quads.len() >= 8);
+        let new_quads = quads.map(|mut quads| {
+            for quad in quads.chunks_exact_mut(8) {
+                let Some((Bounds([x0, y0, x1, y1]), points)) = follow(quad) else { continue };
+                let Bounds([a, b, _, _]) = Bounds::of(&points);
+                for (index, (x, y)) in points.into_iter().enumerate() {
+                    quad[2 * index] = if x - a < 1e-3 { x0 } else { x1 };
+                    quad[2 * index + 1] = if y - b < 1e-3 { y0 } else { y1 };
+                }
+            }
+            quads
+        });
+        let rect = numbers_at(document, annotation, b"Rect").filter(|rect| rect.len() == 4);
+        let new_rect = match &new_quads {
+            Some(quads) => {
+                // The same border around the text as before.
+                let points = |list: &[f64]| list.chunks_exact(2).map(|point| (point[0], point[1])).collect::<Vec<_>>();
+                let old = numbers_at(document, annotation, b"QuadPoints").unwrap_or_default();
+                rect.map(|rect| {
+                    let (old, new) = (Bounds::of(&points(&old)).0, Bounds::of(&points(quads)).0);
+                    [0, 1, 2, 3].map(|side| rect[side] + new[side] - old[side])
+                })
+            }
+            None => rect.and_then(|rect| follow(&rect)).map(|(Bounds(rect), _)| rect),
+        };
+        if !moved {
+            continue;
+        }
+        let list = |values: &[f64]| Object::Array(values.iter().map(|&value| Object::Real(value as f32)).collect());
+        if let Ok(annotation) = document.get_dictionary_mut(id) {
+            if let Some(quads) = &new_quads {
+                annotation.set("QuadPoints", list(quads));
+            }
+            if let Some(rect) = &new_rect {
+                annotation.set("Rect", list(rect));
+            }
+        }
+    }
+}
+
 /// The numbers of the array stored under `key`, following a reference.
 fn numbers_at(document: &Document, dictionary: &Dictionary, key: &[u8]) -> Option<Vec<f64>> {
     let (_, resolved) = document.dereference(dictionary.get(key).ok()?).ok()?;
@@ -503,6 +562,7 @@ pub(crate) fn attach_to_page(
 /// Where a page's displayed box sits in PDF space, and how the page is
 /// turned for display — everything needed to map a point from the displayed
 /// page (top-left origin) to PDF coordinates.
+#[derive(Debug, Clone)]
 pub(crate) struct PageFrame {
     /// Left edge of the displayed box, in PDF coordinates.
     left: f64,
@@ -532,6 +592,11 @@ impl PageFrame {
             size: (x1 - x0, y1 - y0),
             rotation,
         })
+    }
+
+    /// The displayed box, in PDF coordinates.
+    pub(crate) fn edges(&self) -> [f64; 4] {
+        [self.left, self.top - self.size.1, self.left + self.size.0, self.top]
     }
 
     /// The page's effective `/Rotate`.

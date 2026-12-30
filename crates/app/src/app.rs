@@ -733,13 +733,14 @@ pub struct Selection {
 
 /// A pending text-run replacement made this session (not yet written to a
 /// file). `original`/`replacement` are the run's text; `page` is the
-/// *original* page index; `rects` cover the replaced run (top-left points),
-/// so the overlay can paint the new text over the old.
+/// *original* page index. They are made in order: each one is about the page as
+/// the ones before left it.
 #[derive(Clone)]
 pub struct PendingTextEdit {
     pub page: usize,
     pub original: String,
     pub replacement: String,
+    /// Where the text was when it was selected, earlier changes included.
     pub rects: Vec<PageRect>,
     /// The user confirmed drawing the replacement with a substitute font
     /// (the run's own font cannot represent some of its characters).
@@ -1824,6 +1825,16 @@ impl AppState {
         true
     }
 
+    /// Undoes an edit that could not be made after all, as if it had not been
+    /// tried.
+    pub fn take_back(&mut self) {
+        if let Some(snapshot) = self.undo_stack.pop() {
+            let selection = self.selection.take();
+            self.restore(snapshot);
+            self.selection = selection;
+        }
+    }
+
     /// Whether an undone edit can be brought back.
     pub fn can_redo(&self) -> bool {
         !self.redo_stack.is_empty()
@@ -1873,6 +1884,12 @@ impl AppState {
     pub fn set_annotations(&mut self, annotations: Vec<pdf_core::PdfAnnotation>) {
         self.annotations = annotations;
         self.selected_annotation = None;
+    }
+
+    /// The same annotations and images as before, where they are now.
+    pub fn relist(&mut self, annotations: Vec<pdf_core::PdfAnnotation>, images: Vec<pdf_core::PdfImage>) {
+        self.annotations = annotations;
+        self.images = images;
     }
 
     /// The annotations that were in the document when it was opened.
@@ -2499,19 +2516,31 @@ impl AppState {
         &self.image_edits
     }
 
-    /// Records a pending text-run replacement (or replaces an earlier edit
-    /// of the same run on the same page, so re-editing overwrites). The
+    /// Records a pending text-run replacement. `shift` is how the rest of the
+    /// line moves: the marks over it that are not saved yet move too. The
     /// selection that seeded it is consumed by the caller.
-    pub fn add_text_edit(&mut self, edit: PendingTextEdit) {
+    pub fn add_text_edit(&mut self, edit: PendingTextEdit, shift: Option<&pdf_write::LineShift>) {
         self.push_undo();
-        self.text_edits
-            .retain(|existing| !(existing.page == edit.page && existing.original == edit.original));
+        if let Some(shift) = shift {
+            for markup in self.markups.iter_mut().filter(|markup| markup.page == edit.page) {
+                for rect in &mut markup.rects {
+                    *rect = shift.follow_rect(*rect);
+                }
+            }
+        }
         self.text_edits.push(edit);
+        // Its hits are where the text was.
+        self.search = None;
     }
 
-    /// Text-run replacements made this session, for the overlay.
-    pub fn text_edits(&self) -> &[PendingTextEdit] {
-        &self.text_edits
+    /// Makes the open document show the pending text edits: see
+    /// [`Document::show_text_edits`].
+    pub fn show_text_edits(&mut self) -> Result<bool, AppError> {
+        let edits = self.pending_text_edits();
+        match &mut self.document {
+            Some(document) => document.show_text_edits(edits),
+            None => Ok(false),
+        }
     }
 
     /// The pending text edits as write-path edits (source indices).
@@ -2811,6 +2840,15 @@ pub struct Document {
     /// Links per page, read from the engine the first time a page is
     /// hovered or clicked and kept (the pointer asks on every move).
     links: std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<Vec<pdf_core::PdfLink>>>>,
+    /// What is being shown, when that is not the file itself.
+    edited: Option<EditedCopy>,
+}
+
+/// A copy of the file with the pending text edits made, by the same code that
+/// saves them: what is on screen is what the saved file will have.
+struct EditedCopy {
+    folder: crate::outputs::PrivateFolder,
+    edits: Vec<pdf_core::TextEdit>,
 }
 
 impl Document {
@@ -2879,7 +2917,54 @@ impl Document {
             signatures,
             has_form_fields,
             links: std::cell::RefCell::new(std::collections::HashMap::new()),
+            edited: None,
         })
+    }
+
+    /// Shows the file with `edits` made to its text. Nothing else about the
+    /// document changes: its path, its password and its signatures are those of
+    /// the file. Returns whether there was anything to do; if so, form values
+    /// and hidden annotations have to be set again. On failure it shows what it
+    /// showed before.
+    pub fn show_text_edits(&mut self, edits: Vec<pdf_core::TextEdit>) -> Result<bool, AppError> {
+        if edits == self.shown_text_edits() {
+            return Ok(false);
+        }
+        let (pdf, edited) = if edits.is_empty() {
+            let pdf = match &self.password {
+                Some(password) => PopplerDocument::open_with_password(&self.path, password)?,
+                None => PopplerDocument::open(&self.path)?,
+            };
+            (pdf, None)
+        } else {
+            let folder = crate::outputs::PrivateFolder::new("text")?;
+            let changes = pdf_write::Edits {
+                text_edits: edits.clone(),
+                source_password: self.password.clone(),
+                ..Default::default()
+            };
+            pdf_write::save_with_edits(&self.path, &folder.file(), &changes)?;
+            (PopplerDocument::open(&folder.file())?, Some(EditedCopy { folder, edits }))
+        };
+        self.pdf = Box::new(pdf);
+        self.edited = edited;
+        self.links.borrow_mut().clear();
+        Ok(true)
+    }
+
+    /// The text edits that are on screen.
+    pub fn shown_text_edits(&self) -> &[pdf_core::TextEdit] {
+        self.edited.as_ref().map_or(&[], |edited| &edited.edits)
+    }
+
+    /// The file that is on screen, and its password: the document or a copy with
+    /// its text edits. For reading only; what is written starts from
+    /// [`Self::path`].
+    pub fn shown_file(&self) -> (PathBuf, Option<&str>) {
+        match &self.edited {
+            Some(edited) => (edited.folder.file(), None),
+            None => (self.path.clone(), self.password()),
+        }
     }
 
     /// The links on original page `page`; empty when the engine cannot
@@ -3077,6 +3162,41 @@ mod tests {
         assert!(is_text_box_click((50.0, 50.0), (50.0, 50.0)));
         assert!(is_text_box_click((50.0, 50.0), (200.0, 52.0)));
         assert!(!is_text_box_click((50.0, 50.0), (20.0, 90.0)));
+    }
+
+    #[test]
+    fn a_protected_document_shows_its_text_edits_and_goes_back() {
+        if std::process::Command::new("qpdf").arg("--version").output().is_err() {
+            eprintln!("skipping: qpdf is not installed");
+            return;
+        }
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/encrypted.pdf");
+        let mut document = Document::open_with_password(&path, "secret").unwrap();
+        let edit = pdf_core::TextEdit {
+            original: "Hello".to_owned(),
+            replacement: "Goodbye".to_owned(),
+            ..Default::default()
+        };
+        let review = pdf_write::review_text_edit(&path, Some("secret"), &[], &edit);
+        assert_eq!(review.verdict, pdf_write::TextEditability::Ok);
+        let found = |document: &Document, text: &str| {
+            document.find_text(0, text, Default::default()).unwrap().len()
+        };
+        let hellos = found(&document, "Hello");
+        assert!(document.show_text_edits(vec![edit]).unwrap());
+        assert_eq!((found(&document, "Goodbye"), found(&document, "Hello")), (1, hellos - 1));
+        // Nobody else can read the copy, and it is still the same document.
+        let (copy, password) = document.shown_file();
+        assert!(password.is_none() && document.password() == Some("secret") && document.path() == path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let folder = std::fs::metadata(copy.parent().unwrap()).unwrap();
+            assert_eq!(folder.permissions().mode() & 0o077, 0);
+        }
+        assert!(document.show_text_edits(Vec::new()).unwrap());
+        assert_eq!(found(&document, "Hello"), hellos);
+        assert!(!copy.exists());
     }
 
     #[test]
@@ -3783,12 +3903,12 @@ mod tests {
             replacement: "Bye".to_owned(),
             rects: Vec::new(),
             allow_fallback_font: false,
-        });
+        }, None);
         assert!(state.has_unsaved_edits());
         assert_eq!(state.pending_text_edits().len(), 1);
         // Deleting the edited page drops the edit with it.
         state.delete_page(0);
-        assert!(state.text_edits().is_empty());
+        assert!(state.pending_text_edits().is_empty());
     }
 
     #[test]
@@ -4332,7 +4452,7 @@ mod tests {
             replacement: "b".to_owned(),
             rects: Vec::new(),
             allow_fallback_font: false,
-        });
+        }, None);
         state.add_ocr_text(PageText {
             page: 1,
             words: Vec::new(),
@@ -4355,7 +4475,7 @@ mod tests {
         assert!(state.undo()); // the OCR layer
         assert!(state.pending_ocr_text().is_empty());
         assert!(state.undo()); // the text edit
-        assert!(state.text_edits().is_empty());
+        assert!(state.pending_text_edits().is_empty());
         assert!(!state.has_unsaved_edits());
     }
 

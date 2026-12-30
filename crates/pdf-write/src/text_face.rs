@@ -300,7 +300,7 @@ pub(crate) fn line_pitch((ascent, descent): (f64, f64), font_size: f64) -> f64 {
 /// reordering, right-to-left runs, stacked marks. Text is written one glyph
 /// per character, which would garble these scripts even in a font that has
 /// them, so they are refused instead.
-fn needs_shaping(character: char) -> bool {
+pub(crate) fn needs_shaping(character: char) -> bool {
     matches!(u32::from(character),
         0x0300..=0x036F      // combining marks
         | 0x0590..=0x109F    // Hebrew, Arabic, Indic, Thai … Myanmar

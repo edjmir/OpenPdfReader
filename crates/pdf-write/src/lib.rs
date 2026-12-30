@@ -6,8 +6,10 @@
 //! atomically renamed onto the target.
 
 mod annotations;
+mod content_stream;
 mod encrypt;
 mod field_look;
+mod font_facts;
 mod forms;
 mod free_text;
 mod stamps;
@@ -23,6 +25,7 @@ mod text_edit;
 mod text_face;
 mod text_layer;
 mod text_layout;
+mod text_lines;
 
 pub use encrypt::{flatten_for_printing, save_encrypted, Encryption, Permissions};
 pub use annotations::list_annotations;
@@ -31,10 +34,12 @@ pub use signatures::signature_coverage;
 pub use free_text::{FREE_TEXT_PADDING, UNDERLINE_OFFSET, UNDERLINE_THICKNESS};
 pub use system_font::helvetica_stand_in;
 pub use text_layout::{TextLayout, TextLine, TextPiece};
+pub use text_lines::{Crowding, LineShift};
 pub use text_face::{installed_fonts, InstalledFont, TextFace};
 pub use images::list_images;
 pub use text_edit::{
-    can_replace_text, check_text_edit, normalize_tounicode_streams, TextEditability,
+    can_replace_text, check_text_edit, normalize_tounicode_streams, review_text_edit, TextEditReview,
+    TextEditability, UnsafeEdit,
 };
 
 use std::path::{Path, PathBuf};
