@@ -143,7 +143,7 @@ OpenPdfReader needs Rust **1.85** or newer (Rust 2021 edition).
 ### 3. Build and run
 
 ```bash
-git clone https://edjmir.com/edjmir/OpenPdfReader.git
+git clone https://edjmir.com/OpenProjects/OpenPdfReader.git
 cd OpenPdfReader
 cargo build --release
 ./target/release/openpdfreader            # or: cargo run --release

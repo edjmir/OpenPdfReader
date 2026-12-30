@@ -280,7 +280,7 @@ fallback-font saves fail after validation succeeded.
   worker stress test does). Never add a document you do not have the rights to.
 - `cargo-fuzz` on any code that *parses or writes* PDF bytes (from Phase 4 on).
 - **Forgejo Actions** CI (the repo lives on a self-hosted Forgejo, not
-  GitHub — remote `ssh://git@edjmir.com/edjmir/OpenPdfReader.git`):
+  GitHub — `ssh://git@edjmir.com/OpenProjects/OpenPdfReader.git`):
   `.forgejo/workflows/ci.yml`, build + clippy + test on Linux. Forgejo
   Actions reads `.forgejo/`, `.gitea/` and `.github/` workflow dirs and
   uses GitHub-Actions-compatible syntax. Windows/macOS jobs still deferred.
@@ -998,10 +998,12 @@ Known simplifications to revisit: rendering is synchronous on the UI thread
 jobs); (screen scale: handled since 2026-12-28, see `app::raster_scale`);
 fit scales derive from the *current* page, so mixed-size documents shift
 slightly when the anchor page changes.
-Git: `main` is pushed to a self-hosted **Forgejo** remote
-(`ssh://git@edjmir.com/edjmir/OpenPdfReader.git` — **always the ssh URL**, the
-user's standing preference); changes go in by pull request (see "How we
-work"). **Release history (2026-11-15):** the repository was *restarted with
+Git: the repository is `OpenProjects/OpenPdfReader`, on a self-hosted **Forgejo**
+(moved there on 2026-12-30). In the clone of the user, the remote **`upstream`** is the
+project, `ssh://git@edjmir.com/OpenProjects/OpenPdfReader.git`, **where branches are
+pushed**, and `origin` a fork of the user, not used for them — **always the ssh URL**, the
+user's standing preference. `main` is protected:
+changes go in by pull request (see "How we work"). **Release history (2026-11-15):** the repository was *restarted with
 one clean commit* before going public, because the early history contained a
 third-party paper that cannot be redistributed. The complete development
 history lives in the **private** repo `…/OpenPdfReaderPrivate` (never make it
@@ -2813,7 +2815,8 @@ macOS/Windows CI jobs before *claiming* either. (`v0.1.0` itself is done.)
 - **Rules shared with the other contributors** (decision of the user, 2026-12-30; they
   replace "one active branch at a time" and merging straight into `main`).
   `CONTRIBUTING.md` has them whole:
-  - Every piece of work starts with an issue, and has a short branch of its own:
+  - Every piece of work starts with an issue of `OpenProjects/OpenPdfReader`, and has a
+    short branch of its own, from the latest `main` and pushed to the project, not to a fork:
     `fix/12-espacios-al-editar`.
   - Commits: `type(PDF #N): Description`, checked by `.githooks/commit-msg` and
     `commits.yml`.

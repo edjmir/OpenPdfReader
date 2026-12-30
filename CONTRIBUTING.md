@@ -3,18 +3,40 @@
 Issues and pull requests are welcome. The architecture, the conventions of the code and
 the roadmap are in [CLAUDE.md](CLAUDE.md); how to build, in the [README](README.md).
 
+## Set up your copy
+
+The project is [OpenProjects/OpenPdfReader](https://edjmir.com/OpenProjects/OpenPdfReader):
+
+```bash
+git clone ssh://git@edjmir.com/OpenProjects/OpenPdfReader.git
+cd OpenPdfReader
+git config core.hooksPath .githooks               # checks the commit messages
+```
+
+Branches are pushed to the project itself. Without permission to write there, make a fork,
+push your branch to it and open the pull request from it; the rest is the same.
+
 ## From an issue to `main`
 
-1. **Every piece of work starts with an issue**, which says what is wrong or missing.
-2. **One short branch for each issue**, from an up-to-date `main`, named
-   `type/number-few-words`: `fix/12-espacios-al-editar`.
-3. **Changes reach `main` through a pull request**, reviewed by the other person. Write
-   `Closes #12` in its description, so that the issue is closed when it is merged.
-4. **Merge it with a merge commit**, not by squashing or rebasing, so that the commits
-   keep their messages and signatures. The branch is deleted after that.
+1. **Every piece of work starts with an issue** of the project, which says what is wrong
+   or missing.
+2. **One short branch for each issue**, named `type/number-few-words`, from the latest
+   `main`:
 
-Nobody pushes straight to `main`, and **its history is not rewritten again**. If your
-branch falls behind, merge `main` into it or rebase your own branch.
+   ```bash
+   git switch main && git pull
+   git switch -c fix/12-espacios-al-editar
+   git push -u origin fix/12-espacios-al-editar
+   ```
+3. **Changes reach `main` through a pull request**, reviewed by the other person. Write
+   `Closes #12` in its description, so that the issue is closed when it is merged. Check
+   that it has your last commit before merging it.
+4. **Merge it with a merge commit**, not by squashing or rebasing, so that the commits
+   keep their messages and signatures. Then delete the branch.
+
+`main` is protected: nobody pushes straight to it, and **its history is not rewritten
+again**. If your branch falls behind, merge `main` into it or rebase your own
+branch.
 
 Before asking for a review, these must pass:
 
@@ -43,7 +65,7 @@ For example: `fix(PDF #12): Keep spaces when replacing text`
 
 ### Turn on the check
 
-Once in each clone:
+If you did not do it when setting up your copy, once in each clone:
 
 ```bash
 git config core.hooksPath .githooks
@@ -51,5 +73,5 @@ git config core.hooksPath .githooks
 
 From then on git refuses a message without this format. To turn it off:
 `git config --unset core.hooksPath`. On Windows it works with Git for Windows. Forgejo
-Actions makes the same check on every pull request, once there is a runner
+Actions makes the same check on the new commits of every pull request, once there is a runner
 ([docs/CI.md](docs/CI.md)).

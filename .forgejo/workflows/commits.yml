@@ -1,11 +1,11 @@
-# Checks the messages of the new commits with the same script as the local hook,
-# since a hook only runs where somebody turned it on. See CONTRIBUTING.md.
+# Checks the messages of the commits that a pull request adds, with the same script as the
+# local hook, since a hook only runs where somebody turned it on. See CONTRIBUTING.md.
+# What is already in the target branch is not looked at again: 1606972 was squashed when
+# merging and does not have the format, and history is not rewritten.
 # Like ci.yml, it waits for a registered Forgejo Runner (docs/CI.md).
 name: Commits
 
 on:
-  push:
-    branches: [main]
   pull_request:
 
 jobs:
@@ -19,10 +19,10 @@ jobs:
 
       - name: Check the format
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          TARGET: ${{ github.event.pull_request.base.ref }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          commits=$(git rev-list --no-merges --reverse "$BASE..$HEAD")
+          commits=$(git rev-list --no-merges --reverse "$HEAD" --not "origin/$TARGET")
           failed=0
           for commit in $commits; do
             git log -1 --format=%B "$commit" > "$RUNNER_TEMP/message"

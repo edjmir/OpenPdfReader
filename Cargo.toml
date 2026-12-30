@@ -14,7 +14,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
-repository = "https://edjmir.com/edjmir/OpenPdfReader"
+repository = "https://edjmir.com/OpenProjects/OpenPdfReader"
 rust-version = "1.85"
 
 # Shared dependency versions, referenced by member crates via `workspace = true`.

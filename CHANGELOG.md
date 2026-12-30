@@ -237,5 +237,5 @@ state of other platforms.
 - Annotations written by other programs can be deleted, but only text boxes
   made by this app are guaranteed to survive move / edit unchanged.
 
-[Unreleased]: https://edjmir.com/edjmir/OpenPdfReader/compare/v0.1.0...main
-[0.1.0]: https://edjmir.com/edjmir/OpenPdfReader/releases/tag/v0.1.0
+[Unreleased]: https://edjmir.com/OpenProjects/OpenPdfReader/compare/v0.1.0...main
+[0.1.0]: https://edjmir.com/OpenProjects/OpenPdfReader/releases/tag/v0.1.0
