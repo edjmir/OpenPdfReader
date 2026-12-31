@@ -1,0 +1,10 @@
+# build-support: shared build-script helpers (zero external dependencies).
+[package]
+name = "build-support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]

@@ -68,10 +68,18 @@ sudo dnf install gcc gcc-c++ make pkg-config \
     tesseract tesseract-devel leptonica-devel tesseract-langpack-spa \
     clang
 ```
-> Tesseract/qpdf packages are only needed once we reach their phases, but
-> installing them upfront avoids surprises. **qpdf**: we invoke the `qpdf`
-> CLI as a subprocess (the `qpdf` package), not libqpdf — no `-devel`
-> package or linking needed. The binary must be on PATH at runtime.
+> **Link-time vs. runtime/test dependencies:** Poppler, Cairo, GLib,
+> Tesseract, and Leptonica are linked via `pkg-config` and fail at
+> compile/link time if absent. In contrast, `qpdf`, `fc-list`, and `fc-match`
+> are invoked as CLI subprocesses (`mutool` is an optional test oracle), and
+> Tesseract language packs (`eng` required, `spa` recommended) are loaded from
+> `tessdata`. On native builds (`HOST == TARGET`), `crates/pdf-write/build.rs`
+> and `crates/pdf-ocr/build.rs` fail fast when required host tools or
+> `eng.traineddata` are missing (and emit a `cargo:warning` if `spa.traineddata`
+> is absent). Cross-compilation (`HOST != TARGET`) skips these checks
+> automatically; two-stage packagers can opt out with
+> `OPENPDFREADER_SKIP_HOST_TOOLS_CHECK=1` (`1`/`true`/`yes`/`y`,
+> case-insensitive).
 > `clang` (the full package, not just clang-libs) is needed by bindgen when
 > building leptess's -sys crates; without it libclang cannot find its own
 > builtin headers. Until it is installed, `.cargo/config.toml` points
@@ -166,6 +174,11 @@ OpenPdfReader/
 
 ## Architecture principles
 
+- **Good engineering practices, SOLID & DRY**: Always prefer sound software and
+  systems engineering practices and **SOLID** principles (Single Responsibility,
+  Open/Closed, Liskov Substitution, Interface Segregation, Dependency Inversion).
+  Avoid duplicated code across crates or build scripts—extract small,
+  well-documented, unit-tested shared helpers (such as `crates/build-support`).
 - **Separation of concerns**: PDF logic never touches UI code directly. Engines
   live behind traits defined in `pdf-core`; the app depends on traits, not engines.
 - **No `unwrap()` or `expect()` in production code**. Use `Result` and `thiserror`.
