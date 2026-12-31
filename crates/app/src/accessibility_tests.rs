@@ -47,7 +47,12 @@ impl Screen {
         settings.set_language(LanguageChoice::English).unwrap();
         bindings::wire_interface(&window, settings);
         let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
-        bindings::wire(&window, state.clone(), document.map(|name| corpus.join(name)));
+        bindings::wire(
+            &window,
+            state.clone(),
+            document.map(|name| corpus.join(name)),
+            std::rc::Rc::new(crate::desktop::ScriptedDesktop::new()),
+        );
         window.show().unwrap();
         let screen = Self { window, state };
         screen.settle();

@@ -150,6 +150,7 @@ OpenPdfReader/
 │           ├── stamp_geometry.rs ← Size and place of a stamp (pure)
 │           ├── export.rs      ← Page export as PNG/JPEG
 │           ├── links.rs       ← Link previews (geometry), openable-URI rules, launching
+│           ├── desktop.rs     ← HAL trait (`Desktop`), `SystemDesktop`, and test `ScriptedDesktop`
 │           ├── render_worker.rs ← Background page rendering (own Poppler document, own thread)
 │           ├── background.rs ← Writing files off the UI thread
 │           ├── multiply.rs   ← Highlights multiplied into the page picture

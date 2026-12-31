@@ -9,6 +9,7 @@ mod app;
 mod background;
 mod bindings;
 mod bookmarks;
+mod desktop;
 mod error;
 mod export;
 mod interface_settings;
@@ -66,6 +67,11 @@ fn main() -> Result<(), slint::PlatformError> {
         .map(|path| std::path::absolute(&path).unwrap_or_else(|_| path.into()));
     outputs::clear_leftovers(&std::env::temp_dir());
     bindings::wire_interface(&window, interface_settings::InterfaceSettings::load_default());
-    bindings::wire(&window, state, initial_document);
+    bindings::wire(
+        &window,
+        state,
+        initial_document,
+        std::rc::Rc::new(desktop::SystemDesktop),
+    );
     window.run()
 }

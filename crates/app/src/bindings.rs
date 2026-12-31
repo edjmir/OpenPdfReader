@@ -24,6 +24,7 @@ use crate::app::{
     PageLayout, SpreadMode, Tool, ZoomMode, clear_of_cover,
     ORGANIZER_NUMBER_HEIGHT, ORGANIZER_SPACING, PAGE_SPACING, nearby_raster_scale, percent_of_scale, raster_scale, scale_for_width, scale_of_percent,
 };
+use crate::desktop::{Desktop, ExternalTarget, FilePick};
 use crate::error::{AppError, OpenFailure};
 use crate::export;
 use crate::interface_settings::{LanguageChoice, InterfaceSettings, PageSize, SidePanel, ThemeChoice};
@@ -388,6 +389,8 @@ const MOVE_THRESHOLD: f64 = 3.0;
 
 /// Everything the continuous-scroll view derives from the app state.
 struct ViewCache {
+    /// OS side-effect backend (dialogs, clipboard, external open, print).
+    desktop: Rc<dyn Desktop>,
     /// Rasterizes pages off the UI thread (see `render_worker.rs`).
     worker: RenderWorker,
     /// Whether pages are drawn without the graphics card.
@@ -475,14 +478,20 @@ impl ViewCache {
 type SharedViewCache = Rc<RefCell<ViewCache>>;
 
 /// Connects every `AppWindow` callback to its Rust handler.
-pub fn wire(window: &AppWindow, state: SharedAppState, initial_document: Option<std::path::PathBuf>) {
-    wire_all(window, state, initial_document);
+pub fn wire(
+    window: &AppWindow,
+    state: SharedAppState,
+    initial_document: Option<std::path::PathBuf>,
+    desktop: Rc<dyn Desktop>,
+) {
+    wire_all(window, state, initial_document, desktop);
 }
 
 fn wire_all(
     window: &AppWindow,
     state: SharedAppState,
     initial_document: Option<std::path::PathBuf>,
+    desktop: Rc<dyn Desktop>,
 ) -> SharedViewCache {
     let slots = Rc::new(VecModel::default());
     window.set_page_slots(ModelRc::from(slots.clone()));
@@ -497,6 +506,7 @@ fn wire_all(
         let _ = weak.upgrade_in_event_loop(|window| window.invoke_render_ready());
     });
     let cache = Rc::new(RefCell::new(ViewCache {
+        desktop: desktop.clone(),
         worker,
         canvas_jobs: RenderTracker::default(),
         thumb_jobs: RenderTracker::default(),
@@ -559,7 +569,7 @@ fn wire_all(
         let names: Vec<String> = names.iter().map(Into::into).collect();
         next_with_letter(&names, from, &letter)
     });
-    wire_properties(window, state.clone());
+    wire_properties(window, state.clone(), desktop);
     wire_open_dialog(window, state.clone(), cache.clone());
     wire_navigation(window, state.clone(), cache.clone());
     wire_zoom(window, state.clone(), cache.clone());
@@ -1714,18 +1724,20 @@ fn wire_signature_stamps(window: &AppWindow, state: SharedAppState, cache: Share
     window.on_stamp_add_requested(move || {
         let weak = weak.clone();
         let state = state.clone();
+        let desktop = cache.borrow().desktop.clone();
         let dialog = async move {
             let Some(window) = weak.upgrade() else { return };
             let words = texts(&window);
-            let picked = rfd::AsyncFileDialog::new()
-                .set_title(words.invoke_signature_title())
-                .add_filter(words.invoke_image_files(), &["png", "jpg", "jpeg"])
-                .pick_file()
+            let picked = desktop
+                .pick(
+                    FilePick::open_file(words.invoke_signature_title())
+                        .with_filter(words.invoke_image_files(), &["png", "jpg", "jpeg"]),
+                )
                 .await;
-            let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
+            let (Some(picked), Some(window)) = (picked.into_iter().next(), weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
-            let result = state.borrow_mut().signature_stamps_mut().add(picked.path());
+            let result = state.borrow_mut().signature_stamps_mut().add(&picked);
             window.set_stamps_message(match result {
                 Ok(name) => texts(&window).invoke_stamp_added(name.into()),
                 Err(error) => reason(&texts(&window), &error),
@@ -2372,16 +2384,18 @@ fn wire_open_dialog(window: &AppWindow, state: SharedAppState, cache: SharedView
         let dialog = async move {
             let Some(window) = weak.upgrade() else { return };
             let words = texts(&window);
-            let picked = rfd::AsyncFileDialog::new()
-                .set_title(words.invoke_open_title())
-                .add_filter(words.invoke_pdf_files(), &["pdf"])
-                .pick_file()
+            let desktop = cache.borrow().desktop.clone();
+            let picked = desktop
+                .pick(
+                    FilePick::open_file(words.invoke_open_title())
+                        .with_filter(words.invoke_pdf_files(), &["pdf"]),
+                )
                 .await;
-            let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
+            let (Some(picked), Some(window)) = (picked.into_iter().next(), weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
 
-            leave_document(&window, &state, &cache, Leaving::Open(picked.path().to_path_buf()));
+            leave_document(&window, &state, &cache, Leaving::Open(picked));
         };
         // Detach: the task finishes on its own; nothing awaits its result.
         if let Err(error) = slint::spawn_local(dialog) {
@@ -3183,6 +3197,7 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
     // Ctrl+C: selected text to the OS clipboard.
     let weak = window.as_weak();
     let state_copy = state.clone();
+    let cache_copy = cache.clone();
     window.on_copy_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         if refused(&window, &state_copy, Need::Copy) {
@@ -3192,7 +3207,8 @@ fn wire_selection(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             Some(selection) => selection.text.clone(),
             None => return,
         };
-        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text)) {
+        let desktop = cache_copy.borrow().desktop.clone();
+        match desktop.clipboard_set(text) {
             Ok(()) => window.notify(texts(&window).invoke_copied()),
             Err(error) => {
                 eprintln!("could not copy: {error}");
@@ -3866,7 +3882,7 @@ pub fn wire_interface(window: &AppWindow, settings: InterfaceSettings) {
 }
 
 /// File ▸ Properties, and About's version.
-fn wire_properties(window: &AppWindow, state: SharedAppState) {
+fn wire_properties(window: &AppWindow, state: SharedAppState, desktop: Rc<dyn Desktop>) {
     window.set_app_version(env!("CARGO_PKG_VERSION").into());
     let weak = window.as_weak();
     let state_show = state.clone();
@@ -3891,7 +3907,7 @@ fn wire_properties(window: &AppWindow, state: SharedAppState) {
         let Some(folder) = state_ref.document().and_then(|document| document.path().parent()) else {
             return;
         };
-        if let Err(error) = crate::links::open_folder(folder) {
+        if let Err(error) = desktop.open_external(ExternalTarget::Folder(folder.to_path_buf())) {
             let error = AppError::Io { path: folder.to_owned(), source: error };
             window.set_properties_message(texts(&window).invoke_folder_not_opened(reason(&texts(&window), &error)));
         }
@@ -4890,21 +4906,26 @@ async fn save_as(window: AppWindow, state: SharedAppState, cache: SharedViewCach
     };
     let Some((suggested, source)) = suggested else { return };
     let words = texts(&window);
-    let mut picker = rfd::AsyncFileDialog::new()
-        .set_title(match cache.borrow().leaving {
+    let (title, desktop) = {
+        let cache_ref = cache.borrow();
+        let title = match cache_ref.leaving {
             Some(_) => words.invoke_save_closing_title(),
             None => words.invoke_save_copy_title(),
-        })
-        .add_filter(words.invoke_pdf_files(), &["pdf"])
-        .set_file_name(&suggested);
-    if let Some(directory) = source.parent() {
-        picker = picker.set_directory(directory);
-    }
-    let picked = picker.save_file().await;
+        };
+        (title, cache_ref.desktop.clone())
+    };
+    let picked = desktop
+        .pick(
+            FilePick::save_file(title)
+                .with_filter(words.invoke_pdf_files(), &["pdf"])
+                .with_file_name(suggested)
+                .with_directory(source.parent()),
+        )
+        .await;
     // Another document may have been opened meanwhile.
     let same = state.borrow().document().is_some_and(|document| document.path() == source);
-    match picked {
-        Some(picked) if same => save_copy(window, state, cache, picked.path().to_path_buf()).await,
+    match picked.into_iter().next() {
+        Some(picked) if same => save_copy(window, state, cache, picked).await,
         _ => cache.borrow_mut().leaving = None,
     }
 }
@@ -5158,20 +5179,21 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
                 return;
             }
             let words = texts(&window);
-            let mut picker = rfd::AsyncFileDialog::new()
-                .set_title(words.invoke_save_image_title())
-                .add_filter(words.invoke_png_files(), &["png"])
-                .add_filter(words.invoke_jpeg_files(), &["jpg", "jpeg"])
-                .set_file_name(&suggested);
-            if let Some(directory) = directory {
-                picker = picker.set_directory(&directory);
-            }
-            let picked = picker.save_file().await;
-            let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
+            let desktop = cache.borrow().desktop.clone();
+            let picked = desktop
+                .pick(
+                    FilePick::save_file(words.invoke_save_image_title())
+                        .with_filter(words.invoke_png_files(), &["png"])
+                        .with_filter(words.invoke_jpeg_files(), &["jpg", "jpeg"])
+                        .with_file_name(suggested)
+                        .with_directory(directory.as_deref()),
+                )
+                .await;
+            let (Some(picked), Some(window)) = (picked.into_iter().next(), weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
 
-            let (target, format) = export::resolve_target(picked.path());
+            let (target, format) = export::resolve_target(&picked);
             let result = {
                 let state_ref = state.borrow();
                 let Some(document) = state_ref.document() else { return };
@@ -5232,15 +5254,16 @@ fn wire_image_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         let dialog = async move {
             let Some(window) = weak.upgrade() else { return };
             let words = texts(&window);
-            let picked = rfd::AsyncFileDialog::new()
-                .set_title(words.invoke_replacement_title())
-                .add_filter(words.invoke_image_files(), &["png", "jpg", "jpeg"])
-                .pick_file()
+            let desktop = cache.borrow().desktop.clone();
+            let picked = desktop
+                .pick(
+                    FilePick::open_file(words.invoke_replacement_title())
+                        .with_filter(words.invoke_image_files(), &["png", "jpg", "jpeg"]),
+                )
                 .await;
-            let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
+            let (Some(path), Some(window)) = (picked.into_iter().next(), weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
-            let path = picked.path().to_path_buf();
             let name = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -5639,15 +5662,24 @@ fn wire_print(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
         };
 
         let weak = window.as_weak();
+        let desktop = cache.borrow().desktop.clone();
         let job = async move {
             let preparing = weak.clone();
-            let outcome = crate::print::print(request, move |writing| {
-                if let Some(window) = preparing.upgrade() {
-                    let text = if writing { texts(&window).invoke_preparing_print() } else { Default::default() };
-                    window.set_writing(text);
-                }
-            })
-            .await;
+            let outcome = desktop
+                .print(
+                    request,
+                    Box::new(move |writing| {
+                        if let Some(window) = preparing.upgrade() {
+                            let text = if writing {
+                                texts(&window).invoke_preparing_print()
+                            } else {
+                                Default::default()
+                            };
+                            window.set_writing(text);
+                        }
+                    }),
+                )
+                .await;
             let Some(window) = weak.upgrade() else { return };
             leave_after_writing(&window, outcome.is_ok(), false);
             match outcome {
@@ -5772,19 +5804,20 @@ fn wire_extract(window: &AppWindow, state: SharedAppState, cache: SharedViewCach
                 return;
             }
             let words = texts(&window);
-            let mut picker = rfd::AsyncFileDialog::new()
-                .set_title(words.invoke_extract_title(1))
-                .add_filter(words.invoke_pdf_files(), &["pdf"])
-                .set_file_name(&suggested);
-            if let Some(directory) = output.source.parent() {
-                picker = picker.set_directory(directory);
-            }
-            let picked = picker.save_file().await;
-            let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
+            let desktop = cache.borrow().desktop.clone();
+            let picked = desktop
+                .pick(
+                    FilePick::save_file(words.invoke_extract_title(1))
+                        .with_filter(words.invoke_pdf_files(), &["pdf"])
+                        .with_file_name(suggested)
+                        .with_directory(output.source.parent()),
+                )
+                .await;
+            let (Some(target), Some(window)) = (picked.into_iter().next(), weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
 
-            let target = picked.path().to_path_buf();
+            let shown_path = target.clone();
             let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = write_in_background(&window, text, move || {
                 output.save_open_apart(&target)
@@ -5792,7 +5825,7 @@ fn wire_extract(window: &AppWindow, state: SharedAppState, cache: SharedViewCach
             .await;
             leave_after_writing(&window, written.is_ok(), false);
             match written {
-                Ok(()) => window.notify(texts(&window).invoke_page_extracted(label as i32, shown(picked.path()))),
+                Ok(()) => window.notify(texts(&window).invoke_page_extracted(label as i32, shown(&shown_path))),
                 Err(error) => notify_nothing_written(&window, &error),
             }
         };
@@ -5861,12 +5894,13 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState, cache: SharedViewCach
     // for the password just set.
     let weak = window.as_weak();
     let state_open = state.clone();
+    let cache_open = cache.clone();
     window.on_encrypt_requested(move || {
         let Some(window) = weak.upgrade() else { return };
         if refused(&window, &state_open, Need::Everything) {
             return;
         }
-        commit_text_box(&window, &state_open, &cache);
+        commit_text_box(&window, &state_open, &cache_open);
         if state_open.borrow().document().is_none() {
             return;
         }
@@ -5907,21 +5941,22 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState, cache: SharedViewCach
         };
 
         let weak = window.as_weak();
+        let desktop = cache.borrow().desktop.clone();
         let dialog = async move {
             let Some(window) = weak.upgrade() else { return };
             let words = texts(&window);
-            let mut picker = rfd::AsyncFileDialog::new()
-                .set_title(words.invoke_save_protected_title())
-                .add_filter(words.invoke_pdf_files(), &["pdf"])
-                .set_file_name(&suggested);
-            if let Some(directory) = output.source.parent() {
-                picker = picker.set_directory(directory);
-            }
-            let picked = picker.save_file().await;
-            let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
+            let picked = desktop
+                .pick(
+                    FilePick::save_file(words.invoke_save_protected_title())
+                        .with_filter(words.invoke_pdf_files(), &["pdf"])
+                        .with_file_name(suggested)
+                        .with_directory(output.source.parent()),
+                )
+                .await;
+            let (Some(target), Some(window)) = (picked.into_iter().next(), weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
-            let target = picked.path().to_path_buf();
+            let shown_path = target.clone();
             let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = write_in_background(&window, text, move || {
                 output.save_protected(&target, &encryption)
@@ -5929,7 +5964,7 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState, cache: SharedViewCach
             .await;
             leave_after_writing(&window, written.is_ok(), false);
             match written {
-                Ok(()) => window.notify(texts(&window).invoke_protected_saved(shown(picked.path()))),
+                Ok(()) => window.notify(texts(&window).invoke_protected_saved(shown(&shown_path))),
                 Err(error) => notify_nothing_written(&window, &error),
             }
         };
@@ -6220,18 +6255,16 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
         let dialog = async move {
             let Some(window) = weak.upgrade() else { return };
             let words = texts(&window);
-            let mut picker = rfd::AsyncFileDialog::new()
-                .set_title(words.invoke_merge_title())
-                .add_filter(words.invoke_pdf_files(), &["pdf"]);
-            if let Some(directory) = output.source.parent() {
-                picker = picker.set_directory(directory);
-            }
-            let Some(picked) = picker.pick_files().await else {
-                return; // dialog cancelled
-            };
-            let files: Vec<_> = picked.iter().map(|handle| handle.path().to_path_buf()).collect();
+            let desktop = cache.borrow().desktop.clone();
+            let files = desktop
+                .pick(
+                    FilePick::open_files(words.invoke_merge_title())
+                        .with_filter(words.invoke_pdf_files(), &["pdf"])
+                        .with_directory(output.source.parent()),
+                )
+                .await;
             if files.is_empty() {
-                return;
+                return; // dialog cancelled or empty selection
             }
             let count = files.len();
             if let Err(error) = output.may_be_followed_by(&files) {
@@ -6257,19 +6290,19 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
                 return;
             }
 
-            let mut saver = rfd::AsyncFileDialog::new()
-                .set_title(words.invoke_save_merged_title())
-                .add_filter(words.invoke_pdf_files(), &["pdf"])
-                .set_file_name(&suggested);
-            if let Some(directory) = output.source.parent() {
-                saver = saver.set_directory(directory);
-            }
-            let target = saver.save_file().await;
-            let (Some(target), Some(window)) = (target, weak.upgrade()) else {
+            let target = desktop
+                .pick(
+                    FilePick::save_file(words.invoke_save_merged_title())
+                        .with_filter(words.invoke_pdf_files(), &["pdf"])
+                        .with_file_name(suggested)
+                        .with_directory(output.source.parent()),
+                )
+                .await;
+            let (Some(merged), Some(window)) = (target.into_iter().next(), weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
 
-            let merged = target.path().to_path_buf();
+            let shown_path = merged.clone();
             let text = texts(&window).invoke_saving(file_name_of(&merged).into());
             let written = write_in_background(&window, text, move || {
                 output.followed_by(files).save_open(&merged)
@@ -6281,8 +6314,8 @@ fn wire_merge(window: &AppWindow, state: SharedAppState, cache: SharedViewCache)
             match written {
                 Ok(()) => {
                     // Continue reading in the merged result.
-                    open_document_at(&window, &state, &cache, target.path());
-                    window.notify(texts(&window).invoke_merged(count as i32, shown(target.path())));
+                    open_document_at(&window, &state, &cache, &shown_path);
+                    window.notify(texts(&window).invoke_merged(count as i32, shown(&shown_path)));
                 }
                 Err(error) => notify_nothing_written(&window, &error),
             }
@@ -6328,20 +6361,21 @@ fn wire_export(window: &AppWindow, state: SharedAppState, cache: SharedViewCache
                 return;
             }
             let words = texts(&window);
-            let mut picker = rfd::AsyncFileDialog::new()
-                .set_title(words.invoke_export_title())
-                .add_filter(words.invoke_png_files(), &["png"])
-                .add_filter(words.invoke_jpeg_files(), &["jpg", "jpeg"])
-                .set_file_name(&suggested);
-            if let Some(directory) = output.source.parent() {
-                picker = picker.set_directory(directory);
-            }
-            let picked = picker.save_file().await;
-            let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
+            let desktop = cache.borrow().desktop.clone();
+            let picked = desktop
+                .pick(
+                    FilePick::save_file(words.invoke_export_title())
+                        .with_filter(words.invoke_png_files(), &["png"])
+                        .with_filter(words.invoke_jpeg_files(), &["jpg", "jpeg"])
+                        .with_file_name(suggested)
+                        .with_directory(output.source.parent()),
+                )
+                .await;
+            let (Some(picked), Some(window)) = (picked.into_iter().next(), weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
 
-            let (target, format) = export::resolve_target(picked.path());
+            let (target, format) = export::resolve_target(&picked);
             let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = target.clone();
             let result = write_in_background(&window, text, move || {
@@ -7007,19 +7041,20 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState, cache: Shar
                 return;
             }
             let words = texts(&window);
-            let mut picker = rfd::AsyncFileDialog::new()
-                .set_title(words.invoke_extract_title(count as i32))
-                .add_filter(words.invoke_pdf_files(), &["pdf"])
-                .set_file_name(&suggested);
-            if let Some(directory) = output.source.parent() {
-                picker = picker.set_directory(directory);
-            }
-            let picked = picker.save_file().await;
-            let (Some(picked), Some(window)) = (picked, weak.upgrade()) else {
+            let desktop = cache.borrow().desktop.clone();
+            let picked = desktop
+                .pick(
+                    FilePick::save_file(words.invoke_extract_title(count as i32))
+                        .with_filter(words.invoke_pdf_files(), &["pdf"])
+                        .with_file_name(suggested)
+                        .with_directory(output.source.parent()),
+                )
+                .await;
+            let (Some(target), Some(window)) = (picked.into_iter().next(), weak.upgrade()) else {
                 return; // dialog cancelled, or window already closed
             };
 
-            let target = picked.path().to_path_buf();
+            let shown_path = target.clone();
             let text = texts(&window).invoke_saving(file_name_of(&target).into());
             let written = write_in_background(&window, text, move || {
                 output.save_open_apart(&target)
@@ -7027,7 +7062,7 @@ fn wire_organizer_extract(window: &AppWindow, state: SharedAppState, cache: Shar
             .await;
             leave_after_writing(&window, written.is_ok(), false);
             match written {
-                Ok(()) => window.notify(texts(&window).invoke_pages_extracted(count as i32, shown(picked.path()))),
+                Ok(()) => window.notify(texts(&window).invoke_pages_extracted(count as i32, shown(&shown_path))),
                 Err(error) => notify_nothing_written(&window, &error),
             }
         };
@@ -8132,13 +8167,16 @@ fn follow_link(window: &AppWindow, state: &SharedAppState, cache: &SharedViewCac
             jump_to_link_destination(window, state, cache, *page, *view);
         }
         pdf_core::LinkTarget::Uri(uri) => match crate::links::openable_uri(uri) {
-            Ok(uri) => match crate::links::open_uri(uri) {
-                Ok(()) => window.notify(texts(window).invoke_link_opening(uri.into())),
-                Err(error) => {
-                    eprintln!("could not open {uri}: {error}");
-                    window.notify_error(texts(window).invoke_link_not_opened(uri.into()));
+            Ok(uri) => {
+                let desktop = cache.borrow().desktop.clone();
+                match desktop.open_external(ExternalTarget::Uri(uri.to_owned())) {
+                    Ok(()) => window.notify(texts(window).invoke_link_opening(uri.into())),
+                    Err(error) => {
+                        eprintln!("could not open {uri}: {error}");
+                        window.notify_error(texts(window).invoke_link_not_opened(uri.into()));
+                    }
                 }
-            },
+            }
             Err((problem, scheme)) => {
                 window.notify(texts(window).invoke_link_problem(problem, scheme.into()));
             }
@@ -8518,6 +8556,14 @@ mod tests {
     }
 
     fn open_with_cache(document: &str) -> (AppWindow, SharedAppState, SharedViewCache) {
+        let desktop = Rc::new(crate::desktop::ScriptedDesktop::new());
+        open_with_desktop(document, desktop)
+    }
+
+    fn open_with_desktop(
+        document: &str,
+        desktop: Rc<crate::desktop::ScriptedDesktop>,
+    ) -> (AppWindow, SharedAppState, SharedViewCache) {
         let adapter = slint::platform::software_renderer::MinimalSoftwareWindow::new(
             slint::platform::software_renderer::RepaintBufferType::NewBuffer,
         );
@@ -8540,7 +8586,7 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/corpus")
             .join(document);
-        let cache = wire_all(&window, state.clone(), Some(path));
+        let cache = wire_all(&window, state.clone(), Some(path), desktop);
         (window, state, cache)
     }
 
@@ -9484,5 +9530,36 @@ mod tests {
         // On paper, which is white, where there is no transparency.
         let jpeg = save(Some(&new), "seen.jpg");
         assert!(jpeg.get_pixel(0, 1)[0] > 150 && jpeg.get_pixel(5, 1).0.iter().all(|&value| value > 200));
+    }
+
+    #[test]
+    fn wired_desktop_side_effects_go_through_the_desktop_trait() {
+        let desktop = Rc::new(crate::desktop::ScriptedDesktop::new());
+        let (window, state, cache) = open_with_desktop("three-pages.pdf", desktop.clone());
+
+        window.invoke_open_folder_requested();
+        let expected_folder = state
+            .borrow()
+            .document()
+            .unwrap()
+            .path()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        let uri = "https://example.org/spec";
+        let link = pdf_core::PdfLink {
+            rect: pdf_core::PageRect { x: 0.0, y: 0.0, width: 10.0, height: 10.0 },
+            target: pdf_core::LinkTarget::Uri(uri.to_owned()),
+        };
+        follow_link(&window, &state, &cache, &link);
+
+        assert_eq!(
+            desktop.take_calls(),
+            vec![
+                crate::desktop::DesktopCall::OpenExternal(ExternalTarget::Folder(expected_folder)),
+                crate::desktop::DesktopCall::OpenExternal(ExternalTarget::Uri(uri.to_owned())),
+            ]
+        );
     }
 }
