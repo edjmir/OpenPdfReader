@@ -680,9 +680,13 @@ msgstr "Original"
 msgid "Replacement"
 msgstr "Texto nuevo"
 
-#: ui/app.slint
-msgid "The original font doesn't have: {}. {} will be used."
-msgstr "La fuente original no tiene: {}. Se usará {}."
+#: ui/texts.slint
+msgid "The original font doesn't have: {}. Its equivalent {} will be used."
+msgstr "La fuente original no tiene: {}. Se usará {}, que es equivalente."
+
+#: ui/texts.slint
+msgid "The original font doesn't have: {}. {} will be used, which only looks similar."
+msgstr "La fuente original no tiene: {}. Se usará {}, que solo es parecida."
 
 #: ui/app.slint
 msgid "Replace anyway"

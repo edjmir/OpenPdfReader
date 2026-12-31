@@ -288,6 +288,9 @@ fn every_control_has_a_name_and_a_state() {
         screen.window.set_loss_step(step);
         screen.settle();
         screen.check_names("something lost");
+        // What Enter would do by accident loses nothing.
+        let safest = if step == LossStep::SaveOtherMethod { "Save with the stronger one" } else { "Cancel" };
+        assert_eq!(screen.focused(), [safest], "{step:?}");
         screen.press(Key::Escape);
         assert_eq!(screen.window.get_loss_step(), LossStep::None);
     }

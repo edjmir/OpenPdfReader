@@ -280,6 +280,14 @@ const EQUAL_FAMILIES: [&[&str]; 11] = [
     &["ITC Avant Garde Gothic", "URW Gothic", "TeX Gyre Adventor", "URWGothicL"],
 ];
 
+/// Whether a font of `family` is that of `base_font`, or was made to take its place.
+pub(crate) fn is_equal(base_font: &str, family: &str) -> bool {
+    let own = normalize(family_of(plain_name(base_font)).trim_end_matches("MT"));
+    let other = normalize(family);
+    own == other
+        || EQUAL_FAMILIES.iter().any(|families| [&own, &other].iter().all(|name| families.iter().any(|one| normalize(one) == **name)))
+}
+
 /// Ways to ask for a font.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Wanted {
@@ -409,5 +417,11 @@ mod tests {
         assert!(equivalents("ArialMT", &look("ArialMT"))
             .contains(&Wanted::Family { family: "Liberation Sans".into(), bold: false, italic: false }));
         assert!(equivalents("Whatever", &look("Whatever")).is_empty());
+        for (base_font, family, equal) in [
+            ("ABCDEF+ArialMT", "Helvetica", true), ("TimesNewRomanPS-BoldMT", "Times", true), ("CourierNew,Bold", "Courier", true),
+            ("OpenSans-Bold", "Open Sans", true), ("OpenSans-Bold", "Helvetica", false), ("ArialMT", "Times", false),
+        ] {
+            assert_eq!(is_equal(base_font, family), equal, "{base_font}, {family}");
+        }
     }
 }

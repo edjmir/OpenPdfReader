@@ -95,7 +95,7 @@ fn a_missing_letter_leaves_the_word_as_thick_and_tall_as_the_rest() {
             let review = review_text_edit(&source, None, &[], edit);
             assert_eq!(review.verdict, TextEditability::OkWithFallbackFont, "{program}, {style}");
             let used = review.substitute.unwrap();
-            assert_eq!(used.missing, "g", "{program}, {style}");
+            assert!(used.missing == "g" && used.equal, "{program}, {style}");
             let kind = match style {
                 "sans" => "Sans",
                 "mono" => "Mono",
@@ -205,6 +205,7 @@ fn with_other_fonts() {
         let review = review_text_edit(&source, None, &[], &edit);
         assert_eq!(review.verdict, TextEditability::OkWithFallbackFont, "{style}");
         let used = review.substitute.unwrap();
+        assert!(!used.equal, "{style}: {}", used.family);
         let saved = save(&source, &format!("other-{word}"), vec![edit]);
         let after = PopplerDocument::open(&saved.0).unwrap();
         // Narrower, its "g" may be where the word was: only the top counts.

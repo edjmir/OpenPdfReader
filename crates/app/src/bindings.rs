@@ -5386,15 +5386,18 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         let warned = window.get_edit_text_fallback_warning()
             || window.get_edit_text_margin_warning()
             || window.get_edit_text_overlap_warning();
+        let told = window.get_edit_text_equal_font();
         let review = asked.review(&state_submit);
         if !say_text_edit_review(&window, &review) {
             show_trial(&window, &state_submit, &cache_submit, None);
             return;
         }
         let allow_fallback_font = review.verdict == TextEditability::OkWithFallbackFont;
-        if !warned && (allow_fallback_font || review.crowding != Default::default()) {
+        if !warned && (window.get_edit_text_fallback_warning() || review.crowding != Default::default()) {
             return;
         }
+        // Said by the preview; without it, once the change is made.
+        let equal_font = review.substitute.as_ref().filter(|used| used.equal && !told);
 
         state_submit.borrow_mut().set_trial_text_edit(None);
         state_submit.borrow_mut().add_text_edit(
@@ -5415,6 +5418,10 @@ fn wire_text_edit(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
         }
         refresh_view(&window, &state_submit, &cache_submit);
         refresh_edit_state(&window, &state_submit);
+        if let Some(used) = equal_font {
+            let missing = listed_characters(&used.missing).into();
+            window.notify(texts(&window).invoke_equal_font(missing, used.family.as_str().into()));
+        }
     });
 }
 
@@ -5581,10 +5588,10 @@ impl PagePlace {
 /// What to warn of before a text edit; `None` for nothing.
 fn set_edit_text_warnings(window: &AppWindow, review: Option<&pdf_write::TextEditReview>) {
     let crowding = review.map(|review| review.crowding).unwrap_or_default();
-    window.set_edit_text_fallback_warning(
-        review.is_some_and(|review| review.verdict == TextEditability::OkWithFallbackFont),
-    );
-    if let Some(used) = review.and_then(|review| review.substitute.as_ref()) {
+    let used = review.and_then(|review| review.substitute.as_ref());
+    window.set_edit_text_equal_font(used.is_some_and(|used| used.equal));
+    window.set_edit_text_fallback_warning(used.is_some_and(|used| !used.equal));
+    if let Some(used) = used {
         window.set_edit_text_missing(listed_characters(&used.missing).into());
         window.set_edit_text_font(used.family.as_str().into());
     }
@@ -8846,11 +8853,12 @@ mod tests {
 
     #[test]
     fn changing_the_replacement_takes_back_the_font_warning() {
-        let (window, state) = open_headless("ligature.pdf");
+        // Its font exists nowhere.
+        let (window, state) = open_headless("system_font.pdf");
         window.show().unwrap();
         window.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
         let (from, to) = ((0.0, 0.0), (1000.0, 1000.0));
-        state.borrow_mut().update_selection(0, from, to).unwrap();
+        state.borrow_mut().update_selection(1, from, to).unwrap();
         window.invoke_edit_text_requested();
         slint::platform::update_timers_and_animations();
         assert!(window.get_edit_text_prompt());
@@ -8860,7 +8868,7 @@ mod tests {
         slint::platform::update_timers_and_animations();
         window.invoke_edit_text_submitted();
         assert!(window.get_edit_text_fallback_warning());
-        assert_eq!(window.get_edit_text_missing(), "v, e");
+        assert_eq!(window.get_edit_text_missing(), "v, e, r");
         assert!(!window.get_edit_text_font().is_empty());
         assert_eq!(state.borrow().pending_text_edits().len(), 0);
 
@@ -8877,6 +8885,33 @@ mod tests {
         assert_eq!(state.borrow().pending_text_edits().len(), 1);
         assert!(!window.get_edit_text_prompt());
         window.hide().unwrap();
+    }
+
+    #[test]
+    fn an_equivalent_font_is_said_but_needs_no_second_yes() {
+        // Its font is Helvetica, with four letters.
+        let (window, state) = open_headless("ligature.pdf");
+        let ask = |new: &str| {
+            state.borrow_mut().update_selection(0, (0.0, 0.0), (1000.0, 1000.0)).unwrap();
+            window.invoke_edit_text_requested();
+            window.set_edit_text_replacement(new.into());
+        };
+        // The preview says it first.
+        ask("ver");
+        window.invoke_edit_text_alignment_selected(0);
+        assert!(window.get_edit_text_equal_font() && !window.get_edit_text_fallback_warning());
+        assert_eq!((window.get_edit_text_missing(), window.get_edit_text_font()), ("v, e".into(), "Helvetica".into()));
+        window.invoke_edit_text_submitted();
+        assert_eq!(state.borrow().pending_text_edits().len(), 1);
+        assert!(!window.get_edit_text_prompt() && !window.get_edit_text_equal_font());
+        assert_eq!(window.get_notice(), "");
+        window.invoke_undo_requested();
+
+        // Without a preview, a notice says it when it is done.
+        ask("ver");
+        window.invoke_edit_text_submitted();
+        assert_eq!(state.borrow().pending_text_edits().len(), 1);
+        assert!(window.get_notice().contains("v, e") && window.get_notice().contains("Helvetica"));
     }
 
     #[test]

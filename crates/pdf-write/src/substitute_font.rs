@@ -64,6 +64,8 @@ pub(crate) struct Substitute {
     pub(crate) advances: Vec<f64>,
     /// The name people know the font by.
     pub(crate) family: String,
+    /// It is the same font, or one made to take its place: not just similar.
+    pub(crate) equal: bool,
 }
 
 /// An embedded, subsetted system font: Type0/Identity-H, text written as
@@ -127,13 +129,13 @@ impl SubstituteFonts {
         let writable = text.chars().all(|character| win_ansi(character).is_some());
         // It is that very font, only with more letters at hand.
         if writable && base_font.is_some_and(|name| plain_name(name) == base14) {
-            return Some(self.resolve_base14(document, base14, text));
+            return Some(Substitute { equal: true, ..self.resolve_base14(document, base14, text) });
         }
         if let Some(base_font) = base_font {
             for wanted in font_choice::same(base_font, look) {
                 let font = self.installed(wanted);
                 if let Some(substitute) = font.and_then(|font| self.draw(document, &font, text)) {
-                    return Some(substitute);
+                    return Some(Substitute { equal: true, ..substitute });
                 }
             }
             let equals: Vec<Arc<SystemFont>> =
@@ -141,9 +143,10 @@ impl SubstituteFonts {
             if let Some(substitute) =
                 font_choice::best_equal(base_font, look, text, &equals).and_then(|font| self.draw(document, &font, text))
             {
-                return Some(substitute);
+                return Some(Substitute { equal: true, ..substitute });
             }
         }
+        let equal = |family: &str| base_font.is_some_and(|name| font_choice::is_equal(name, family));
         // Any that was already found for a text like this will do for the next.
         let alike = self.alike.iter().find(|(known, font)| known == look && system_font::glyph_ids(font, text).is_some());
         let font = match alike {
@@ -154,10 +157,12 @@ impl SubstituteFonts {
                 font
             }
         };
-        if let Some(substitute) = font.and_then(|font| self.draw(document, &font, text)) {
-            return Some(substitute);
-        }
-        writable.then(|| self.resolve_base14(document, base14, text))
+        let substitute = match font.and_then(|font| self.draw(document, &font, text)) {
+            Some(substitute) => substitute,
+            None if writable => self.resolve_base14(document, base14, text),
+            None => return None,
+        };
+        Some(Substitute { equal: equal(&substitute.family), ..substitute })
     }
 
     /// What is installed.
@@ -215,6 +220,7 @@ impl SubstituteFonts {
             text: Object::String(text, StringFormat::Hexadecimal),
             advances,
             family: entry.font.family.clone(),
+            equal: false,
         })
     }
 
@@ -288,6 +294,7 @@ impl SubstituteFonts {
                 .map(|character| standard_advance(base14, character).unwrap_or(0.0))
                 .collect(),
             family: base14.split('-').next().unwrap_or(base14).to_owned(),
+            equal: false,
         }
     }
 

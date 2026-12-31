@@ -112,6 +112,9 @@ pub struct TextEditReview {
 pub struct SubstituteUsed {
     /// The name people know it by.
     pub family: String,
+    /// It is of the same family or was made to take its place, as Latin Modern of
+    /// Computer Modern. If not, it only looks similar.
+    pub equal: bool,
     /// The characters that the other one lacks, once each.
     pub missing: String,
 }
@@ -315,7 +318,7 @@ fn find_and_change(
                     return Ok(Err(TextEditability::OkWithFallbackFont));
                 }
                 let resource = register_font(document, page_id, target, substitute.font_id, Some(&substitute.resource))?;
-                substitute_font = Some(SubstituteUsed { family: substitute.family.clone(), missing: need.missing });
+                substitute_font = Some(SubstituteUsed { family: substitute.family.clone(), equal: substitute.equal, missing: need.missing });
                 (Insertion::substitute(show, &substitute, resource, &need.text), TextEditability::OkWithFallbackFont)
             }
         }

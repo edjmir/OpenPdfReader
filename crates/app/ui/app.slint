@@ -369,9 +369,11 @@ export component AppWindow inherits Window {
     in property <bool> edit-text-prompt: false;
     in property <string> edit-text-original;
     in property <string> edit-text-error;
-    // The run's font can't show some replacement characters: a substitute
-    // font will be used. Set by Rust; a second submit confirms.
+    // The run's font can't show some replacement characters: one that only
+    // looks similar will be used. Set by Rust; a second submit confirms.
     in property <bool> edit-text-fallback-warning: false;
+    // The same, with one of the same family or made to take its place: only said.
+    in property <bool> edit-text-equal-font: false;
     // The longer line goes past the margin, or over something else. The same.
     // What the original font lacks, and the font of the new text.
     in property <string> edit-text-missing;
@@ -2590,8 +2592,13 @@ export component AppWindow inherits Window {
                     text: root.edit-text-error;
                     tone: 2;
                 }
+                if root.edit-text-equal-font: DialogText {
+                    text: Texts.equal-font(root.edit-text-missing, root.edit-text-font);
+                    tone: 1;
+                    spoken: true;
+                }
                 if root.edit-text-fallback-warning: DialogText {
-                    text: @tr("The original font doesn't have: {}. {} will be used.", root.edit-text-missing, root.edit-text-font);
+                    text: Texts.similar-font(root.edit-text-missing, root.edit-text-font);
                     tone: 3;
                 }
                 if root.edit-text-margin-warning: DialogText {
@@ -2916,6 +2923,8 @@ export component AppWindow inherits Window {
 
         if root.loss-step != LossStep.none: Dialog {
             property <bool> saving: root.loss-step == LossStep.save-other-method || root.loss-step == LossStep.save-unprotected;
+            // Going on loses something: Enter must not do it by accident.
+            property <bool> safest-is-cancel: root.loss-step != LossStep.save-other-method;
             icon: Icons.triangle-alert;
             title: self.saving ? @tr("The protection of this file can't stay as it is")
                 : root.loss-protection ? @tr("The new file will not be protected")
@@ -2954,8 +2963,8 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     PushButton {
                         text: @tr("Cancel");
-                        primary: root.loss-step == LossStep.save-unprotected;
-                        init => { if (root.loss-step == LossStep.save-unprotected) { self.focus(); } }
+                        primary: safest-is-cancel;
+                        init => { if (safest-is-cancel) { self.focus(); } }
                         clicked => { root.loss-answered(0); }
                     }
                     if root.loss-step != LossStep.save-unprotected: PushButton {
@@ -2963,8 +2972,8 @@ export component AppWindow inherits Window {
                             : root.loss-step == LossStep.merge ? @tr("Merge anyway")
                             : root.loss-step == LossStep.export ? @tr("Export anyway")
                             : @tr("Save with the stronger one");
-                        primary: true;
-                        init => { self.focus(); }
+                        primary: !safest-is-cancel;
+                        init => { if (!safest-is-cancel) { self.focus(); } }
                         clicked => { root.loss-answered(1); }
                     }
                 }
