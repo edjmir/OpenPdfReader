@@ -21,6 +21,9 @@ mod print;
 mod recent;
 mod render_worker;
 mod resize_handles;
+mod restrictions;
+#[cfg(test)]
+mod restrictions_tests;
 mod search_settings;
 mod signature_stamps;
 mod stamp_geometry;

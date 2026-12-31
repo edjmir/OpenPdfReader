@@ -250,6 +250,8 @@ fn every_text_on_screen_goes_through_the_translation() {
                 .any(|mark| before.ends_with(mark))
                 || before.ends_with("run(")
                 || before.ends_with("command(")
+                || before.ends_with("Restrictions.reason(")
+                || before.ends_with("Restrictions.tip(")
                 || before.contains(".command(root.")
                 || before.contains("@keys(") && before.rfind("@keys(") > before.rfind(')');
             if !translated

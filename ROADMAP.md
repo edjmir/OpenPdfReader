@@ -9,7 +9,6 @@ take part, in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## 1. First public version (0.2.0, Linux only)
 
-- Respect the restrictions of PDF documents, with an option to turn it off
 - Stability with damaged and very large PDFs, with fuzzing and reference images
 - Recovery of unsaved changes if the program closes unexpectedly
 - Review of security and licences

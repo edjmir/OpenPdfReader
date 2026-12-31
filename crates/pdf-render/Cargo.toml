@@ -12,7 +12,7 @@ rust-version.workspace = true
 pdf-core = { path = "../pdf-core" }  # the traits this crate implements
 # v23_8 unlocks the signature-validation bindings (needs poppler-glib ≥ 23.8).
 poppler-rs = { version = "0.26", features = ["v23_8"] }  # safe bindings to poppler-glib, the rendering engine
-cairo-rs = "0.22"    # poppler renders into cairo surfaces (version matches poppler-rs)
+cairo-rs = { version = "0.22", features = ["pdf"] }  # poppler renders into cairo surfaces (version matches poppler-rs); "pdf" writes the pictures of a document that only allows low-resolution printing, and adds nothing to the lock
 glib = "0.22"        # path→URI conversion + GLib error handling (version matches poppler-rs)
 unicode-normalization = "0.1.25"  # strips accents from a search query (Poppler only ignores diacritics for ASCII queries); already in the lock
 gio = "0.22"         # gio::Cancellable::NONE for poppler's signature validation (matches glib)

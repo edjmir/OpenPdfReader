@@ -33,6 +33,12 @@ pub fn reason(texts: &Texts, error: &AppError) -> SharedString {
             return texts.invoke_out_of_memory(i32::try_from(*megabytes).unwrap_or(i32::MAX));
         }
         AppError::Stamp { name, problem } => return texts.invoke_stamp_problem(*problem, name.into()),
+        AppError::NotAllowed(need) => return texts.invoke_not_allowed(*need as i32),
+        AppError::NotAllowedIn { path } => {
+            let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+            return texts.invoke_not_allowed_in(name.as_ref().into());
+        }
+        AppError::NotToAFile => return texts.invoke_not_to_a_file(),
         AppError::Io { source, .. } => why_io(source),
         AppError::NotAPdf { .. } => Why::NotAPdf,
         AppError::Pdf(PdfError::Open(_) | PdfError::PasswordRequired) => Why::Unreadable,

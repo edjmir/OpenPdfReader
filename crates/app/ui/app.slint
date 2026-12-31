@@ -3,6 +3,7 @@
 // Logic (file dialog, lazy rendering, zoom/layout math) lives in Rust; this
 // file only declares structure, style and the callbacks Rust wires up.
 
+import { Restrictions } from "restrictions.slint";
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
@@ -30,7 +31,7 @@ export struct SignatureRow {
     kind: int,        // 1 = warning, 2 = error
 }
 
-export { Theme, Texts, Why, StampProblem, CopyKind, SignatureState, SignedStep, LinkProblem, LossStep }
+export { Restrictions, Theme, Texts, Why, StampProblem, CopyKind, SignatureState, SignedStep, LinkProblem, LossStep }
 export { PageSlot, RecentEntry, SearchHighlight, SelectionRect, ResizeHandle, MarkupRect, FreeTextBox, TextPiece, TextSpan, ImagePreview, OutlineRow, OcrLanguage, GridCell, FormWidget, StampRow, PaletteColor, MenuKeys, MenuRow }
 
 export component AppWindow inherits Window {
@@ -72,6 +73,25 @@ export component AppWindow inherits Window {
         root.notice-serial = root.edit-serial;
         root.start-notice(text);
     }
+    // Says why something can't be done, and offers the way to do it.
+    public function refuse(need: int) {
+        root.notice-command = "unlock";
+        root.notice-action = @tr("Unlock…");
+        root.start-notice(Texts.not-allowed(need));
+    }
+    // Asks for the password that lifts the limits of the open document.
+    in-out property <bool> unlock-prompt;
+    in-out property <bool> unlock-error;
+    callback unlock-submitted(string);
+    function close-unlock() {
+        root.unlock-prompt = false;
+        root.unlock-error = false;
+    }
+    // The limits of the documents count (Preferences).
+    in-out property <bool> respect-restrictions: true;
+    callback respect-restrictions-changed();
+    // Rust looks again at what is allowed.
+    callback restrictions-changed();
     function start-notice(text: string) {
         root.notice = text;
         notice-timer.running = false;
@@ -404,6 +424,8 @@ export component AppWindow inherits Window {
     in-out property <bool> encrypt-allow-copy: true;
     in-out property <bool> encrypt-allow-modify: true;
     in-out property <bool> encrypt-allow-annotate: true;
+    // Counts when commenting is not allowed, which includes it.
+    in-out property <bool> encrypt-allow-forms: true;
     // Digital signatures found in the document (validated by Rust) and
     // whether the read-only signatures panel is open.
     in property <[SignatureRow]> signatures: [];
@@ -794,7 +816,7 @@ export component AppWindow inherits Window {
     // True while any modal owns the keyboard. Every menu entry is disabled
     // then, which also disables its shortcut (the runtime filters shortcuts
     // by `enabled`) — otherwise Ctrl+O would fire behind the password prompt.
-    property <bool> modal-open: root.password-prompt || root.encrypt-prompt
+    property <bool> modal-open: root.password-prompt || root.unlock-prompt || root.encrypt-prompt
         || root.image-prompt || root.edit-text-prompt
         || root.signatures-prompt || root.stamps-prompt || root.close-prompt || root.signed-step != SignedStep.none || root.loss-step != LossStep.none
         || root.info-dialog != 0 || root.writing != "";
@@ -954,6 +976,7 @@ export component AppWindow inherits Window {
             { id: "print", title: @tr("Print…"), shortcut: @keys(Control + "p"), disabled: !root.menu-ready },
             { },
             { id: "protect", title: @tr("Protect…"), disabled: !root.menu-ready },
+            { id: "unlock", title: @tr("Unlock document…"), disabled: !root.menu-ready || !Restrictions.limited },
             { id: "signatures", title: @tr("Digital signatures…"), disabled: !root.menu-ready || !root.has-signatures },
             { id: "properties", title: @tr("Properties…"), disabled: !root.menu-ready },
             { },
@@ -1338,6 +1361,8 @@ export component AppWindow inherits Window {
                 root.textbox-commit();
             }
         }
+        // The menu and the buttons show it already; the keys come here too.
+        if (Restrictions.reason(id) > 0) { root.refuse(Restrictions.reason(id)); return; }
         if (id == "open") { root.open-file-requested(); }
         else if (id == "save") { root.save-requested(); }
         else if (id == "save-as") { root.save-as-requested(); }
@@ -1346,6 +1371,7 @@ export component AppWindow inherits Window {
         else if (id == "print") { root.print-requested(); }
         else if (id == "protect") { root.encrypt-requested(); }
         else if (id == "signatures") { root.signatures-requested(); }
+        else if (id == "unlock") { if (Restrictions.limited) { root.unlock-prompt = true; } }
         else if (id == "quit") { root.quit-requested(); }
         else if (id == "undo") { root.undo-requested(); }
         else if (id == "redo") { root.redo-requested(); }
@@ -1528,6 +1554,13 @@ export component AppWindow inherits Window {
             if (root.password-prompt) {
                 if (event.text == Key.Escape) {
                     root.password-cancelled();
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.unlock-prompt) {
+                if (event.text == Key.Escape) {
+                    root.close-unlock();
                     return accept;
                 }
                 return reject;
@@ -2309,8 +2342,9 @@ export component AppWindow inherits Window {
                                 text: root.notice;
                                 action: root.notice-action;
                                 action-clicked => {
+                                    // First: what it runs may have something to say.
+                                    root.notice = "";
                                     root.run(root.notice-command);
-                                    root.show-notice("");
                                 }
                                 width-limit: min(720px, notices.room);
                                 closed => { root.show-notice(""); root.zone-gone(6); }
@@ -2426,6 +2460,44 @@ export component AppWindow inherits Window {
                         text: @tr("Unlock");
                         primary: true;
                         clicked => { root.password-submitted(password-input.text); }
+                    }
+                }
+            }
+        }
+
+        if root.unlock-prompt: Dialog {
+            icon: Icons.lock;
+            title: @tr("Unlock document");
+            own-focus: true;
+            panel-width: 460px;
+
+            VerticalLayout {
+                spacing: 12px;
+                DialogText {
+                    text: @tr("This document limits what can be done with it. Its permissions password lifts the limits until you close it.");
+                    spoken: true;
+                }
+                unlock-input := Field {
+                    password: true;
+                    placeholder: @tr("Permissions password");
+                    init => { self.take-focus(); }
+                    accepted => { root.unlock-submitted(self.text); }
+                }
+                if root.unlock-error: DialogText {
+                    text: @tr("That is not the permissions password of this document.");
+                    tone: 2;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    PushButton {
+                        text: @tr("Cancel");
+                        clicked => { root.close-unlock(); }
+                    }
+                    PushButton {
+                        text: @tr("Unlock");
+                        primary: true;
+                        clicked => { root.unlock-submitted(unlock-input.text); }
                     }
                 }
             }
@@ -2593,34 +2665,44 @@ export component AppWindow inherits Window {
                         accepted => { root.encrypt-submitted(); }
                     }
                 }
-                DialogText {
-                    text: @tr("Permissions");
-                    tone: 1;
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    CheckBox {
-                        width: protect.half;
-                        text: @tr("Allow printing");
-                        checked <=> root.encrypt-allow-print;
+                VerticalLayout {
+                    spacing: 2px;
+                    DialogText {
+                        text: @tr("Permissions");
+                        tone: 1;
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        CheckBox {
+                            width: protect.half;
+                            text: @tr("Allow printing");
+                            checked <=> root.encrypt-allow-print;
+                        }
+                        CheckBox {
+                            width: protect.half;
+                            text: @tr("Allow copying text");
+                            checked <=> root.encrypt-allow-copy;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        CheckBox {
+                            width: protect.half;
+                            text: @tr("Allow modifying");
+                            checked <=> root.encrypt-allow-modify;
+                        }
+                        CheckBox {
+                            width: protect.half;
+                            text: @tr("Allow commenting");
+                            checked <=> root.encrypt-allow-annotate;
+                            toggled => { if (self.checked) { root.encrypt-allow-forms = true; } }
+                        }
                     }
                     CheckBox {
-                        width: protect.half;
-                        text: @tr("Allow copying text");
-                        checked <=> root.encrypt-allow-copy;
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 12px;
-                    CheckBox {
-                        width: protect.half;
-                        text: @tr("Allow modifying");
-                        checked <=> root.encrypt-allow-modify;
-                    }
-                    CheckBox {
-                        width: protect.half;
-                        text: @tr("Allow commenting and forms");
-                        checked <=> root.encrypt-allow-annotate;
+                        text: @tr("Allow filling in forms");
+                        // Whoever may comment may fill them in.
+                        enabled: !root.encrypt-allow-annotate;
+                        checked <=> root.encrypt-allow-forms;
                     }
                 }
                 if protect.restricting: DialogText {
@@ -2741,7 +2823,7 @@ export component AppWindow inherits Window {
             stamps: root.stamps;
             focus-request: root.stamps-focus-request;
             message: root.stamps-message;
-            can-place: root.page-count > 0 && !root.organizer && !root.presentation;
+            can-place: root.page-count > 0 && !root.organizer && !root.presentation && Restrictions.reason("tool-stamp") == 0;
             place-clicked(name) => { root.stamp-chosen(name); }
             add-clicked => { root.stamp-add-requested(); }
             remove-clicked(name) => { root.stamp-removed(name); }
@@ -2787,6 +2869,8 @@ export component AppWindow inherits Window {
             languages: root.ocr-languages;
             single-keys <=> root.single-keys;
             single-keys-toggled => { root.single-keys-changed(); }
+            restrictions <=> root.respect-restrictions;
+            restrictions-toggled => { root.respect-restrictions-changed(); root.restrictions-changed(); }
             theme-selected(index) => { root.theme-selected(index); }
             language-toggled(code) => { root.ocr-language-toggled(code); }
             closed => { root.close-info(); }
@@ -2857,6 +2941,8 @@ export component AppWindow inherits Window {
                         ? @tr("One of the documents has a password or limits what can be done with it. The merged file will have neither: anyone with it will be able to open it.")
                         : root.loss-step == LossStep.export
                         ? @tr("This document has a password or limits what can be done with it. The image will have neither: anyone with it will be able to see it.")
+                        : root.loss-step == LossStep.save-other-method && Restrictions.reason("unprotect") > 0
+                        ? @tr("Its passwords and limits can be kept, but not its old encryption. You can save it with a stronger one.")
                         : root.loss-step == LossStep.save-other-method
                         ? @tr("Its passwords and limits can be kept, but not its old encryption. You can save it with a stronger one, or without any protection.")
                         : @tr("Its passwords and limits can't be kept. You can save it without them, and then anyone with the file will be able to open it. If you cancel, your changes stay here.");
@@ -2870,7 +2956,7 @@ export component AppWindow inherits Window {
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    if saving: PushButton {
+                    if saving && Restrictions.reason("unprotect") == 0: PushButton {
                         text: @tr("Save without password");
                         clicked => { root.loss-answered(2); }
                     }

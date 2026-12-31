@@ -80,6 +80,25 @@ export global Texts {
     public pure function out-of-memory(megabytes: int) -> string {
         return @tr("There is not enough free memory: this page needs about {} MB. Close other programs or documents and try again.", megabytes);
     }
+    // `need`: a number of `Need` in `restrictions.rs`.
+    public pure function not-allowed(need: int) -> string {
+        return need == 1 ? @tr("This document doesn't allow printing.")
+            : need == 2 ? @tr("This document doesn't allow copying its content.")
+            : need == 3 ? @tr("This document doesn't allow changing its content.")
+            : need == 4 ? @tr("This document doesn't allow rotating, moving or deleting pages.")
+            : need == 5 ? @tr("This document doesn't allow adding or changing annotations.")
+            : need == 6 ? @tr("This document doesn't allow filling in its forms.")
+            : @tr("This document has limits, and the new file would not have them.");
+    }
+    public pure function not-allowed-in(name: string) -> string {
+        return @tr("“{}” has limits, and the merged file would not have them. Leave it out and try again.", name);
+    }
+    public pure function not-to-a-file() -> string {
+        return @tr("This document has limits, and a file made by printing would not have them. Choose a printer.");
+    }
+    public pure function unlocked() -> string {
+        return @tr("The document has no limits until you close it.");
+    }
     public pure function not-saved(why: string) -> string {
         return @tr("Your changes could not be saved. {} They are still here: try Save As…, in another folder.", why);
     }

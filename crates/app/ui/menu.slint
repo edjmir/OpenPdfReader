@@ -8,6 +8,7 @@
 //
 // Slint 1.17 has no menu roles: a screen reader hears "button".
 
+import { Restrictions } from "restrictions.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 
@@ -82,7 +83,7 @@ component RowFace inherits Rectangle {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 8px;
-        opacity: root.entry.disabled ? 0.5 : 1;
+        opacity: root.entry.disabled || Restrictions.reason(root.entry.id) > 0 ? 0.5 : 1;
 
         VerticalLayout {
             alignment: center;
@@ -110,7 +111,7 @@ component RowFace inherits Rectangle {
             }
         }
         Text {
-            text: root.entry.title;
+            text: Restrictions.title(root.entry.id, root.entry.title);
             color: Theme.text;
             font-size: Theme.text-size;
             vertical-alignment: center;
@@ -164,10 +165,10 @@ component FocusRow inherits FocusScope {
     focus-on-click: false;
     focus-on-tab-navigation: false;
     accessible-role: button;
-    accessible-label: root.entry.title;
+    accessible-label: Restrictions.title(root.entry.id, root.entry.title);
     // Read after the name.
     accessible-description: root.shortcut;
-    accessible-enabled: !root.entry.disabled;
+    accessible-enabled: !root.entry.disabled && Restrictions.reason(root.entry.id) == 0;
     accessible-action-default => { root.chosen(); }
 
     changed current => { root.follow(); }
@@ -444,7 +445,7 @@ export component MenuLayer inherits Rectangle {
         root.submenu-current = -1;
     }
     function choose(row: MenuRow) {
-        if (!row.disabled) {
+        if (!row.disabled && Restrictions.reason(row.id) == 0) {
             root.close();
             root.activated(row.id);
         }

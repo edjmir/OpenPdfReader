@@ -39,7 +39,7 @@ pub struct Encryption {
 /// Per-document permission flags — each `true` means *allowed* (the PDF
 /// default). Enforced only on an encrypted document whose owner password
 /// the recipient does not have.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct Permissions {
     /// Printing the document.
     pub print: bool,
@@ -47,8 +47,10 @@ pub struct Permissions {
     pub copy: bool,
     /// Modifying the document's contents.
     pub modify: bool,
-    /// Adding comments/annotations and filling forms.
+    /// Adding comments/annotations, and with it filling forms.
     pub annotate: bool,
+    /// Filling forms, for when `annotate` is not allowed.
+    pub fill_forms: bool,
 }
 
 impl Default for Permissions {
@@ -59,6 +61,7 @@ impl Default for Permissions {
             copy: true,
             modify: true,
             annotate: true,
+            fill_forms: true,
         }
     }
 }
@@ -107,6 +110,11 @@ pub struct Protection {
     /// With an encryption that can be broken nowadays (RC4, or the first
     /// version of the one with AES-256).
     pub weak: bool,
+    /// Of the first kind, which has only four permissions: rotating pages goes
+    /// with changing, and filling forms with commenting.
+    pub four_permissions: bool,
+    /// The password given is the one of the permissions.
+    pub owner: bool,
 }
 
 /// The protection of `source`, `None` if it has none. A document that opens
@@ -120,7 +128,12 @@ pub fn protection(source: &Path, password: Option<&str>) -> Result<Option<Protec
         return Ok(None);
     }
     let aes = told.lines().any(|line| line.starts_with("stream encryption method: AES"));
-    Ok(Some(Protection { weak: !aes || told.lines().any(|line| line == "R = 5") }))
+    let revision = |number: &str| told.lines().any(|line| line.strip_prefix("R = ") == Some(number));
+    Ok(Some(Protection {
+        weak: !aes || revision("5"),
+        four_permissions: revision("2"),
+        owner: told.contains("Supplied password is owner password"),
+    }))
 }
 
 /// Whether `source` has digital signatures, without checking them.
@@ -336,10 +349,15 @@ fn build_encrypt_args(input: &Path, output: &Path, encryption: &Encryption) -> V
         args.push("--extract=n".to_owned());
     }
     if !permissions.modify {
-        args.push("--modify=none".to_owned());
+        // Not `--modify=none`, which forbids annotations and forms as well.
+        args.push("--modify-other=n".to_owned());
+        args.push("--assemble=n".to_owned());
     }
     if !permissions.annotate {
         args.push("--annotate=n".to_owned());
+        if !permissions.fill_forms {
+            args.push("--form=n".to_owned());
+        }
     }
     args.push("--".to_owned());
     args.push(input.to_string_lossy().into_owned());
@@ -447,16 +465,16 @@ mod tests {
             permissions: Permissions {
                 print: false,
                 copy: false,
-                modify: true,
-                annotate: true,
+                ..Permissions::default()
             },
             ..plain("u", "owner")
         };
         let args = build_encrypt_args(Path::new("i"), Path::new("o"), &restricted);
         assert!(args.iter().any(|arg| arg == "--print=none"));
         assert!(args.iter().any(|arg| arg == "--extract=n"));
-        assert!(!args.iter().any(|arg| arg == "--modify=none"));
-        assert!(!args.iter().any(|arg| arg == "--annotate=n"));
+        for flag in ["--modify", "--assemble", "--annotate", "--form"] {
+            assert!(!args.iter().any(|arg| arg.starts_with(flag)), "{flag}");
+        }
     }
 
     #[test]

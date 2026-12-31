@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Once;
 
-use pdf_core::{OutlineEntry, PageRect, PdfDocument, PdfError, RenderedPage, Rotation, SearchOptions};
+use pdf_core::{Allowed, OutlineEntry, PageRect, PdfDocument, PdfError, RenderedPage, Rotation, SearchOptions};
 
 use pdf_core::SignatureField;
 
@@ -87,7 +87,32 @@ impl PopplerDocument {
     }
 }
 
+impl PopplerDocument {
+    /// The document as pictures of its pages, `dpi` dots per inch: what may be
+    /// printed of one that only allows printing with low resolution.
+    pub fn as_pictures(&self, dpi: f64) -> Result<Vec<u8>, PdfError> {
+        renderer::as_pictures(&self.inner, dpi)
+    }
+}
+
 impl PdfDocument for PopplerDocument {
+    fn allowed(&self) -> Allowed {
+        let given = self.inner.permissions();
+        let has = |permission| given.contains(permission);
+        // Some permissions come with a wider one (PDF 32000, table 22).
+        let change = has(poppler::Permissions::OK_TO_MODIFY);
+        let comment = has(poppler::Permissions::OK_TO_ADD_NOTES);
+        Allowed {
+            print: has(poppler::Permissions::OK_TO_PRINT),
+            print_sharp: has(poppler::Permissions::OK_TO_PRINT_HIGH_RESOLUTION),
+            copy: has(poppler::Permissions::OK_TO_COPY),
+            change,
+            pages: change || has(poppler::Permissions::OK_TO_ASSEMBLE),
+            comment,
+            fill_forms: comment || has(poppler::Permissions::OK_TO_FILL_FORM),
+        }
+    }
+
     fn page_count(&self) -> usize {
         // Poppler reports a signed count; a valid document never yields < 0.
         usize::try_from(self.inner.n_pages()).unwrap_or(0)

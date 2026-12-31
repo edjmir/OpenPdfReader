@@ -131,6 +131,7 @@ OpenPdfReader/
 │       │   ├── icons.slint    ← The icon set (`Icons`, Lucide)
 │       │   ├── controls.slint ← Buttons, fields, swatches, tabs, dialogs
 │       │   ├── stamp_library.slint
+│       │   ├── restrictions.slint ← What the open document does not allow (`Restrictions`)
 │       │   ├── texts.slint       ← What Rust says (`Texts`)
 │       │   ├── language_names.slint ← Names of the OCR languages
 │       │   └── font_picker.slint
@@ -144,6 +145,7 @@ OpenPdfReader/
 │           ├── text_fonts.rs     ← Installed fonts for text boxes, loaded lazily
 │           ├── text_looks.rs     ← Changing how words of a box look (pure)
 │           ├── text_draft.rs     ← The box being typed: words, looks, caret, undo (pure)
+│           ├── restrictions.rs ← What each action needs the document to allow
 │           ├── resize_handles.rs ← Handles of a selected box or stamp (pure)
 │           ├── stamp_geometry.rs ← Size and place of a stamp (pure)
 │           ├── export.rs      ← Page export as PNG/JPEG
@@ -156,7 +158,7 @@ OpenPdfReader/
 │           ├── accessibility_tests.rs ← Names, states, Tab and F6 order, single keys
 │           └── error.rs       ← Unified error types (thiserror)
 └── tests/
-    ├── corpus/                ← Hand-built reference PDFs (`generate.py`, `generate_signed.py`, `generate_typeset.py`) only — see "Corpus licensing"
+    ├── corpus/                ← Hand-built reference PDFs (`generate.py`, `generate_signed.py`, `generate_typeset.py`, `generate_restricted.py`) only — see "Corpus licensing"
     └── golden/                ← Reserved for golden render images (**empty** — see Testing)
 ```
 
@@ -1173,7 +1175,7 @@ optional open password (+ confirm) and four **allow** checkboxes
 default. `pdf_write::Permissions {print, copy, modify, annotate}` (all
 `true` = the PDF default) rides on `Encryption`; `build_encrypt_args`
 emits only the **deny** flags for what's unchecked (`--print=none`,
-`--extract=n`, `--modify=none`, `--annotate=n`) — qpdf leaves the rest
+`--extract=n`, `--modify-other=n --assemble=n`, `--annotate=n`, `--form=n`) — qpdf leaves the rest
 allowed. Key PDF fact driving the UX: **restrictions only bite when the
 owner password differs from the user password** (a viewer holding the
 owner password ignores permissions). So the **single-password model
@@ -2702,11 +2704,29 @@ what older versions left in the temporary folder.
 *Only `Output::save` keeps the protection*; `save_open` is for extracting and merging.
 Whatever makes a new file from a protected or signed document must ask `may_lose` first;
 that dialog starts on Cancel.
-*Permissions are not honoured*: a document that forbids printing, copying or changing can be
-printed, copied and changed here.
+The limits of a document are respected: see "Limits of a document".
 *Certificates "not checked"*: Poppler 26.08 may say it of a certificate that it can check, if
 a document of the same signer was closed meanwhile. Not a fault of this program.
 On big documents the dialog of text replacements blocks the window while it analyses.
+
+**Limits of a document** (2026-12-30, issue #50).
+*What is allowed*: `pdf_core::Allowed`, from Poppler, corrected with what only qpdf tells: whether
+the password is the one of permissions (`Protection.owner`; Poppler goes on refusing sharp
+printing) and whether the protection has just four permissions (revision 2: moving pages goes
+with changing, forms with commenting). The accessibility permission is ignored on purpose, and
+nothing given to screen readers may ever depend on `Allowed`.
+*What needs what*: `restrictions.rs::Need` in Rust and `ui/restrictions.slint` for the commands,
+with the same numbers. **Every new action goes into both.** It is checked three times: the
+button or key (`run` in `app.slint`), the callback (`refused` in `bindings.rs`) and what does it
+(`AppState::may` in each change, `Output::require` in each output). A new file without the
+protection (extract, merge, protect again, save without it) needs `Need::Everything`.
+*Unlocking* (`AppState::unlock`) lasts until the document is closed, saving included
+(`keep_unlocked`), and never changes the file: its limits stay when saving.
+*Printing*: with low resolution only, pages are printed as pictures of 150 dpi; the "print to a
+file" of the system is refused in a document with limits, once its dialog is closed.
+*Preference*: `document-restrictions` in `interface-settings`, on by default.
+*Tests*: `restrictions_tests.rs` and `pdf-render/tests/allowed.rs`, with documents protected by
+Ghostscript, LibreOffice, MuPDF and pypdf (`generate_restricted.py`).
 
 **The font of a replaced text** (2026-12-29, branch `fuente-parecida`; replaces what the
 snapshots above say about substitute fonts, `fc-match` and base-14).

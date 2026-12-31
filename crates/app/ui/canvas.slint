@@ -1,6 +1,7 @@
 // The main page canvas: a continuously scrolling column of pages.
 // Structure/style only — lazy rendering and layout math live in Rust.
 
+import { Restrictions } from "restrictions.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Divider, DropDown, FocusRing, Icon, Pressable, PushButton, ToolButton, Keyboard } from "controls.slint";
@@ -979,6 +980,8 @@ export component PageCanvas inherits Rectangle {
                 width: w.width;
                 height: w.height;
 
+                // The values are read all the same, and a screen reader says them.
+                property <bool> locked: Restrictions.reason("fill-form") > 0;
                 property <bool> typing;
                 if field.typing && Keyboard.in-use: FocusRing {
                     radius: 4px;
@@ -991,7 +994,7 @@ export component PageCanvas inherits Rectangle {
                     property <bool> shown: text-input.has-focus;
                     clip: true;
                     border-radius: 4px;
-                    background: text-box.shown ? Theme.page : Theme.page-accent.with-alpha(0.08);
+                    background: text-box.shown ? Theme.page : Theme.page-accent.with-alpha(field.locked ? 0 : 0.08);
                     border-width: text-box.shown ? 2px : 1px;
                     border-color: text-box.shown ? Theme.page-accent : Theme.page-accent.with-alpha(0.33);
                     drop-shadow-blur: text-box.shown ? 8px : 0px;
@@ -1001,7 +1004,13 @@ export component PageCanvas inherits Rectangle {
                         accessible-role: AccessibleRole.text-input;
                         accessible-label: w.label;
                         accessible-value: self.text;
+                        accessible-read-only: field.locked;
+                        read-only: field.locked;
                         accessible-action-set-value(value) => {
+                            if (field.locked) {
+                                root.command("fill-form");
+                                return;
+                            }
                             self.text = value;
                             root.form-text-edited(w.name, value);
                             root.form-committed(w.name);
@@ -1032,7 +1041,10 @@ export component PageCanvas inherits Rectangle {
                         changed has-focus => {
                             root.form-text-focused = self.has-focus;
                             field.typing = self.has-focus;
-                            if (self.has-focus) { Keyboard.last = 0; }
+                            if (self.has-focus) {
+                                Keyboard.last = 0;
+                                if (field.locked) { root.command("fill-form"); }
+                            }
                             if (!self.has-focus && self.dirty) {
                                 self.dirty = false;
                                 root.form-committed(w.name);
@@ -1047,9 +1059,10 @@ export component PageCanvas inherits Rectangle {
                     accessible-label: w.label;
                     accessible-checkable: true;
                     accessible-checked: w.bool-value;
+                    accessible-enabled: !field.locked;
                     ring-radius: 3px;
                     border-radius: 3px;
-                    background: Theme.page-accent.with-alpha(0.08);
+                    background: Theme.page-accent.with-alpha(field.locked ? 0 : 0.08);
                     border-width: 1px;
                     border-color: Theme.page-accent.with-alpha(0.33);
                     clicked => { root.form-checkbox-toggled(w.name, !w.bool-value); }
@@ -1064,6 +1077,7 @@ export component PageCanvas inherits Rectangle {
                     accessible-label: w.label + ": " + w.on-state;
                     accessible-checkable: true;
                     accessible-checked: w.bool-value;
+                    accessible-enabled: !field.locked;
                     clicked => { root.form-radio-selected(w.name, w.on-state); }
                     background: Theme.page;
                     border-width: 1.5px;
@@ -1082,7 +1096,7 @@ export component PageCanvas inherits Rectangle {
                 if w.kind == 2: choice := Rectangle {
                     property <bool> open;
                     border-radius: 3px;
-                    background: choice.open ? Theme.field : Theme.page-accent.with-alpha(0.08);
+                    background: choice.open ? Theme.field : Theme.page-accent.with-alpha(field.locked ? 0 : 0.08);
                     border-width: 1px;
                     border-color: choice.open ? transparent : Theme.page-accent.with-alpha(0.33);
 
@@ -1091,8 +1105,11 @@ export component PageCanvas inherits Rectangle {
                         accessible-label: w.label;
                         accessible-value: w.text-value;
                         accessible-expandable: true;
+                        accessible-enabled: !field.locked;
                         ring-radius: 3px;
-                        clicked => { choice.open = true; }
+                        clicked => {
+                            if (field.locked) { root.command("fill-form"); } else { choice.open = true; }
+                        }
                     }
                     if choice.open: DropDown {
                         label: w.label;
@@ -1149,30 +1166,35 @@ export component PageCanvas inherits Rectangle {
             spacing: 4px;
             ToolButton {
                 icon: Icons.copy;
-                tip: @tr("Copy (Ctrl+C)");
+                tip: Restrictions.tip("copy", @tr("Copy (Ctrl+C)"));
+                enabled: Restrictions.reason("copy") == 0;
                 clicked => { root.command("copy"); }
             }
             Divider {}
             ToolButton {
                 icon: Icons.highlighter;
-                tip: @tr("Highlight (Ctrl+H)");
+                tip: Restrictions.tip("highlight-selection", @tr("Highlight (Ctrl+H)"));
+                enabled: Restrictions.reason("highlight-selection") == 0;
                 clicked => { root.command("highlight-selection"); }
             }
             ToolButton {
                 icon: Icons.underline;
-                tip: @tr("Underline");
+                tip: Restrictions.tip("underline-selection", @tr("Underline"));
+                enabled: Restrictions.reason("underline-selection") == 0;
                 clicked => { root.command("underline-selection"); }
             }
             ToolButton {
                 icon: Icons.strikethrough;
-                tip: @tr("Strikethrough");
+                tip: Restrictions.tip("strike-selection", @tr("Strikethrough"));
+                enabled: Restrictions.reason("strike-selection") == 0;
                 clicked => { root.command("strike-selection"); }
             }
             Divider {}
             ToolButton {
                 icon: Icons.pen-line;
                 text: @tr("Edit text…");
-                tip: @tr("Edit text… (Ctrl+T)");
+                tip: Restrictions.tip("edit-text", @tr("Edit text… (Ctrl+T)"));
+                enabled: Restrictions.reason("edit-text") == 0;
                 clicked => { root.command("edit-text"); }
             }
         }

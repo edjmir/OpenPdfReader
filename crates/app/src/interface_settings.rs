@@ -16,6 +16,7 @@ const PANEL_WIDTH_KEY: &str = "side-panel-width";
 const PANEL_TAB_KEY: &str = "side-panel-tab";
 const PAGE_SIZE_KEY: &str = "organizer-pages";
 const SINGLE_KEYS_KEY: &str = "single-key-shortcuts";
+const RESTRICTIONS_KEY: &str = "document-restrictions";
 
 /// Narrowest and widest side panel, in logical pixels.
 const PANEL_WIDTHS: std::ops::RangeInclusive<u32> = 180..=400;
@@ -132,6 +133,8 @@ pub struct InterfaceSettings {
     page_size: PageSize,
     /// Whether keys without Ctrl or Alt are shortcuts.
     single_keys: bool,
+    /// Whether what a document does not allow is refused.
+    respect_restrictions: bool,
     /// `None` (tests): in-memory only.
     storage: Option<PathBuf>,
 }
@@ -144,6 +147,7 @@ impl Default for InterfaceSettings {
             panel: SidePanel::default(),
             page_size: PageSize::default(),
             single_keys: true,
+            respect_restrictions: true,
             storage: None,
         }
     }
@@ -194,6 +198,7 @@ impl InterfaceSettings {
                     }
                 }
                 SINGLE_KEYS_KEY => settings.single_keys = value != "off",
+                RESTRICTIONS_KEY => settings.respect_restrictions = value != "off",
                 _ => {}
             }
         }
@@ -265,6 +270,19 @@ impl InterfaceSettings {
         self.save()
     }
 
+    pub fn respects_restrictions(&self) -> bool {
+        self.respect_restrictions
+    }
+
+    /// Whether to refuse what a document does not allow, and persists it.
+    pub fn set_respect_restrictions(&mut self, on: bool) -> io::Result<()> {
+        if on == self.respect_restrictions {
+            return Ok(());
+        }
+        self.respect_restrictions = on;
+        self.save()
+    }
+
     fn save(&self) -> io::Result<()> {
         let Some(storage) = &self.storage else {
             return Ok(()); // in-memory only
@@ -279,12 +297,13 @@ impl InterfaceSettings {
         fs::write(
             &temp,
             format!(
-                "{THEME_KEY}\t{}\n{LANGUAGE_KEY}\t{}\n{PANEL_KEY}\t{}\n{PANEL_WIDTH_KEY}\t{width}\n{PANEL_TAB_KEY}\t{tab}\n{PAGE_SIZE_KEY}\t{}\n{SINGLE_KEYS_KEY}\t{}\n",
+                "{THEME_KEY}\t{}\n{LANGUAGE_KEY}\t{}\n{PANEL_KEY}\t{}\n{PANEL_WIDTH_KEY}\t{width}\n{PANEL_TAB_KEY}\t{tab}\n{PAGE_SIZE_KEY}\t{}\n{SINGLE_KEYS_KEY}\t{}\n{RESTRICTIONS_KEY}\t{}\n",
                 self.theme.name(),
                 self.language.name(),
                 if shown { "shown" } else { "hidden" },
                 self.page_size.name(),
                 if self.single_keys { "on" } else { "off" },
+                if self.respect_restrictions { "on" } else { "off" },
             ),
         )?;
         fs::rename(&temp, storage)
@@ -320,6 +339,17 @@ mod tests {
         assert!(settings.single_keys());
         settings.set_single_keys(false).unwrap();
         assert!(!InterfaceSettings::load_from(storage.clone()).single_keys());
+        fs::remove_file(&storage).unwrap();
+    }
+
+    #[test]
+    fn restrictions_are_respected_until_told_otherwise_and_that_survives_a_reload() {
+        let storage = temp_storage("restrictions");
+        let _ = fs::remove_file(&storage);
+        let mut settings = InterfaceSettings::load_from(storage.clone());
+        assert!(settings.respects_restrictions());
+        settings.set_respect_restrictions(false).unwrap();
+        assert!(!InterfaceSettings::load_from(storage.clone()).respects_restrictions());
         fs::remove_file(&storage).unwrap();
     }
 
