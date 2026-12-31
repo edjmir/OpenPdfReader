@@ -47,6 +47,21 @@ cargo test --workspace
 cargo build --release
 ```
 
+## Labels
+
+They belong to the organization, and each one says what it is for in the list of labels.
+
+| Group | How many | What it says |
+|-------|----------|--------------|
+| `type/` | Exactly one | What kind of work it is: `bug`, `feature`, `improvement`, `docs`, `maintenance` or `packaging` |
+| `area/` | Two at most | The part of the program it is about; none if it is about no part |
+| `platform/` | Only if needed | It is about one system in particular |
+| `priority/` | One at most | `high` goes first, `low` can wait; without it, the usual order |
+| `status/` | One at most | What it is waiting for: `needs-triage`, `needs-info` or `blocked` |
+
+Closed issues have neither `priority/` nor `status/`. The maintainers choose which ones are
+a `good first issue`.
+
 ## Commit messages
 
 ```
