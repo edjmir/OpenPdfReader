@@ -37,5 +37,8 @@ image = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1", features = ["fs"] }
 
+[build-dependencies]
+build-support = { path = "../build-support" }  # shared host-tool / cross-compile build helpers
+
 [dev-dependencies]
 pdf-render = { path = "../pdf-render" }  # round-trip check: Poppler must open what lopdf wrote

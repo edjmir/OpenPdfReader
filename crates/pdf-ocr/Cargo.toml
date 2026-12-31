@@ -17,6 +17,9 @@ leptess = { workspace = true }       # Tesseract + Leptonica bindings (system li
 image = { workspace = true }
 thiserror = { workspace = true }     # typed OCR errors shown in the status bar
 
+[build-dependencies]
+build-support = { path = "../build-support" }  # shared host-tool / cross-compile build helpers
+
 [dev-dependencies]
 pdf-render = { path = "../pdf-render" }  # render corpus pages as OCR input
 pdf-write = { path = "../pdf-write" }    # end-to-end test: scan → OCR → text layer → selectable

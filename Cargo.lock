@@ -726,6 +726,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "build-support"
+version = "0.1.0"
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4062,6 +4066,7 @@ dependencies = [
 name = "pdf-ocr"
 version = "0.1.0"
 dependencies = [
+ "build-support",
  "image",
  "leptess",
  "pdf-core",
@@ -4086,6 +4091,7 @@ dependencies = [
 name = "pdf-write"
 version = "0.1.0"
 dependencies = [
+ "build-support",
  "image",
  "lopdf",
  "pdf-core",

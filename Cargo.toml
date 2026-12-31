@@ -3,6 +3,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/build-support",
     "crates/pdf-core",
     "crates/pdf-render",
     "crates/pdf-write",

@@ -6,7 +6,9 @@ For full design notes, architectural history, and roadmap, read `CLAUDE.md` (lat
 
 ## Commands
 
-Linux is the primary dev/CI platform (requires `poppler-glib >= 23.8`, Cairo, GLib, Fontconfig, Tesseract + `eng`/`spa`, `clang`, and runtime CLIs `qpdf`, `fc-list`, `fc-match`; see `README.md` for distro install commands and `.cargo/config.toml` for the Fedora `bindgen` fallback).
+Linux is the primary dev/CI platform. Native dependencies fall into two classes:
+- **Link-time C libraries (`pkg-config`)**: `poppler-glib >= 23.8`, Cairo, GLib, Fontconfig, Tesseract, Leptonica, and `clang` (for `bindgen`; see `.cargo/config.toml` for the Fedora fallback).
+- **Runtime & test CLI tools / data**: `qpdf`, `fc-list`, `fc-match` on `PATH`, plus Tesseract language packs (`eng` required, `spa` recommended; `mutool` is an optional test oracle). On native builds (`HOST == TARGET`), `crates/pdf-write/build.rs` and `crates/pdf-ocr/build.rs` fail fast when required host tools or `eng.traineddata` are missing (and warn if `spa.traineddata` is absent). Cross-compilation (`HOST != TARGET`) skips these checks automatically; two-stage packagers can opt out with `OPENPDFREADER_SKIP_HOST_TOOLS_CHECK=1` (`1`/`true`/`yes`/`y`, case-insensitive). See `README.md` for distro install commands.
 
 ```bash
 cargo build --workspace
@@ -22,6 +24,7 @@ cargo test --workspace -- --test-threads=1             # single-threaded avoids 
 
 ## Workspace Boundaries
 
+- `crates/build-support`: Shared, zero-dependency (`std`-only) build-script helpers (`is_env_truthy`, cross-compilation and host-tool skip checks). Used strictly as `[build-dependencies]`.
 - `crates/pdf-core`: Engine-agnostic traits (`PdfDocument`) and shared types (`PageRect`, `Rotation`, `TextRun`). Zero engine or UI dependencies.
 - `crates/pdf-render`: Poppler + Cairo read/render backend. No `lopdf`, `pdf-write`, or Slint. Only crate allowed to use `unsafe`, confined to 5 raw-FFI modules (`outline`, `signatures`, `annotations`, `images`, `links`) with `#![deny(unsafe_op_in_unsafe_fn)]`.
 - `crates/pdf-ocr`: Tesseract (`leptess`) + hOCR parser. Zero PDF structure code.
@@ -37,6 +40,7 @@ cargo test --workspace -- --test-threads=1             # single-threaded avoids 
 - **Never edit user PDFs in place or write decrypted copies to disk:** Write final files through `pdf_write::scratch::Replacement` (`.openpdfreader.tmp`, `0o600`, `sync_all`, atomic rename). Use `pdf_write::Scratch` (`memfd` via `/proc/<pid>/fd/<fd>` on Linux—never `/proc/self/fd/...`). Always invoke `qpdf @-` passing args/passwords on `stdin` (`in_one_line` rejects `\n`/`\r`; exit code `3` is success).
 
 ### Code, State & Engine Invariants
+- **Software engineering, SOLID & DRY:** Always follow sound software/systems engineering practices and **SOLID** principles (Single Responsibility, Open/Closed, Liskov Substitution, Interface Segregation, Dependency Inversion). Avoid duplicated logic—extract well-documented, unit-tested shared helpers/crates (e.g., `crates/build-support`) instead of copy-pasting across crates or build scripts.
 - **No `unwrap()` or `expect()` in production code** (use `Result` + `thiserror`), no global mutable state (except Poppler/NSS thread-safety locks in `pdf-render`), and no leftover `// TODO` placeholders.
 - **Single output pipeline (`crates/app/src/outputs.rs`):** `Output::of(&AppState)` is the only place in `app` that builds `pdf_write::Edits` for user outputs—name every field explicitly (no `..Default::default()`), commit active `TextBoxDraft` first, and never silently drop edits (`WriteError::NotIncluded`). Route all close/open transitions through `leave_document`, and check `may_lose` / `warn_signed` before stripping encryption or signatures.
 - **Threading & shutdown:** `PopplerDocument` is `!Send`; render scrolling views on `RenderWorker`, never on the UI thread. Capture `Weak` references in `ViewCache` timers and `on_close_requested` so `RenderWorker::drop` joins cleanly.

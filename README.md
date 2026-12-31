@@ -130,8 +130,22 @@ sudo pacman -S base-devel clang pkgconf \
 ```
 
 > `clang` (the full package, not just the libs) is needed so `bindgen` can
-> build the Tesseract `-sys` crates. `qpdf` and `fc-match` (from `fontconfig`)
-> are needed **at runtime**, on your `PATH`.
+> build the Tesseract `-sys` crates.
+>
+> **Link-time vs. runtime/test dependencies:**
+> - **Link-time C libraries (`pkg-config`)**: `poppler-glib`, `cairo`, `glib-2.0`,
+>   `tesseract`, `leptonica` (validated automatically at compile/link time).
+> - **Runtime & test CLI tools (`PATH`)**: `qpdf`, `fc-list`, and `fc-match`
+>   (from `fontconfig`), plus `mutool` as an optional test oracle.
+> - **Tesseract language packs (`tessdata`)**: `eng` (required) and `spa`
+>   (recommended for the `spa+eng` default).
+>
+> On native builds (`HOST == TARGET`), `crates/pdf-write/build.rs` and
+> `crates/pdf-ocr/build.rs` fail fast if `qpdf`, `fc-list`, `fc-match`, or
+> `eng.traineddata` are missing (and warn if `spa.traineddata` is missing).
+> Checks are skipped automatically during cross-compilation (`HOST != TARGET`),
+> or when `OPENPDFREADER_SKIP_HOST_TOOLS_CHECK` is set to `1`/`true`/`yes`/`y`
+> (case-insensitive) for two-stage packagers.
 
 ### 2. Install Rust
 
