@@ -1,0 +1,95 @@
+name: Bug report
+description: Report a problem or unexpected behavior in OpenPdfReader
+labels:
+  - "type/bug"
+  - "status/needs-triage"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Warning:** Do **not** attach confidential PDFs or include passwords in your report. If you found a security vulnerability, please follow the security policy instead of opening a public issue.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened and what was expected
+      description: Describe the bug clearly, including what you saw and what you expected to happen instead.
+      placeholder: |
+        Actual behavior:
+        Expected behavior:
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the exact steps needed to reproduce the problem.
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See error ...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: App version or commit
+      description: Version number (e.g. `0.1.0`) or git commit hash (from `git rev-parse --short HEAD`).
+      placeholder: "e.g. 0.1.0 or c5c4a54"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+      description: Name and version of your OS (and architecture, if relevant).
+      placeholder: "e.g. Fedora 42 (x86_64) or macOS 27.3 (arm64)"
+    validations:
+      required: true
+
+  - type: input
+    id: desktop
+    attributes:
+      label: Desktop environment and Wayland/X11 (Linux only)
+      description: Optional. Include your desktop environment or window manager and display server session (`echo $XDG_SESSION_TYPE`).
+      placeholder: "e.g. GNOME 48 on Wayland"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: pdf-scope
+    attributes:
+      label: Affected PDFs
+      description: Does this happen with every PDF or only some?
+      options:
+        - Every PDF
+        - Only some PDFs
+        - Not applicable / happens without a PDF open
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Terminal output and screenshots
+      description: Optional. Paste any relevant terminal logs or attach screenshots. Remember not to include passwords or confidential documents.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: engineering-principle
+    attributes:
+      label: Engineering principle
+      description: Optional. Name the software, systems, or low-level engineering principle violated or relevant to fixing this bug.
+      placeholder: |
+        Examples:
+        - Fail-fast: missing preconditions should fail immediately with a clear error instead of degrading silently.
+        - Atomic creation (POSIX): set restrictive permissions (0o600) in open(2) rather than calling chmod(2) afterwards to avoid TOCTOU races.
+        - Zero false positives in V&V: a test whose precondition is missing must fail, never pass silently.
+        - Defensive parsing: untrusted PDF bytes must fail with a typed Result::Err, never panic or hang.
+    validations:
+      required: false

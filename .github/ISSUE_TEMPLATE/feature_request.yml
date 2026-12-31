@@ -1,0 +1,48 @@
+name: Feature request
+description: Suggest a new feature or improvement for OpenPdfReader
+labels:
+  - "type/feature"
+  - "status/needs-triage"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Note:** OpenPdfReader never connects to the Internet. Features requiring network access (such as OCSP/CRL revocation checks, fetching certificates, update checks, or telemetry) are not accepted.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: Describe what you are trying to do and why the current behavior falls short.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the feature or change you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional. Describe any other approaches or workarounds you considered.
+    validations:
+      required: false
+
+  - type: textarea
+    id: engineering-principle
+    attributes:
+      label: Engineering principle
+      description: Optional. Name the software, systems, or low-level engineering principle supporting this change.
+      placeholder: |
+        Examples:
+        - Dependency inversion (HAL): isolate OS side effects behind a trait so core logic stays testable without real dialogs.
+        - Hermetic builds & tests: pin dependencies/environments so results are deterministic across machines and CI.
+        - Dev/CI parity: enforce the same quality gates and runtime flags in CI as in local development.
+        - Precise platform gating: gate platform APIs on the exact OS that provides them, not broadly on cfg(unix).
+    validations:
+      required: false
