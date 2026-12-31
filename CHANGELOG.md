@@ -6,6 +6,12 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- Isolated all OS side effects in `crates/app/src/bindings.rs` (file pickers, clipboard
+  writes, external URI/folder opening, and printing) behind a `Desktop` trait in
+  `crates/app/src/desktop.rs` (`SystemDesktop` for production, `ScriptedDesktop` for
+  tests) with zero behavioral change and no new dependencies.
+
 ### Added
 - The limits of a document are respected: printing, copying, changing, moving pages,
   commenting and filling in forms, each on its own. What isn't allowed is disabled and

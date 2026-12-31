@@ -1,3 +1,6 @@
+# IDEs
+.idea
+
 /target
 **/*.rs.bk
 *.pdb

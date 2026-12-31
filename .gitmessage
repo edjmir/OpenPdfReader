@@ -1,0 +1,32 @@
+# <type>: small description (up to 50 chars)
+#<---   50 characters max for the subject   ---->|
+
+# <body, lines wrapped at 70 chars>
+# Explain *why* this change is made, not just *what* changed.
+#<---------   70 characters max per line for the body   ------------>|
+
+# References: design docs, Closes/Fixes #<issue>, etc.
+#
+# Types:
+#   feat     A new feature
+#   fix      A bug fix
+#   docs     Documentation only changes
+#   style    Formatting, white-space, etc. (no semantic change)
+#   refactor Code change that neither fixes a bug nor adds a feature
+#   perf     Performance improvement
+#   test     Adding or updating tests
+#   build    Build system or external dependencies
+#   ci       CI configuration files and scripts
+#   chore    Other changes that don't modify src or test files
+#   revert   Reverts a previous commit
+#
+# Example:
+#   feat: add PDF bookmark export
+#
+#   Export document bookmarks to a plain-text outline so users can
+#   reference or migrate their saved positions outside the viewer.
+#
+#   References: docs/ROADMAP.md, Closes #42
+#
+# To enable this template in your local clone:
+#   git config commit.template .gitmessage
