@@ -160,7 +160,7 @@ fn free_text_content(
     let rich = match dictionary.get(b"RC").ok().and_then(|entry| document.dereference(entry).ok()) {
         Some((_, Object::String(bytes, _))) => Some(crate::forms::decode_pdf_string(bytes)),
         Some((_, Object::Stream(stream))) => stream
-            .decompressed_content()
+            .decompressed_content_with_limit(crate::content_stream::MAX_STREAM_BYTES)
             .ok()
             .or_else(|| Some(stream.content.clone()))
             .map(|bytes| crate::forms::decode_pdf_string(&bytes)),

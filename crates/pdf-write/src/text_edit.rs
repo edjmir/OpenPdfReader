@@ -33,7 +33,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId};
 use pdf_core::{TextAlignment, TextEdit};
 
 use crate::annotations::{shift_annotations, PageFrame};
-use crate::content_stream::ContentStream;
+use crate::content_stream::{ContentStream, MAX_STREAM_BYTES};
 use crate::font_facts::FontFacts;
 use crate::pages::materialize_inherited;
 use crate::font_choice::{embedded_again, FontLook};
@@ -135,7 +135,10 @@ pub fn normalize_tounicode_streams(document: &mut Document) {
         let Ok(stream) = document.get_object(id).and_then(Object::as_stream) else {
             continue;
         };
-        let Ok(plain) = stream.get_plain_content() else {
+        if matches!(stream.dict.get(b"Subtype"), Ok(Object::Name(kind)) if kind == b"Image") {
+            continue;
+        }
+        let Ok(plain) = stream.get_plain_content_with_limit(MAX_STREAM_BYTES) else {
             continue;
         };
         if !plain.windows(9).any(|window| window == b"begincmap") {
@@ -590,7 +593,10 @@ fn collect_streams<'a>(
     page_id: ObjectId,
     own: &SubstituteFonts,
 ) -> Result<Vec<EditStream<'a>>, WriteError> {
-    let content = ContentStream::decode(&document.get_page_content(page_id))?;
+    let content = document
+        .get_page_content_with_limit(page_id, MAX_STREAM_BYTES)
+        .map_err(|error| WriteError::Malformed(error.to_string()))?;
+    let content = ContentStream::decode(&content)?;
     let resources = page_resources(document, page_id);
     let font_chain: Vec<&Dictionary> = resources
         .and_then(|resources| dict_entry(document, resources, b"Font"))
@@ -664,7 +670,7 @@ fn collect_xobject_streams<'a>(
         if !walk.visited.insert(*id) {
             continue; // drawn twice on this page: one stream is enough
         }
-        let Ok(bytes) = stream.get_plain_content() else {
+        let Ok(bytes) = stream.get_plain_content_with_limit(MAX_STREAM_BYTES) else {
             continue;
         };
         let Ok(xobject_content) = ContentStream::decode(&bytes) else {

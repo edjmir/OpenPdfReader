@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Encoding, Object, Stream};
 
+use crate::content_stream::MAX_STREAM_BYTES;
 use crate::font_choice::FontLook;
 use crate::free_text::{helvetica_advance, win_ansi};
 use crate::system_font::measure;
@@ -59,7 +60,7 @@ enum Program {
 impl<'a> FontFacts<'a> {
     /// `None` when `font` is not one.
     pub(crate) fn of(document: &'a Document, font: &'a Dictionary) -> Option<Self> {
-        let encoding = font.get_font_encoding(document).ok()?;
+        let encoding = font.get_font_encoding_with_limit(document, MAX_STREAM_BYTES).ok()?;
         let base_font = name_of(font, b"BaseFont");
         let composite = name_of(font, b"Subtype").as_deref() == Some("Type0");
         let (code_length, widths, glyphs) = if composite {
@@ -223,7 +224,7 @@ fn measure_compact(data: &[u8]) -> (Option<f64>, Option<f64>) {
 fn measure_composite(document: &Document, font: &Dictionary, codes: &HashMap<char, u16>) -> (Option<f64>, Option<f64>) {
     let program = |key: &[u8]| {
         let stream = entry(document, descriptor_of(document, font)?, key)?.as_stream().ok()?;
-        stream.get_plain_content().ok()
+        stream.get_plain_content_with_limit(MAX_STREAM_BYTES).ok()
     };
     if let Some(data) = program(b"FontFile3") {
         let inside = ttf_parser::RawFace::parse(&data, 0)
@@ -424,7 +425,7 @@ fn glyphs_of(document: &Document, font: &Dictionary) -> Glyphs {
     };
     let program = |key: &[u8]| -> Option<(&Stream, Vec<u8>)> {
         let stream = entry(document, descriptor, key)?.as_stream().ok()?;
-        Some((stream, stream.get_plain_content().ok()?))
+        Some((stream, stream.get_plain_content_with_limit(MAX_STREAM_BYTES).ok()?))
     };
     if let Some((_, program)) = program(b"FontFile2") {
         return Glyphs::TrueType(program);

@@ -15,6 +15,15 @@ use lopdf::Object;
 
 use crate::WriteError;
 
+/// The most bytes a stream is decompressed to, so that a small file made to
+/// fill the memory does not.
+pub(crate) const MAX_STREAM_BYTES: usize = 256 << 20;
+
+/// The most operators, and the most pieces in all, of a content stream that is
+/// read whole. Each operator takes some 600 bytes once read: this is 2 GB.
+const MAX_OPERATORS: usize = 3_000_000;
+const MAX_TOKENS: usize = 12_000_000;
+
 /// The operator that stands for a picture. No PDF has it.
 pub(crate) const PICTURE: &str = "OpenPdfReaderPicture";
 
@@ -32,12 +41,12 @@ pub(crate) struct ContentStream {
 impl ContentStream {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, WriteError> {
         let bytes = hide_pictures(bytes);
+        let mut spans = spans(&bytes)?;
         let (content, whole) = match Content::decode_strict(&bytes) {
             Ok(content) => (content, true),
             Err(_) => (Content::decode(&bytes).map_err(|error| WriteError::Malformed(error.to_string()))?, false),
         };
         let operations = content.operations;
-        let mut spans = spans(&bytes);
         let same = spans.len() == operations.len()
             && spans.iter().zip(&operations).all(|(span, operation)| {
                 bytes[span.clone()].ends_with(operation.operator.as_bytes())
@@ -75,26 +84,61 @@ impl ContentStream {
     }
 }
 
-/// Where each operator and its operands are.
-fn spans(bytes: &[u8]) -> Vec<Range<usize>> {
+/// Where each operator and its operands are. Fails if there are too many.
+fn spans(bytes: &[u8]) -> Result<Vec<Range<usize>>, WriteError> {
     let mut spans = Vec::new();
+    let tokens = each_operator(bytes, |span, _| {
+        spans.push(span);
+        spans.len() < MAX_OPERATORS
+    });
+    if spans.len() >= MAX_OPERATORS || tokens > MAX_TOKENS {
+        return Err(WriteError::Malformed("the page has too many operators".into()));
+    }
+    Ok(spans)
+}
+
+/// The operators of a stream that say what is drawn where, without keeping the
+/// others in memory. `visit` says whether to go on.
+pub(crate) fn each_placing_operator(bytes: &[u8], mut visit: impl FnMut(&Operation) -> bool) {
+    let bytes = hide_pictures(bytes);
+    each_operator(&bytes, |span, operator| {
+        if !matches!(operator, b"q" | b"Q" | b"cm" | b"Do") {
+            return true;
+        }
+        if let Ok(operator @ ("q" | "Q")) = std::str::from_utf8(operator) {
+            return visit(&Operation::new(operator, Vec::new()));
+        }
+        match Content::decode(&bytes[span]) {
+            Ok(content) => content.operations.iter().all(&mut visit),
+            Err(_) => true,
+        }
+    });
+}
+
+/// Calls `visit` with each operator and where it is, operands included, until it
+/// returns `false` or there have been too many pieces. Returns how many.
+fn each_operator(bytes: &[u8], mut visit: impl FnMut(Range<usize>, &[u8]) -> bool) -> usize {
+    let mut tokens = 0;
     let mut start = None;
     // Inside an array, a dictionary or a string written in hexadecimal.
     let mut depth = 0;
     let mut at = 0;
-    while at < bytes.len() {
+    while at < bytes.len() && tokens <= MAX_TOKENS {
         let end = token_end(bytes, at);
         let token = &bytes[at..end];
         if !(is_space(token[0]) || token[0] == b'%') {
+            tokens += 1;
             let start_here = *start.get_or_insert(at);
             match token[0] {
                 b'[' | b'<' => depth += 1,
-                b']' | b'>' => depth -= 1,
+                b']' | b'>' => depth = (depth - 1).max(0),
                 first if depth == 0
                     && (first.is_ascii_alphabetic() || matches!(first, b'\'' | b'"'))
                     && !matches!(token, b"true" | b"false" | b"null") =>
                 {
-                    spans.push(start_here..end);
+                    if !visit(start_here..end, token) {
+                        break;
+                    }
                     start = None;
                 }
                 _ => {}
@@ -102,7 +146,7 @@ fn spans(bytes: &[u8]) -> Vec<Range<usize>> {
         }
         at = end;
     }
-    spans
+    tokens
 }
 
 fn is_space(byte: u8) -> bool {
@@ -117,9 +161,14 @@ fn is_delimiter(byte: u8) -> bool {
 fn hide_pictures(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
+    // Without an end for one picture there is none for those after it: looking
+    // for it again from each `BI` could take for ever.
+    let mut unfinished = false;
     while at < bytes.len() {
         let end = token_end(bytes, at);
-        let picture = (&bytes[at..end] == b"BI").then(|| picture_end(bytes, end)).flatten();
+        let starts = !unfinished && &bytes[at..end] == b"BI";
+        let picture = starts.then(|| picture_end(bytes, end)).flatten();
+        unfinished |= starts && picture.is_none();
         match picture {
             Some(end) => {
                 out.push(b'<');
@@ -215,6 +264,32 @@ mod tests {
             assert!(written.windows(part.len()).any(|window| window == part), "{}", String::from_utf8_lossy(part));
         }
         assert_eq!(ContentStream::decode(&written).unwrap().operations.len(), 9);
+    }
+
+    #[test]
+    fn a_stream_made_to_fill_the_memory_is_refused() {
+        for (piece, times) in [(&b"q "[..], MAX_OPERATORS), (b"1 ", MAX_TOKENS + 1)] {
+            assert!(ContentStream::decode(&piece.repeat(times)).is_err());
+        }
+    }
+
+    #[test]
+    fn what_is_drawn_where_is_found_without_the_rest() {
+        let stream = b"] q (Do) Tj 2 0 0 2 1 1 cm BI /W 1 ID Do q\x00 EI 1 0 m /Im Do Q";
+        let mut found = Vec::new();
+        each_placing_operator(stream, |operation| {
+            found.push((operation.operator.clone(), operation.operands.len()));
+            true
+        });
+        let expected = [("q", 0), ("cm", 6), ("Do", 1), ("Q", 0)];
+        assert_eq!(found, expected.map(|(name, operands)| (name.to_owned(), operands)));
+    }
+
+    #[test]
+    fn pictures_that_never_end_take_no_time() {
+        // Looking for the end from each of them took hours.
+        let stream = b"BI ID ".repeat(200_000);
+        assert_eq!(hide_pictures(&stream), stream);
     }
 
     #[test]
