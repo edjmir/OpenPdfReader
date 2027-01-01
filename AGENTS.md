@@ -2,7 +2,7 @@
 
 OpenPdfReader is a native, offline desktop PDF reader and editor in Rust (`2021`, MSRV `1.85`) + Slint `1.17` (**GPL-3.0-only**). Poppler reads/renders, `lopdf` + `qpdf` CLI write/encrypt, and Tesseract (`leptess`) runs OCR.
 
-For full design notes, architectural history, and roadmap, read `CLAUDE.md` (later snapshots supersede earlier ones; trust current source code first). For UI/accessibility design decisions, see `docs/redesign/REDISENO_UI.md` (§12 `D1`–`D8` take precedence).
+For the design decisions in force, their reasons, traps and known limits, read `CLAUDE.md` (by topic; trust current source code first). What is planned is in `ROADMAP.md`. For UI/accessibility design decisions, see `docs/redesign/REDISENO_UI.md` (§12 `D1`–`D8` take precedence).
 
 ## Commands
 
@@ -50,6 +50,6 @@ cargo test --workspace -- --test-threads=1             # single-threaded avoids 
 
 ## Documentation, Corpus & Git Workflow
 
-- **Keep documentation in sync on every change:** Update `CLAUDE.md` (roadmap, current phase, design decisions), `AGENTS.md` (whenever commands, workspace boundaries, or mandatory rules change), `CHANGELOG.md`, and `README.md` / `docs/` as applicable before finishing a task.
+- **Keep documentation in sync on every change:** Update `CLAUDE.md` (design decisions: rewrite the lines of the topic, never append dated entries), `ROADMAP.md` (take out what is done), `AGENTS.md` (whenever commands, workspace boundaries, or mandatory rules change), `CHANGELOG.md`, and `README.md` / `docs/` as applicable before finishing a task.
 - **Corpus licensing:** Commit only synthetic/redistributable PDFs (`tests/corpus/generate*.py`); put unredistributable real-world PDFs in git-ignored `tests/corpus/local-*.pdf`. Keep `*.pdf binary` in `.gitattributes`.
 - **Branches & completion gate:** Work on one short-lived branch at a time (do not implement deferred/out-of-scope features unless asked). Before considering work done or merging to `main`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -- --test-threads=1`, and `cargo build --release` must all pass cleanly. Delete merged branches with `git branch -d` (never force-push).
