@@ -38,22 +38,29 @@ type and place.
 - **Poppler and not PDFium**: PDFium has no official binaries. Poppler is hard to build on
   Windows; that is reconsidered only with evidence from CI.
 
-### System dependencies (Fedora, the main platform)
-```bash
-sudo dnf install gcc gcc-c++ make pkg-config \
-    poppler-devel poppler-cpp-devel poppler-glib-devel \
-    glib2-devel cairo-devel cairo-gobject-devel \
-    fontconfig-devel libxkbcommon-devel wayland-devel libxcb-devel \
-    qpdf \
-    tesseract tesseract-devel leptonica-devel tesseract-langpack-spa \
-    clang
-```
-- poppler-glib ≥ 23.8 (Ubuntu 22.04 is too old), with a crypto backend for signatures.
-- `qpdf`, `fc-list` and `fc-match` are needed on PATH when the program runs.
-- bindgen needs the whole `clang` package. `.cargo/config.toml` has a workaround for machines
-  without it, with a versioned path.
-- Other distributions and Flatpak: `docs/PACKAGING.md`. Only Linux is tested; macOS and Windows
-  are not claimed until CI builds them.
+### System dependencies
+The program must work on Linux, macOS and Windows. **Never take the system for granted**: what only
+exists on one goes behind `#[cfg(…)]`, with an answer for the others that builds and fails clearly.
+
+What is needed, whatever the system:
+- *To build*: Rust, a C and C++ compiler, `pkg-config`, the whole `clang` (for bindgen), and the
+  development files of poppler-glib (≥ 23.8, with a crypto backend for signatures), cairo, GLib,
+  fontconfig, Tesseract and Leptonica. On Linux, also those of Wayland, xcb and xkbcommon.
+- *To run*: `qpdf`, `fc-list` and `fc-match` (fontconfig) on PATH, and the Tesseract languages. Many
+  tests need `qpdf`, `eng` and `spa`.
+
+The commands to install it belong in the README, not here (so far it has those of Linux). State of
+each system:
+
+| System | State |
+|--------|-------|
+| Linux | Developed and tested |
+| macOS | Being worked on: it builds, and some tests still fail |
+| Windows | To be looked at later. Poppler and Tesseract need MSYS2 or vcpkg |
+
+None is announced as supported until its tests pass there. Packages and Flatpak: `docs/PACKAGING.md`.
+`.cargo/config.toml` has a path that is only for Fedora without the whole `clang`; it is harmless
+elsewhere.
 
 ## Project structure
 
@@ -120,7 +127,8 @@ is already in the lock.
   `tests/corpus/local-*.pdf` (git-ignored), and tests must do without them.
 - Code that parses or writes PDF bytes must be fuzzed. Neither the fuzz targets nor the reference
   images (`tests/golden/`) exist yet: do not say that they do.
-- CI is Forgejo Actions, Linux only. It does not run until a runner is registered (`docs/CI.md`).
+- CI is Forgejo Actions, with Linux only so far. It does not run until a runner is registered
+  (`docs/CI.md`): meanwhile, say on which system the checks were run.
 - `interface.rs` checks the rules of the `.slint` files; `accessibility_tests.rs`, names, states
   and focus. New controls are covered by themselves; **new dialogs must be added**.
 - *Checking on screen*: use `SLINT_BACKEND=winit-software`, or snapshots of a hidden window are
@@ -183,7 +191,8 @@ is already in the lock.
 
 ## Protected and restricted documents
 - lopdf can't read encrypted files: qpdf decrypts them to memory. **Never write a decrypted copy to
-  a folder**: `Scratch` is a file in memory (on Linux).
+  the disk yourself**: use `Scratch`, a file in memory on Linux and, elsewhere, one in a folder that
+  only the user can read.
 - **Saving keeps the protection** (`save_keeping_protection`, qpdf's `--copy-encryption`), compared
   before and after. If it can't be kept (`ProtectionNotKept`), the user chooses. A weak one (RC4,
   revision 5) stays as it is, and is said.
@@ -260,7 +269,8 @@ is already in the lock.
 - An in-document link whose destination was never written says so, instead of doing nothing.
 
 ## Printing
-- The dialog is the system's (XDG portal). Without a portal nothing is printed: never send to a
+- The dialog is the system's, through the XDG portal: on macOS and Windows there is no printing yet.
+  Without a portal nothing is printed: never send to a
   printer without asking. Annotations are flattened first (`flatten_for_printing`), because some
   filters lose them.
 - Page ranges are left to the portal; "current page" and "selection" are done by us.

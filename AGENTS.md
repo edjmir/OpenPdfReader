@@ -6,7 +6,7 @@ For the design decisions in force, their reasons, traps and known limits, read `
 
 ## Commands
 
-Linux is the primary dev/CI platform (requires `poppler-glib >= 23.8`, Cairo, GLib, Fontconfig, Tesseract + `eng`/`spa`, `clang`, and runtime CLIs `qpdf`, `fc-list`, `fc-match`; see `README.md` for distro install commands and `.cargo/config.toml` for the Fedora `bindgen` fallback).
+The program must work on Linux, macOS and Windows; only Linux is fully tested so far, so put system-specific code behind `#[cfg(...)]` with an answer for the others (requires `poppler-glib >= 23.8`, Cairo, GLib, Fontconfig, Tesseract + `eng`/`spa`, `clang`, and runtime CLIs `qpdf`, `fc-list`, `fc-match`; see `README.md` for distro install commands and `.cargo/config.toml` for the Fedora `bindgen` fallback).
 
 ```bash
 cargo build --workspace
