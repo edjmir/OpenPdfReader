@@ -15,8 +15,9 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use lopdf::Document;
+use lopdf::{Document, LoadOptions};
 
+use crate::content_stream::MAX_STREAM_BYTES;
 use crate::scratch::{Replacement, Scratch};
 use crate::{edited, written, Edits, WriteError};
 
@@ -299,7 +300,13 @@ pub(crate) fn load(source: &Path, password: Option<&str>) -> Result<Document, Wr
 }
 
 pub(crate) fn load_bytes(source: &Path, bytes: &[u8], password: Option<&str>) -> Result<Document, WriteError> {
-    let parse = |bytes: &[u8]| Document::load_mem(bytes).map_err(|error| WriteError::Load(error.to_string()));
+    let options = || LoadOptions::with_max_decompressed_size(MAX_STREAM_BYTES);
+    let parse = |bytes: &[u8]| {
+        if has_impossible_index(bytes) {
+            return Err(WriteError::Load("the index of the file is damaged".into()));
+        }
+        Document::load_mem_with_options(bytes, options()).map_err(|error| WriteError::Load(error.to_string()))
+    };
     if !mentions(bytes, b"/Encrypt").map_err(not_read)? {
         return parse(bytes);
     }
@@ -318,6 +325,36 @@ pub(crate) fn load_bytes(source: &Path, bytes: &[u8], password: Option<&str>) ->
         Err(WriteError::NoQpdf) if password.is_none() => parse(bytes),
         Err(error) => Err(error),
     }
+}
+
+/// Whether an index of the file (a cross-reference stream) says that its numbers
+/// have more than the eight bytes they can have. lopdf would ask for that much
+/// memory, and the program would end there.
+fn has_impossible_index(bytes: &[u8]) -> bool {
+    let find = |from: &[u8], word: &[u8]| from.windows(word.len()).position(|window| window == word);
+    let mut from = 0;
+    while let Some(at) = find(&bytes[from..], b"/XRef").map(|at| from + at) {
+        // The dictionary it is in.
+        let start = from + bytes[from..at].windows(3).rposition(|window| window == b"obj").unwrap_or(0);
+        let end = find(&bytes[at..], b"stream").map_or(bytes.len(), |end| at + end);
+        let dictionary = &bytes[start..end];
+        from = end;
+        let Some(widths) = dictionary
+            .windows(2)
+            .enumerate()
+            .filter(|(_, window)| window == b"/W")
+            .map(|(at, _)| dictionary[at + 2..].trim_ascii_start())
+            .find_map(|rest| rest.strip_prefix(b"["))
+        else {
+            continue;
+        };
+        let end = widths.iter().position(|&byte| byte == b']').unwrap_or(widths.len());
+        let mut numbers = widths[..end].split(u8::is_ascii_whitespace).filter(|number| !number.is_empty());
+        if numbers.any(|number| !matches!(number, [b'0'..=b'8'])) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The qpdf arguments (one per line, for `@-`) to encrypt `input` into
@@ -485,6 +522,20 @@ mod tests {
             assert!(mentions(bytes.as_slice(), b"/Encrypt").unwrap(), "{before}");
             assert!(!mentions(&bytes[..before + 8], b"/Encrypt").unwrap(), "{before}");
         }
+    }
+
+    #[test]
+    fn an_index_that_asks_for_all_the_memory_is_refused() {
+        let index = |widths: &str| format!("9 0 obj <</Type /XRef /Size 3 /W {widths} /Root 1 0 R>> stream");
+        for fine in ["[1 2 1]", "[ 1 8 0 ]"] {
+            assert!(!has_impossible_index(index(fine).as_bytes()), "{fine}");
+        }
+        for bad in ["[1 4294967295 1]", "[1 2 9]", "[1 -1 1]", "[1 2"] {
+            let file = format!("{} {}", index("[1 2 1]"), index(bad));
+            assert!(has_impossible_index(file.as_bytes()), "{bad}");
+        }
+        // The widths of a font are written with the same name.
+        assert!(!has_impossible_index(b"5 0 obj <</Type/Font/W [1 [500 600]]>> endobj"));
     }
 
     #[test]

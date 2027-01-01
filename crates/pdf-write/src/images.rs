@@ -30,10 +30,18 @@ use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use pdf_core::{ImageEdit, ImageId, PageRect, PdfImage};
 
 use crate::annotations::page_box_top_left;
+use crate::content_stream::{each_placing_operator, MAX_STREAM_BYTES};
 use crate::{Change, WriteError};
 
 /// How deep `Do` chains are followed (page → Form XObject → nested …).
 const MAX_XOBJECT_DEPTH: usize = 4;
+
+/// The most images and forms looked at in a page: a small file can draw each of
+/// its forms many times from within another.
+const MAX_DRAWN: usize = 100_000;
+
+/// As many `q` as may be open at once. No real page comes near.
+const MAX_SAVED_STATES: usize = 100_000;
 
 /// A 2×3 PDF transformation matrix `[a b c d e f]`.
 type Matrix = [f64; 6];
@@ -150,31 +158,35 @@ fn walk_page(
     out: &mut Vec<(ObjectId, Matrix)>,
     visited: &mut HashSet<ObjectId>,
 ) {
-    let Ok(content) = lopdf::content::Content::decode(&document.get_page_content(page_id)) else {
+    let Ok(content) = document.get_page_content_with_limit(page_id, MAX_STREAM_BYTES) else {
         return;
     };
     let resources = page_resources(document, page_id);
-    walk_content(document, &content, resources, IDENTITY, out, visited, 0);
+    let mut drawn = 0;
+    walk_content(document, &content, resources, IDENTITY, out, visited, 0, &mut drawn);
 }
 
-/// Runs the graphics-state machine over one content stream.
+/// Runs the graphics-state machine over one content stream. `drawn` counts what
+/// the page draws so far, forms inside forms included.
+#[allow(clippy::too_many_arguments)]
 fn walk_content(
     document: &Document,
-    content: &lopdf::content::Content,
+    content: &[u8],
     resources: Option<&Dictionary>,
     initial: Matrix,
     out: &mut Vec<(ObjectId, Matrix)>,
     visited: &mut HashSet<ObjectId>,
     depth: usize,
+    drawn: &mut usize,
 ) {
     if depth >= MAX_XOBJECT_DEPTH {
         return;
     }
     let mut ctm = initial;
     let mut stack: Vec<Matrix> = Vec::new();
-    for operation in &content.operations {
+    each_placing_operator(content, |operation| {
         match operation.operator.as_str() {
-            "q" => stack.push(ctm),
+            "q" if stack.len() < MAX_SAVED_STATES => stack.push(ctm),
             "Q" => {
                 if let Some(saved) = stack.pop() {
                     ctm = saved;
@@ -186,19 +198,23 @@ fn walk_content(
                 }
             }
             "Do" => {
+                *drawn += 1;
+                if *drawn > MAX_DRAWN {
+                    return false;
+                }
                 let Some(Object::Name(name)) = operation.operands.first() else {
-                    continue;
+                    return true;
                 };
                 let Some(xobjects) =
                     resources.and_then(|resources| dict_entry(document, resources, b"XObject"))
                 else {
-                    continue;
+                    return true;
                 };
                 let Ok(Object::Reference(id)) = xobjects.get(name) else {
-                    continue;
+                    return true;
                 };
                 let Ok(stream) = document.get_object(*id).and_then(Object::as_stream) else {
-                    continue;
+                    return true;
                 };
                 match stream.dict.get(b"Subtype") {
                     Ok(Object::Name(kind)) if kind == b"Image" => out.push((*id, ctm)),
@@ -206,7 +222,7 @@ fn walk_content(
                         // A form draws in its own space: its /Matrix, then
                         // the CTM in force at the `Do`.
                         if !visited.insert(*id) {
-                            continue; // already expanded (cycle guard)
+                            return true; // already expanded (cycle guard)
                         }
                         let form_matrix = stream
                             .dict
@@ -220,18 +236,17 @@ fn walk_content(
                             .ok()
                             .and_then(|object| deref_dict(document, object))
                             .or(resources);
-                        if let Ok(bytes) = stream.get_plain_content() {
-                            if let Ok(inner_content) = lopdf::content::Content::decode(&bytes) {
-                                walk_content(
-                                    document,
-                                    &inner_content,
-                                    inner,
-                                    multiply(form_matrix, ctm),
-                                    out,
-                                    visited,
-                                    depth + 1,
-                                );
-                            }
+                        if let Ok(inner_content) = stream.get_plain_content_with_limit(MAX_STREAM_BYTES) {
+                            walk_content(
+                                document,
+                                &inner_content,
+                                inner,
+                                multiply(form_matrix, ctm),
+                                out,
+                                visited,
+                                depth + 1,
+                                drawn,
+                            );
                         }
                         visited.remove(id);
                     }
@@ -240,7 +255,8 @@ fn walk_content(
             }
             _ => {}
         }
-    }
+        true
+    });
 }
 
 /// The six numeric operands of a `cm`.
