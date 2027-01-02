@@ -75,6 +75,8 @@ elsewhere.
 | `assets/icons/lucide` | Interface icons (ISC, licence beside them) |
 | `tests/corpus` | Test PDFs and the scripts that make them |
 | `tests/support` | What the tests of several crates share, included with `#[path]` |
+| `tests/golden` | Reference images of pages, and the versions they were made with |
+| `tests/fonts` | The only fonts those pages see. They are not for the program |
 | `fuzz` | Fuzz targets |
 | `docs/redesign/REDISENO_UI.md` | Specification of the interface (Spanish). Its section 12 has the user's decisions, and wins over the rest |
 
@@ -130,8 +132,11 @@ is already in the lock.
 - Code that parses or writes PDF bytes must be fuzzed: `fuzz/` (out of the workspace, nightly), one
   hour for each target before a version. `robustness.rs` opens the damaged files of
   `tests/corpus/broken/` and others changed at random in every test run. See `docs/FUZZING.md`.
-  Reading with Poppler has no fuzz target yet. The reference images (`tests/golden/`) don't exist
-  yet: do not say that they do.
+  Reading with Poppler has no fuzz target yet.
+- **Reference images** (`docs/REFERENCE_IMAGES.md`): `pdf-render/tests/golden.rs` compares pages with
+  `tests/golden/`, made with one official version of Poppler, cairo and FreeType (Fedora's, until the
+  Flatpak exists). Never raise the tolerance to get past a difference, and never write images from a
+  test: only the `update_golden` example does, and a person looks at them.
 - CI is Forgejo Actions, with Linux only so far. It does not run until a runner is registered
   (`docs/CI.md`): meanwhile, say on which system the checks were run.
 - `interface.rs` checks the rules of the `.slint` files; `accessibility_tests.rs`, names, states
