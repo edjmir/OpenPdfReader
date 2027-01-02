@@ -32,11 +32,29 @@ The test fails on every computer, and the message says which case it is:
 It also says where three images were left for each page: `expected.png`, `obtained.png` and
 `difference.png`, which has in red the pixels that are others.
 
-## Tolerance
-A pixel is another one when a colour changes more than 8 of 255, and a page fails with more than 6 of
-them. The same versions always gave identical images, so this only leaves room for rounding. A letter
-moved half a pixel changes 56 pixels, and a test checks that it is noticed. **Don't raise it to get
-past a difference**: that hides faults.
+## No tolerance
+Every pixel must be the same. An accent or the dot of a letter is as little as 4 pixels, so allowing a
+few would let it go missing; and a slightly lighter highlight changes its colours by very little.
+
+It can be exact because it was measured: the same page is always drawn identical, and also with
+another cairo and FreeType (above). Another processor was not tried. If a version draws something
+else, the message says so: **don't add a tolerance to get past it**.
+
+The tests check that these are noticed: each mark of 6 pixels or less going missing, a letter without
+its accent, a letter moved half a pixel, a thin line that is gone, a whole page 5 of 255 darker, and a
+highlight 4 of 255 lighter.
+
+## What the images show
+They are drawn with the same call as the pages of the window (`render_into`), at 100 %, and a test of
+the program checks that the thread that draws for the window gives the same pixels. What is only on
+screen is not covered: changes not saved yet, which the interface draws over the page, and other zooms.
+
+Two of them may look odd:
+- `image_shared.png` is the second page of `images.pdf`, which has **only a black square**: one black
+  pixel, enlarged. It is the picture that both pages share; the photo of four colours is only on the
+  first one (`image_wide.png`). Nothing is missing.
+- `scan.png` is a picture of 2x2 pixels that fills the page. It is compared twice: as it is, and with
+  the invisible layer of recognized text.
 
 ## Writing images
 The tests never write them. It is a command of its own:

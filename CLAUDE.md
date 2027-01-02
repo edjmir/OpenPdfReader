@@ -135,7 +135,7 @@ is already in the lock.
   Reading with Poppler has no fuzz target yet.
 - **Reference images** (`docs/REFERENCE_IMAGES.md`): `pdf-render/tests/golden.rs` compares pages with
   `tests/golden/`, made with one official version of Poppler, cairo and FreeType (Fedora's, until the
-  Flatpak exists). Never raise the tolerance to get past a difference, and never write images from a
+  Flatpak exists). Every pixel must be the same: never add a tolerance, and never write images from a
   test: only the `update_golden` example does, and a person looks at them.
 - CI is Forgejo Actions, with Linux only so far. It does not run until a runner is registered
   (`docs/CI.md`): meanwhile, say on which system the checks were run.
