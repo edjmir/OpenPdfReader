@@ -11,18 +11,14 @@ use std::sync::Arc;
 
 use image::RgbImage;
 use pdf_core::{
-    FontStyle, FormFill, FormValue, FreeText, Markup, MarkupKind, OcrWord, PageRect, PageText, PdfDocument, Rgb,
-    Rotation, Stamp, StampPicture, TextLook, TextRun,
+    FontStyle, FormFill, FormValue, FreeText, Markup, MarkupKind, OcrWord, PageRect, PageText, Rgb, Rotation,
+    Stamp, StampPicture, TextLook, TextRun,
 };
 use pdf_render::PopplerDocument;
 use pdf_write::Edits;
 
 /// 100 % on screen.
 const SCALE: f64 = 96.0 / 72.0;
-/// A pixel is another one if any of its colours changes more than this (of 255).
-const COLOR_TOLERANCE: u8 = 8;
-/// How many pixels may be others. A letter moved half a pixel changes 56.
-const PIXEL_TOLERANCE: usize = 6;
 /// Says that this process already sees only the fonts of the tests.
 const OWN_FONTS: &str = "OPENPDFREADER_OWN_FONTS";
 
@@ -169,23 +165,32 @@ impl Case {
     pub fn draw(&self) -> RgbImage {
         match &self.edits {
             None => drawn(&self.file, self.page, self.view),
-            Some(edits) => {
-                let written = pdf_write::scratch_with_edits(&self.file, edits).expect("the changes can be written");
-                drawn(written.path(), self.page, self.view)
-            }
+            Some(edits) => drawn_with(&self.file, edits),
         }
     }
+}
+
+/// The first page of `file` with `edits`.
+pub fn drawn_with(file: &Path, edits: &Edits) -> RgbImage {
+    let written = pdf_write::scratch_with_edits(file, edits).expect("the changes can be written");
+    drawn(written.path(), 0, Rotation::R0)
 }
 
 /// A page as it is on screen at 100 %.
 pub fn drawn(file: &Path, page: usize, view: Rotation) -> RgbImage {
     let document = PopplerDocument::open(file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
-    let drawn = document.render_page(page, SCALE, view).expect("the page can be drawn");
-    let pixels = drawn.pixels.chunks_exact(4).flat_map(|pixel| {
+    // The call that `render_worker.rs` makes for the pages of the window.
+    let mut size = (0, 0);
+    let allocate = |width: u32, height: u32| {
+        size = (width, height);
+        Some(vec![0; width as usize * height as usize * 4])
+    };
+    let drawn = document.render_into(page, None, SCALE, view, allocate).expect("the page can be drawn");
+    let pixels = drawn.chunks_exact(4).flat_map(|pixel| {
         assert_eq!(pixel[3], 255, "the page lets what is behind show through");
         [pixel[0], pixel[1], pixel[2]]
     });
-    RgbImage::from_raw(drawn.width, drawn.height, pixels.collect()).expect("the picture is complete")
+    RgbImage::from_raw(size.0, size.1, pixels.collect()).expect("the picture is complete")
 }
 
 /// Every page that is compared.
@@ -205,7 +210,7 @@ pub fn cases() -> Vec<Case> {
         Case::new("turned_page", "golden/turned.pdf"),
         Case { view: Rotation::R90, ..Case::new("turned_view", "text.pdf") },
         Case::new("drawing", "golden/drawing.pdf"),
-        Case::new("marks", "text.pdf").edited(marks()),
+        Case::new("marks", "text.pdf").edited(marks(HIGHLIGHT)),
         Case::new("text_boxes", "text.pdf").edited(text_boxes()),
         Case::new("stamps", "text.pdf").edited(stamps()),
         Case::new("form", "golden/form.pdf"),
@@ -221,11 +226,14 @@ fn area(x: f64, y: f64, width: f64, height: f64) -> PageRect {
     PageRect { x, y, width, height }
 }
 
-fn marks() -> Edits {
+/// The colour of the highlight of `marks.png`.
+pub const HIGHLIGHT: Rgb = Rgb::new(0xff, 0xe6, 0x00);
+
+pub fn marks(highlight: Rgb) -> Edits {
     let mark = |kind, rect, color| Markup { page: 0, rects: vec![rect], kind, color };
     Edits {
         markups: vec![
-            mark(MarkupKind::Highlight, area(20.0, 28.0, 60.0, 15.0), Rgb::new(0xff, 0xe6, 0x00)),
+            mark(MarkupKind::Highlight, area(20.0, 28.0, 60.0, 15.0), highlight),
             mark(MarkupKind::Underline, area(20.0, 48.0, 27.0, 13.0), Rgb::new(0xe5, 0x39, 0x35)),
             mark(MarkupKind::StrikeOut, area(50.0, 51.0, 29.0, 12.0), Rgb::new(0x1e, 0x88, 0xe5)),
         ],
@@ -284,12 +292,13 @@ fn stamps() -> Edits {
 /// How a page differs from its reference image.
 pub struct Difference {
     pub said: String,
-    /// The reference, faint, with the pixels that are others in red and those
-    /// within the tolerance in yellow. Not if their sizes differ.
+    /// The reference, faint, with the pixels that are others in red. Not if
+    /// their sizes differ.
     pub picture: Option<RgbImage>,
 }
 
-/// `None` if they look the same.
+/// `None` if every pixel is the same. There is no tolerance: an accent or the dot
+/// of a letter is only 4 pixels, and the same page is always drawn identical.
 pub fn difference(expected: &RgbImage, obtained: &RgbImage) -> Option<Difference> {
     if expected.dimensions() != obtained.dimensions() {
         let ((a, b), (c, d)) = (expected.dimensions(), obtained.dimensions());
@@ -300,14 +309,13 @@ pub fn difference(expected: &RgbImage, obtained: &RgbImage) -> Option<Difference
     for (pixel, new) in picture.pixels_mut().zip(obtained.pixels()) {
         let change = pixel.0.iter().zip(new.0).map(|(old, new)| old.abs_diff(new)).max().unwrap_or(0);
         strongest = strongest.max(change);
-        others += usize::from(change > COLOR_TOLERANCE);
+        others += usize::from(change > 0);
         pixel.0 = match change {
             0 => pixel.0.map(|color| 191 + color / 4),
-            1..=COLOR_TOLERANCE => [255, 200, 0],
             _ => [255, 0, 0],
         };
     }
-    (others > PIXEL_TOLERANCE).then(|| Difference {
+    (others > 0).then(|| Difference {
         said: format!("{others} pixels are others; the strongest change is {strongest} of 255"),
         picture: Some(picture),
     })
