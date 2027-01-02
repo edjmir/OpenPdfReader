@@ -16,3 +16,7 @@ cairo-rs = { version = "0.22", features = ["pdf"] }  # poppler renders into cair
 glib = "0.22"        # path→URI conversion + GLib error handling (version matches poppler-rs)
 unicode-normalization = "0.1.25"  # strips accents from a search query (Poppler only ignores diacritics for ASCII queries); already in the lock
 gio = "0.22"         # gio::Cancellable::NONE for poppler's signature validation (matches glib)
+
+[dev-dependencies]
+pdf-write = { path = "../pdf-write" }  # the reference images cover what we write: marks, text boxes, stamps, forms
+image = { workspace = true }           # the reference images are PNG
