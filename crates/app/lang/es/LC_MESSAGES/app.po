@@ -16,6 +16,12 @@ msgstr[0] "{n} página eliminada"
 msgstr[1] "{n} páginas eliminadas"
 
 #: ui/app.slint
+msgid "{n} page deleted. The files attached to the document stay in it."
+msgid_plural "{n} pages deleted. The files attached to the document stay in it."
+msgstr[0] "{n} página eliminada. Los archivos adjuntos al documento siguen en él."
+msgstr[1] "{n} páginas eliminadas. Los archivos adjuntos al documento siguen en él."
+
+#: ui/app.slint
 msgid "Page order and pages restored"
 msgstr "Se recuperaron el orden y las páginas"
 
@@ -2139,6 +2145,14 @@ msgid "Saved to {}"
 msgstr "Se guardó en {}"
 
 #: ui/texts.slint
+msgid "Saved to {}. The files attached to the document are still in it."
+msgstr "Se guardó en {}. Los archivos adjuntos al documento siguen en él."
+
+#: ui/texts.slint
+msgid "Protected copy saved to {}. The files attached to the document are still in it."
+msgstr "Se guardó una copia protegida en {}. Los archivos adjuntos al documento siguen en él."
+
+#: ui/texts.slint
 msgid "Protected copy saved to {}"
 msgstr "La copia protegida se guardó en {}"
 
@@ -2655,8 +2669,8 @@ msgstr "La protección de este archivo no puede quedar como está"
 msgid "The new file will not be protected"
 msgstr "El archivo nuevo no estará protegido"
 
-msgid "The signatures will not be valid in the new file"
-msgstr "Las firmas no serán válidas en el archivo nuevo"
+msgid "The new file will not have the signatures"
+msgstr "El archivo nuevo no tendrá las firmas"
 
 msgid "This document has a password or limits what can be done with it. What you extract will have neither: anyone with the new file will be able to open it."
 msgstr "Este documento tiene contraseña o limita lo que se puede hacer con él. Lo que extraigas no tendrá ni una cosa ni la otra: cualquiera que tenga el archivo nuevo podrá abrirlo."
@@ -2673,11 +2687,11 @@ msgstr "Se pueden conservar sus contraseñas y sus límites, pero no su cifrado 
 msgid "Its passwords and limits can't be kept. You can save it without them, and then anyone with the file will be able to open it. If you cancel, your changes stay here."
 msgstr "No se pueden conservar sus contraseñas ni sus límites. Puedes guardarlo sin ellos, y entonces cualquiera que tenga el archivo podrá abrirlo. Si cancelas, tus cambios siguen aquí."
 
-msgid "One of the documents has digital signatures, and they only hold for the original file: they will not be valid in the merged one. The original stays as it is."
-msgstr "Uno de los documentos tiene firmas digitales, que solo valen para el archivo original: no serán válidas en el combinado. El original queda como está."
+msgid "One of the documents has digital signatures, and they only hold for the original file: the merged one will not have them. The original stays as it is."
+msgstr "Uno de los documentos tiene firmas digitales, que solo valen para el archivo original: el combinado no las tendrá. El original queda como está."
 
-msgid "Its digital signatures only hold for the original file: they will not be valid in the new one. The original stays as it is."
-msgstr "Sus firmas digitales solo valen para el archivo original: no serán válidas en el nuevo. El original queda como está."
+msgid "Its digital signatures only hold for the original file: the new one will not have them. The original stays as it is."
+msgstr "Sus firmas digitales solo valen para el archivo original: el nuevo no las tendrá. El original queda como está."
 
 msgid "Save without password"
 msgstr "Guardar sin contraseña"

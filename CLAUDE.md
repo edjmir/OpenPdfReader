@@ -272,6 +272,13 @@ is already in the lock.
   that draw nothing. Write content streams as **bytes**: through a `String` they get spoiled.
 - *Pages*: `page_order` is the list of pages to keep, in order, and does reordering, deleting and
   extracting. Inherited attributes are written on each page before it is moved.
+- *What goes with a page* (`leave_out`): all that is only of it, wherever it is written (bookmarks,
+  fields, links, names, tags, layers…). `Edits::purpose` says the rest: `Document` (deleting) keeps
+  what is of the document, and the window says so if it has attachments; `NewFile` (extracting) never
+  has attachments, scripts, metadata or signatures; `Paper` is the same but signatures are still seen.
+  Merging takes the signatures out. Every save ends by dropping the objects that nobody uses.
+  Anything new that the writer adds to the catalog has to be thought of there, and its tests have a
+  text in each place: add one.
 
 ## Links
 - Only `http`, `https` and `mailto` are opened (`openable_uri`): a document must not choose what

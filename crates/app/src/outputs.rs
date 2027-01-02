@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use pdf_core::{Allowed, PdfDocument, RenderedPage, Rotation};
 use pdf_render::PopplerDocument;
-use pdf_write::{Edits, Encryption, Keep, Scratch};
+use pdf_write::{Edits, Encryption, Keep, Purpose, Scratch};
 
 use crate::app::{allowed_in, AppState};
 use crate::error::AppError;
@@ -51,6 +51,7 @@ impl Output {
             form_values: state.pending_form_values(),
             text_edits: state.pending_text_edits(),
             image_edits: state.image_edits().to_vec(),
+            purpose: Purpose::Document,
         };
         Some(Self {
             source: document.path().to_path_buf(),
@@ -62,8 +63,9 @@ impl Output {
         })
     }
 
-    /// Only these pages (as numbered in the file), in this order. What was
-    /// changed on the others is left out with them.
+    /// Only these pages (as numbered in the file), in this order, for a file of
+    /// their own. What was changed on the others is left out with them, and what
+    /// is of the document and not of its pages too.
     pub fn only(mut self, pages: Vec<usize>) -> Self {
         let edits = &mut self.edits;
         edits.markups.retain(|markup| pages.contains(&markup.page));
@@ -73,6 +75,7 @@ impl Output {
         edits.ocr_text.retain(|layer| pages.contains(&layer.page));
         edits.text_edits.retain(|edit| pages.contains(&edit.page));
         edits.page_order = pages;
+        edits.purpose = Purpose::NewFile;
         self
     }
 
@@ -112,9 +115,10 @@ impl Output {
         Ok(pdf_write::save_with_edits(&self.source, target, &self.edits)?)
     }
 
-    /// The same in a copy that is not to stay.
+    /// The same in a copy that is only to be drawn or printed.
     pub fn scratch(&self) -> Result<Scratch, AppError> {
-        Ok(pdf_write::scratch_with_edits(&self.source, &self.edits)?)
+        let edits = Edits { purpose: Purpose::Paper, ..self.edits.clone() };
+        Ok(pdf_write::scratch_with_edits(&self.source, &edits)?)
     }
 
     /// "Save As…": with nothing changed, the very same file.
@@ -656,5 +660,31 @@ mod tests {
         };
         missing(output.save_protected(&target, &encryption));
         assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn attachments_stay_in_the_document_and_out_of_new_files() {
+        let folder = PrivateFolder::new("attachments").unwrap();
+        let (source, attached) = (folder.0.join("document.pdf"), folder.0.join("attached.txt"));
+        std::fs::write(&attached, "attached").unwrap();
+        let done = std::process::Command::new("qpdf")
+            .arg(corpus("three-pages.pdf"))
+            .args(["--add-attachment".as_ref(), attached.as_os_str(), "--".as_ref(), source.as_os_str()])
+            .status()
+            .unwrap();
+        assert!(done.success());
+        let has = |path: &Path| Document::open(path).unwrap().has_attachments();
+
+        let mut state = AppState::default();
+        state.set_document(Document::open(&source).unwrap());
+        assert!(has(&source) && !state.keeps_attachments());
+        assert!(state.delete_page(1));
+        assert!(state.keeps_attachments(), "it has to be said");
+        let output = Output::of(&state).unwrap();
+        output.save(&folder.file()).unwrap();
+        assert!(has(&folder.file()));
+        assert!(!has(output.scratch().unwrap().path()));
+        output.only(vec![0]).save_open(&folder.file()).unwrap();
+        assert!(!has(&folder.file()));
     }
 }

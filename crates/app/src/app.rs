@@ -1304,6 +1304,12 @@ impl AppState {
                 .any(|(position, &index)| position != index)
     }
 
+    /// Whether pages are left out of a document that has files attached: they are
+    /// of no page, so they stay, and that has to be said.
+    pub fn keeps_attachments(&self) -> bool {
+        self.pages_deleted() && self.document.as_ref().is_some_and(Document::has_attachments)
+    }
+
     /// Whether the pending view drops pages (not just rearranges them).
     pub fn pages_deleted(&self) -> bool {
         self.document
@@ -2923,6 +2929,8 @@ pub struct Document {
     signatures: Vec<pdf_core::SignatureField>,
     /// Whether the document has fillable form fields (detected at open).
     has_form_fields: bool,
+    /// Whether files are attached to the document (detected at open).
+    has_attachments: bool,
     /// Links per page, read from the engine the first time a page is
     /// hovered or clicked and kept (the pointer asks on every move).
     links: std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<Vec<pdf_core::PdfLink>>>>,
@@ -3057,6 +3065,7 @@ impl Document {
             }
         }
         let has_form_fields = pdf.has_form_fields();
+        let has_attachments = pdf.has_attachments();
         let protection = pdf_write::protection(path, password.as_deref()).unwrap_or_else(|error| {
             eprintln!("could not read how the document is protected: {error}");
             Some(pdf_write::Protection { weak: false, four_permissions: false, owner: false })
@@ -3074,6 +3083,7 @@ impl Document {
             unlocked: false,
             signatures,
             has_form_fields,
+            has_attachments,
             links: std::cell::RefCell::new(std::collections::HashMap::new()),
             edited: None,
         })
@@ -3138,6 +3148,11 @@ impl Document {
     /// Whether the document has fillable interactive form fields.
     pub fn has_form_fields(&self) -> bool {
         self.has_form_fields
+    }
+
+    /// Whether files are attached to the document, and not to one of its pages.
+    pub fn has_attachments(&self) -> bool {
+        self.has_attachments
     }
 
     /// Sets a field's value in the rendering engine so a re-render shows it

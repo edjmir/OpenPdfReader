@@ -2712,7 +2712,7 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         }
         if state_slot.borrow_mut().delete_page(index as usize) {
             page_set_changed(&window, &state_slot, &cache_slot);
-            window.invoke_pages_deleted(1);
+            window.invoke_pages_deleted(1, state_slot.borrow().keeps_attachments());
         }
     });
 
@@ -2727,7 +2727,7 @@ fn wire_page_edits(window: &AppWindow, state: SharedAppState, cache: SharedViewC
         let position = state_current.borrow().current_page();
         if state_current.borrow_mut().delete_page(position) {
             page_set_changed(&window, &state_current, &cache_current);
-            window.invoke_pages_deleted(1);
+            window.invoke_pages_deleted(1, state_current.borrow().keeps_attachments());
         } else if state_current.borrow().document().is_some() {
             window.invoke_refuse_deleting_all();
         }
@@ -4801,9 +4801,12 @@ fn is_unanswered(error: &AppError) -> bool {
 }
 
 /// Says where the document, open again, was saved.
-fn notify_saved(window: &AppWindow, path: &Path) {
+/// `attachments`: pages were taken out, and the files attached to it were not.
+fn notify_saved(window: &AppWindow, path: &Path, attachments: bool) {
     let words = texts(window);
-    window.notify(if window.get_weak_protection() {
+    window.notify(if attachments {
+        words.invoke_saved_with_attachments(shown(path))
+    } else if window.get_weak_protection() {
         words.invoke_saved_weak(shown(path))
     } else {
         words.invoke_saved(shown(path))
@@ -4824,6 +4827,7 @@ async fn save_in_place(window: AppWindow, state: SharedAppState, cache: SharedVi
     };
     let source = output.source.clone();
     let target = source.clone();
+    let attachments = state.borrow().keeps_attachments();
     let written = write_protected(&window, &cache, output, &source, move |output| output.save(&target)).await;
     if go_on(&window, &state, &cache, written.is_ok()) {
         return;
@@ -4836,7 +4840,7 @@ async fn save_in_place(window: AppWindow, state: SharedAppState, cache: SharedVi
             open_saved(&window, &state, &cache, &source);
             window.set_scroll_y(place);
             render_visible(&window, &state, &cache);
-            notify_saved(&window, &source);
+            notify_saved(&window, &source, attachments);
         }
         Err(error) if is_unanswered(&error) => {}
         Err(error) if left_out(&error) => notify_nothing_written(&window, &error),
@@ -4915,6 +4919,7 @@ async fn save_copy(window: AppWindow, state: SharedAppState, cache: SharedViewCa
     commit_text_box(&window, &state, &cache);
     let Some(output) = Output::of(&state.borrow()) else { return };
     let signed = state.borrow().has_unsaved_edits() && signatures_to_lose(&state);
+    let attachments = state.borrow().keeps_attachments();
     let copy = target.clone();
     let written = write_protected(&window, &cache, output, &target, move |output| {
         // The signed original is to stay as it is.
@@ -4928,7 +4933,7 @@ async fn save_copy(window: AppWindow, state: SharedAppState, cache: SharedViewCa
         Ok(()) => {
             // Both edits show natively there, and the pending state resets.
             open_saved(&window, &state, &cache, &target);
-            notify_saved(&window, &target);
+            notify_saved(&window, &target, attachments);
         }
         Err(error) if is_unanswered(&error) => {}
         Err(error) => notify_nothing_written(&window, &error),
@@ -5900,10 +5905,12 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState, cache: SharedViewCach
 
         // Snapshot the source and pending edits synchronously (no borrow
         // may live across the dialog await). Edits mirror "Save As…".
-        let (output, suggested) = {
-            let Some(output) = Output::of(&state.borrow()) else { return };
+        let (output, attachments, suggested) = {
+            let state_ref = state.borrow();
+            let Some(output) = Output::of(&state_ref) else { return };
             let stem = stem_of(&window, &output.source);
-            (output, format!("{}.pdf", texts(&window).invoke_copy_name(CopyKind::Protected, stem)))
+            let name = format!("{}.pdf", texts(&window).invoke_copy_name(CopyKind::Protected, stem));
+            (output, state_ref.keeps_attachments(), name)
         };
 
         let weak = window.as_weak();
@@ -5929,6 +5936,9 @@ fn wire_encrypt(window: &AppWindow, state: SharedAppState, cache: SharedViewCach
             .await;
             leave_after_writing(&window, written.is_ok(), false);
             match written {
+                Ok(()) if attachments => {
+                    window.notify(texts(&window).invoke_protected_saved_with_attachments(shown(picked.path())));
+                }
                 Ok(()) => window.notify(texts(&window).invoke_protected_saved(shown(picked.path()))),
                 Err(error) => notify_nothing_written(&window, &error),
             }
@@ -6835,7 +6845,7 @@ fn wire_organizer(window: &AppWindow, state: SharedAppState, cache: SharedViewCa
             return;
         }
         organizer_page_set_changed(&window, &state_delete, &cache_delete);
-        window.invoke_pages_deleted(deleted as i32);
+        window.invoke_pages_deleted(deleted as i32, state_delete.borrow().keeps_attachments());
     });
 
     wire_organizer_keys(window, state.clone(), cache.clone());

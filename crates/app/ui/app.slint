@@ -52,8 +52,11 @@ export component AppWindow inherits Window {
             root.show-notice("");
         }
     }
-    public function pages-deleted(count: int) {
-        root.offer-undo(@tr("{n} page deleted" | "{n} pages deleted" % count));
+    // `attachments`: the document has files attached, which are of no page.
+    public function pages-deleted(count: int, attachments: bool) {
+        root.offer-undo(attachments
+            ? @tr("{n} page deleted. The files attached to the document stay in it." | "{n} pages deleted. The files attached to the document stay in it." % count)
+            : @tr("{n} page deleted" | "{n} pages deleted" % count));
     }
     public function pages-reset() {
         root.offer-undo(@tr("Page order and pages restored"));
@@ -2928,7 +2931,7 @@ export component AppWindow inherits Window {
             icon: Icons.triangle-alert;
             title: self.saving ? @tr("The protection of this file can't stay as it is")
                 : root.loss-protection ? @tr("The new file will not be protected")
-                : @tr("The signatures will not be valid in the new file");
+                : @tr("The new file will not have the signatures");
             own-focus: true;
             panel-width: 600px;
 
@@ -2950,8 +2953,8 @@ export component AppWindow inherits Window {
                 }
                 if root.loss-signatures: DialogText {
                     text: root.loss-step == LossStep.merge
-                        ? @tr("One of the documents has digital signatures, and they only hold for the original file: they will not be valid in the merged one. The original stays as it is.")
-                        : @tr("Its digital signatures only hold for the original file: they will not be valid in the new one. The original stays as it is.");
+                        ? @tr("One of the documents has digital signatures, and they only hold for the original file: the merged one will not have them. The original stays as it is.")
+                        : @tr("Its digital signatures only hold for the original file: the new one will not have them. The original stays as it is.");
                     spoken: true;
                 }
                 HorizontalLayout {

@@ -172,6 +172,10 @@ impl PdfDocument for PopplerDocument {
         signatures::document_has_form_fields(&self.inner, self.page_count())
     }
 
+    fn has_attachments(&self) -> bool {
+        self.inner.has_attachments()
+    }
+
     fn set_form_field(&self, name: &str, value: &pdf_core::FormValue) -> bool {
         signatures::set_form_field(&self.inner, self.page_count(), name, value)
     }

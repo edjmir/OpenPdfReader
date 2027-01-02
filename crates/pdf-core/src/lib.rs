@@ -717,6 +717,9 @@ pub trait PdfDocument {
     /// Reading/writing the fields themselves is the write path's job.
     fn has_form_fields(&self) -> bool;
 
+    /// Whether the document has files attached to it, and not to one of its pages.
+    fn has_attachments(&self) -> bool;
+
     /// Sets a form field's value in the *rendering* document (by
     /// fully-qualified name), so a subsequent [`Self::render_page`] shows it
     /// natively — the live-preview counterpart to the write path. Returns

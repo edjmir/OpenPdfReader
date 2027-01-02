@@ -6,13 +6,13 @@
 //! inheritable attributes (Resources, MediaBox, CropBox, Rotate) are
 //! materialized onto each kept page — a page that inherited its MediaBox
 //! from an intermediate node must carry it itself once that node drops
-//! out of the chain. When pages are dropped, unreachable objects (the
-//! orphaned pages, their content) are pruned so the copy doesn't carry
-//! the whole source.
+//! out of the chain. What belongs to the pages that are dropped goes with
+//! them: see `leave_out`.
 
 use lopdf::{Document, Object, ObjectId};
 
-use crate::WriteError;
+use crate::leave_out::leave_out;
+use crate::{Purpose, WriteError};
 
 /// Page-tree attributes that inherit through /Parent (PDF 32000, 7.7.3.4).
 const INHERITABLE_KEYS: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
@@ -20,9 +20,13 @@ const INHERITABLE_KEYS: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"R
 /// Keeps exactly the pages listed in `order`, in that order (in memory —
 /// saving lives in the crate root): position `j` shows the page that was
 /// at `order[j]`; unlisted pages are dropped. `order` must be distinct
-/// in-range indices; empty keeps the document unchanged.
-pub(crate) fn reorder_pages(document: &mut Document, order: &[usize]) -> Result<(), WriteError> {
+/// in-range indices; empty keeps them all.
+pub(crate) fn reorder_pages(document: &mut Document, order: &[usize], purpose: Purpose) -> Result<(), WriteError> {
     if order.is_empty() {
+        if purpose != Purpose::Document {
+            let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
+            leave_out(document, &pages, &pages, purpose)?;
+        }
         return Ok(());
     }
 
@@ -31,10 +35,9 @@ pub(crate) fn reorder_pages(document: &mut Document, order: &[usize]) -> Result<
     validate_page_selection(order, pages.len())?;
     let root_id = root_pages_id(document)?;
 
-    // Only kept pages need their inherited attributes; dropped pages are
-    // about to become unreachable anyway.
-    for &index in order {
-        materialize_inherited(document, pages[index])?;
+    // Also those that are dropped: what they used is asked before they go.
+    for &page in &pages {
+        materialize_inherited(document, page)?;
     }
 
     // Flatten: the kept pages hang directly off the root, in order.
@@ -55,11 +58,9 @@ pub(crate) fn reorder_pages(document: &mut Document, order: &[usize]) -> Result<
     root.set("Kids", Object::Array(kids));
     root.set("Count", Object::Integer(count));
 
-    // Dropped pages, their content streams and the orphaned intermediate
-    // nodes are unreachable now; pruning keeps deletions/extractions from
-    // carrying the whole source document along.
-    if order.len() < pages.len() {
-        document.prune_objects();
+    if order.len() < pages.len() || purpose != Purpose::Document {
+        let kept: Vec<ObjectId> = order.iter().map(|&index| pages[index]).collect();
+        leave_out(document, &pages, &kept, purpose)?;
     }
     Ok(())
 }

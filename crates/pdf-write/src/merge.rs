@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use lopdf::{Document, Object, ObjectId};
 
+use crate::leave_out::unsign;
 use crate::pages::{materialize_inherited, root_pages_id};
 use crate::WriteError;
 
@@ -23,6 +24,8 @@ pub(crate) fn append_documents(
     if sources.is_empty() {
         return Ok(());
     }
+    // What is made of several documents is none of those that were signed.
+    unsign(document)?;
     let root_id = root_pages_id(document)?;
 
     let mut appended: Vec<ObjectId> = Vec::new();
@@ -32,6 +35,7 @@ pub(crate) fn append_documents(
             WriteError::Load(why) => WriteError::Load(format!("{}: {why}", path.display())),
             other => other,
         })?;
+        unsign(&mut other)?;
         // Materialize while the pages can still see their old ancestors.
         let pages: Vec<ObjectId> = other.get_pages().into_values().collect();
         for page_id in pages {

@@ -238,6 +238,13 @@ export global Texts {
     public pure function saved-weak(path: string) -> string {
         return @tr("Saved to {}. It keeps its original protection, which is old and weak: File > Protect… makes a copy with a strong one.", path);
     }
+    // Pages were deleted, but not what is of the document and of no page.
+    public pure function saved-with-attachments(path: string) -> string {
+        return @tr("Saved to {}. The files attached to the document are still in it.", path);
+    }
+    public pure function protected-saved-with-attachments(path: string) -> string {
+        return @tr("Protected copy saved to {}. The files attached to the document are still in it.", path);
+    }
     public pure function protected-saved(path: string) -> string { return @tr("Protected copy saved to {}", path); }
     public pure function image-saved(path: string) -> string { return @tr("Image saved to {}", path); }
     public pure function page-exported(page: int, path: string) -> string {

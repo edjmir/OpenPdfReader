@@ -5,7 +5,7 @@ use libfuzzer_sys::fuzz_target;
 use pdf_core::{
     FormFieldKind, FormFill, FormValue, Markup, MarkupKind, OcrWord, PageRect, PageRotation, PageText, Rgb, Rotation,
 };
-use pdf_write::Edits;
+use pdf_write::{Edits, Purpose};
 
 fuzz_target!(|data: &[u8]| {
     openpdfreader_fuzz::with_file(data, |path| {
@@ -36,7 +36,9 @@ fuzz_target!(|data: &[u8]| {
             ..Default::default()
         };
         let merged = Edits { merge_with: all.merge_with.clone(), ..Default::default() };
-        for edits in [merged, all] {
+        let extracted = Edits { page_order: vec![0], purpose: Purpose::NewFile, ..Default::default() };
+        let printed = Edits { purpose: Purpose::Paper, ..Default::default() };
+        for edits in [merged, all, extracted, printed] {
             if let Ok(written) = pdf_write::scratch_with_edits(path, &edits) {
                 pdf_write::list_annotations(written.path(), None).expect("what we write can be read");
             }

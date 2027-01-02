@@ -24,7 +24,7 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Saving a document that has a password or limits keeps them, whichever password it was
   opened with. If the protection is old and weak it says so, and if it can't be kept it asks.
 - Extracting, merging or exporting from a protected document warns that the new file will
-  not be protected; and from a signed one, that its signatures will not be valid there.
+  not be protected; and from a signed one, that the new file will not have its signatures.
   The warning starts on Cancel.
 - Copies made while working are kept in memory: no readable copy of a protected document
   is written to the disk. What earlier versions may have left in the temporary folder is
@@ -126,6 +126,14 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   previous query, so typing replaces it.
 
 ### Fixed
+- Deleting pages also takes out what belongs only to them: their bookmarks, form
+  fields, links, tags, layers and labels. If the document has files attached, which are
+  of no page, it says that they stay.
+- A file made by extracting pages has only what is of those pages. It never has the
+  attachments, scripts, metadata or digital signatures of the original. What is printed
+  doesn't have them either, though signatures are still seen on paper.
+- A merged file doesn't look signed when one of its documents was.
+- Saving leaves nothing unused in the file, such as what was replaced or deleted.
 - Replacing text no longer removes the spaces of the rest of the line, as it did in
   documents made with LaTeX. Only the words that change are drawn again; the rest of
   the line keeps its look and moves by the exact difference, with its underlines,

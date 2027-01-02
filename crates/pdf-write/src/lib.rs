@@ -15,6 +15,7 @@ mod forms;
 mod free_text;
 mod stamps;
 mod images;
+mod leave_out;
 mod merge;
 mod pages;
 mod rich_text;
@@ -167,6 +168,23 @@ pub struct Edits {
     /// rewritten in place, so an object drawn on several pages changes on
     /// all of them (`PdfImage::pages_used` warns of that up front).
     pub image_edits: Vec<ImageEdit>,
+    /// What the copy is for.
+    pub purpose: Purpose,
+}
+
+/// What a copy is for, which says what it takes of the document besides its
+/// pages.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// It is the same document. Only what belongs to the pages that are left out
+    /// goes with them.
+    #[default]
+    Document,
+    /// Some of its pages, in a file of their own: without attachments, scripts,
+    /// metadata or digital signatures.
+    NewFile,
+    /// As a file of its own, but to be drawn: the signatures are still seen.
+    Paper,
 }
 
 /// Writes a copy of `source` with `edits` applied. Highlights, OCR text
@@ -210,8 +228,12 @@ pub(crate) fn edited(source: &Path, edits: &Edits) -> Result<Document, WriteErro
     stamps::add_stamps(&mut document, &edits.stamps)?;
     text_layer::add_text_layers(&mut document, &edits.ocr_text)?;
     rotation::add_rotations(&mut document, &edits.rotations)?;
-    pages::reorder_pages(&mut document, &edits.page_order)?;
+    pages::reorder_pages(&mut document, &edits.page_order, edits.purpose)?;
     merge::append_documents(&mut document, &edits.merge_with)?;
+    // What was replaced or taken out must not stay in the file, unused.
+    document.prune_objects();
+    // (The file says how many numbers it uses.)
+    document.max_id = document.objects.keys().map(|(number, _)| *number).max().unwrap_or(0);
     Ok(document)
 }
 
