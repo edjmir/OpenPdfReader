@@ -4077,7 +4077,9 @@ dependencies = [
  "cairo-rs",
  "gio",
  "glib",
+ "image",
  "pdf-core",
+ "pdf-write",
  "poppler-rs",
  "unicode-normalization",
 ]

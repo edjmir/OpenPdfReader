@@ -401,6 +401,34 @@ mod tests {
         assert!(next_outcome(&worker, &ready).result.is_ok());
     }
 
+    /// The reference images (`tests/support/golden.rs`) are drawn with
+    /// `render_into` at 96 / 72. That must be what the window shows at 100 %.
+    #[test]
+    fn the_window_shows_what_the_reference_images_check() {
+        let scale = crate::app::raster_scale((612.0, 792.0), crate::app::scale_of_percent(100.0), 1.0);
+        assert_eq!(scale, 96.0 / 72.0);
+        for (file, page, rotation) in [
+            ("golden/fonts.pdf", 0, Rotation::R0),
+            ("golden/drawing.pdf", 0, Rotation::R0),
+            ("golden/turned.pdf", 0, Rotation::R0),
+            ("golden/form.pdf", 0, Rotation::R0),
+            ("images.pdf", 1, Rotation::R0),
+            ("text.pdf", 0, Rotation::R90),
+            ("typeset_libreoffice.pdf", 0, Rotation::R0),
+        ] {
+            let (worker, ready) = worker();
+            worker.open(&corpus(file), None);
+            worker.request(RenderRequest { scale, rotation, ..request(RenderTarget::Canvas, page) });
+            let shown = next_outcome(&worker, &ready).result.unwrap();
+            let allocate = |width: u32, height: u32| Some(vec![0; width as usize * height as usize * 4]);
+            let checked = PopplerDocument::open(&corpus(file))
+                .unwrap()
+                .render_into(page, None, 96.0 / 72.0, rotation, allocate)
+                .unwrap();
+            assert!(shown.as_bytes() == checked, "{file}");
+        }
+    }
+
     #[test]
     fn an_encrypted_document_renders_with_its_password() {
         let (worker, ready) = worker();

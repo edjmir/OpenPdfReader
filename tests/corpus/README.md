@@ -10,4 +10,5 @@ To test against a real-world document you cannot share, put it at
 the tests that can use one fall back to a small generated file when it is
 absent, so nobody else needs it.
 
-Those in `broken/` are damaged on purpose: see `docs/FUZZING.md`.
+Those in `broken/` are damaged on purpose: see `docs/FUZZING.md`. Those in `golden/`, made by
+`generate_golden.py`, are for the reference images: see `docs/REFERENCE_IMAGES.md`.
