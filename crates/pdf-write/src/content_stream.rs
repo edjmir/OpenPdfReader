@@ -40,10 +40,15 @@ pub(crate) struct ContentStream {
 
 impl ContentStream {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, WriteError> {
-        let bytes = hide_pictures(bytes);
+        let (mut bytes, unfinished) = hide_pictures(bytes);
+        // Never given to lopdf, which panics with some: what comes after one
+        // can't be understood anyway.
+        if let Some(picture) = unfinished {
+            bytes.truncate(picture);
+        }
         let mut spans = spans(&bytes)?;
         let (content, whole) = match Content::decode_strict(&bytes) {
-            Ok(content) => (content, true),
+            Ok(content) => (content, unfinished.is_none()),
             Err(_) => (Content::decode(&bytes).map_err(|error| WriteError::Malformed(error.to_string()))?, false),
         };
         let operations = content.operations;
@@ -100,7 +105,7 @@ fn spans(bytes: &[u8]) -> Result<Vec<Range<usize>>, WriteError> {
 /// The operators of a stream that say what is drawn where, without keeping the
 /// others in memory. `visit` says whether to go on.
 pub(crate) fn each_placing_operator(bytes: &[u8], mut visit: impl FnMut(&Operation) -> bool) {
-    let bytes = hide_pictures(bytes);
+    let (bytes, _) = hide_pictures(bytes);
     each_operator(&bytes, |span, operator| {
         if !matches!(operator, b"q" | b"Q" | b"cm" | b"Do") {
             return true;
@@ -157,18 +162,21 @@ fn is_delimiter(byte: u8) -> bool {
     matches!(byte, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
 }
 
-/// Puts our operator in the place of each picture.
-fn hide_pictures(bytes: &[u8]) -> Vec<u8> {
+/// Puts our operator in the place of each picture. Says too where the first one
+/// that never ends starts, if there is one.
+fn hide_pictures(bytes: &[u8]) -> (Vec<u8>, Option<usize>) {
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
     // Without an end for one picture there is none for those after it: looking
     // for it again from each `BI` could take for ever.
-    let mut unfinished = false;
+    let mut unfinished = None;
     while at < bytes.len() {
         let end = token_end(bytes, at);
-        let starts = !unfinished && &bytes[at..end] == b"BI";
+        let starts = unfinished.is_none() && &bytes[at..end] == b"BI";
         let picture = starts.then(|| picture_end(bytes, end)).flatten();
-        unfinished |= starts && picture.is_none();
+        if starts && picture.is_none() {
+            unfinished = Some(out.len());
+        }
         match picture {
             Some(end) => {
                 out.push(b'<');
@@ -183,7 +191,7 @@ fn hide_pictures(bytes: &[u8]) -> Vec<u8> {
             }
         }
     }
-    out
+    (out, unfinished)
 }
 
 /// Where the token that starts at `at` ends: a string, a comment or a word is
@@ -289,7 +297,16 @@ mod tests {
     fn pictures_that_never_end_take_no_time() {
         // Looking for the end from each of them took hours.
         let stream = b"BI ID ".repeat(200_000);
-        assert_eq!(hide_pictures(&stream), stream);
+        assert_eq!(hide_pictures(&stream), (stream, Some(0)));
+    }
+
+    /// lopdf panicked with this one, which does not say its colours (found by
+    /// the fuzz target `page_content`).
+    #[test]
+    fn a_picture_that_never_ends_is_not_read() {
+        let content = ContentStream::decode(b"q BI /W 1 /H 1 /BPC 8 /Colours /G ID x =EI BT (Hello) Tj ET").unwrap();
+        assert!(!content.whole);
+        assert_eq!(content.operations.len(), 1);
     }
 
     #[test]

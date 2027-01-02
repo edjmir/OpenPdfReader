@@ -74,6 +74,8 @@ elsewhere.
 | `crates/app/lang/es/…/app.po` | The Spanish of the interface |
 | `assets/icons/lucide` | Interface icons (ISC, licence beside them) |
 | `tests/corpus` | Test PDFs and the scripts that make them |
+| `tests/support` | What the tests of several crates share, included with `#[path]` |
+| `fuzz` | Fuzz targets |
 | `docs/redesign/REDISENO_UI.md` | Specification of the interface (Spanish). Its section 12 has the user's decisions, and wins over the rest |
 
 The package is `app`; the program it builds is `openpdfreader`.
@@ -125,8 +127,11 @@ is already in the lock.
   and by its pixels when it is about how it looks.
 - **Corpus**: only files we generated or may clearly redistribute. Others go in
   `tests/corpus/local-*.pdf` (git-ignored), and tests must do without them.
-- Code that parses or writes PDF bytes must be fuzzed. Neither the fuzz targets nor the reference
-  images (`tests/golden/`) exist yet: do not say that they do.
+- Code that parses or writes PDF bytes must be fuzzed: `fuzz/` (out of the workspace, nightly), one
+  hour for each target before a version. `robustness.rs` opens the damaged files of
+  `tests/corpus/broken/` and others changed at random in every test run. See `docs/FUZZING.md`.
+  Reading with Poppler has no fuzz target yet. The reference images (`tests/golden/`) don't exist
+  yet: do not say that they do.
 - CI is Forgejo Actions, with Linux only so far. It does not run until a runner is registered
   (`docs/CI.md`): meanwhile, say on which system the checks were run.
 - `interface.rs` checks the rules of the `.slint` files; `accessibility_tests.rs`, names, states
@@ -347,7 +352,6 @@ Decided or found out beforehand; the scope is confirmed when each one starts.
   run time.
 - *Custom colours*: a "+" swatch with a picker, also for recolouring and text boxes, kept per kind.
   The writer takes any `Rgb`, but the settings reject colours outside the palette and keep an index.
-- *Fuzzing*: start with `text_edit`, `forms` and `images`.
 - *Creating signatures*: only once checking them is proven solid. *Reflow*: not attempted early.
 - *Removing the background of a scanned signature* is out of scope (decision of the user).
 

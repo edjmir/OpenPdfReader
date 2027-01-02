@@ -144,6 +144,8 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   signer's clock.
 - Recognized text keeps every alphabet (Greek, Cyrillic, Chinese, Arabic…).
 - Closing the window while a page was being drawn could end in a crash.
+- "Replace text" could end in a crash in pages with a damaged picture among their text.
+- "Replace text" takes much less time in some pages with very long lines.
 - "Save image…" saves the image that is seen, also after replacing it.
 - Without qpdf, printing and protecting say so instead of leaving something out.
 - Protected copies left out filled forms, replaced text and replaced images that

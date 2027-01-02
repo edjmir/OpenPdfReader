@@ -1,0 +1,46 @@
+# Fuzz targets, for `cargo +nightly fuzz` (see docs/FUZZING.md). Out of the
+# workspace: building the program never builds this, nor needs nightly.
+[package]
+name = "openpdfreader-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"                     # the entry point that cargo-fuzz runs (MIT/Apache-2.0 and NCSA)
+pdf-core = { path = "../crates/pdf-core" }
+pdf-write = { path = "../crates/pdf-write" }
+
+[[bin]]
+name = "lists"
+path = "fuzz_targets/lists.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "page_content"
+path = "fuzz_targets/page_content.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "replace_text"
+path = "fuzz_targets/replace_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "save_and_merge"
+path = "fuzz_targets/save_and_merge.rs"
+test = false
+doc = false
+bench = false

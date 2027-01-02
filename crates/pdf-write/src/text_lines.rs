@@ -556,14 +556,14 @@ struct Motion {
     base: f64,
     /// From here on it is past the change, and moves this much more.
     past: (f64, f64),
-    /// And after each of these spaces between words, this much more.
+    /// And after each of these spaces between words, in order, this much more.
     gaps: Vec<f64>,
     widening: f64,
 }
 
 impl Motion {
     fn before(&self, along: f64) -> f64 {
-        self.base + self.widening * self.gaps.iter().filter(|&&gap| gap < along).count() as f64
+        self.base + self.widening * self.gaps.partition_point(|&gap| gap < along) as f64
     }
 
     fn after(&self, along: f64) -> f64 {
@@ -915,10 +915,12 @@ impl LineChange {
                 insertion.widen(widening / scale);
             }
         }
+        let mut middles: Vec<f64> = gaps.iter().map(|(start, end)| (start + end) / 2.0).collect();
+        middles.sort_by(f64::total_cmp);
         self.motion = Motion {
             base,
             past: (self.end - 0.15 * em, distance + widening * inner as f64),
-            gaps: gaps.iter().map(|(start, end)| (start + end) / 2.0).collect(),
+            gaps: middles,
             widening,
         };
         Ok(EditedLine {
@@ -1427,12 +1429,10 @@ impl Neighbourhood<'_> {
     /// it is lined up with those of the other lines.
     fn leads_from(&self, start: f64) -> bool {
         let line = &self.rows[self.row].marks;
-        let dots: Vec<&Mark> = line
-            .iter()
-            .map(|&mark| &self.marks[mark])
-            .skip_while(|mark| mark.start < start - 0.01)
-            .take_while(|mark| mark.dot)
-            .collect();
+        // They are in order, and this is asked for every letter of the line.
+        let from = line.partition_point(|&mark| self.marks[mark].start < start - 0.01);
+        let dots: Vec<&Mark> =
+            line[from..].iter().map(|&mark| &self.marks[mark]).take_while(|mark| mark.dot).collect();
         dots.len() > 4 || (dots.len() > 2 && dots[1].start - dots[0].end > 0.2 * self.em)
     }
 
@@ -1521,7 +1521,10 @@ impl Neighbourhood<'_> {
     /// Whether a row of dots ends here, as before a page number.
     fn leads_to(&self, end: f64) -> bool {
         let line = &self.rows[self.row].marks;
-        let before = line.iter().rev().map(|&mark| &self.marks[mark]).skip_while(|mark| mark.end > end + 0.01);
+        // None that starts after it can end before it.
+        let after = line.partition_point(|&mark| self.marks[mark].start <= end + 0.01);
+        let before =
+            line[..after].iter().rev().map(|&mark| &self.marks[mark]).skip_while(|mark| mark.end > end + 0.01);
         before.take_while(|mark| mark.dot).count() > 4
     }
 
